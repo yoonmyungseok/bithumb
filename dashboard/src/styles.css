@@ -105,7 +105,9 @@ body {
 /* 운영 표의 표시 높이만 제한해 데이터 전체는 세로 스크롤로 계속 확인한다. */
 .table-scroll-watchlist,
 .table-scroll-order-journal,
-.table-scroll-recent-trades {
+.table-scroll-recent-trades,
+.table-scroll-daily-history,
+.table-scroll-confirmed-fills {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -115,19 +117,33 @@ body {
   max-height: 38rem;
 }
 
-/* 거래 이력과 주문 저널은 행 높이가 작아 약 10건을 표시한 뒤 스크롤한다. */
+/* 거래 이력, 주문 저널, 일일 성과 이력, 확정 체결 성과는 약 10건을 표시한 뒤 스크롤한다. */
 .table-scroll-order-journal,
-.table-scroll-recent-trades {
+.table-scroll-recent-trades,
+.table-scroll-daily-history,
+.table-scroll-confirmed-fills {
   max-height: 29rem;
 }
 
 /* 스크롤 중에도 열 제목을 고정해 주문 상태와 후보 지표를 혼동하지 않게 한다. */
 .table-scroll-watchlist thead,
 .table-scroll-order-journal thead,
-.table-scroll-recent-trades thead {
+.table-scroll-recent-trades thead,
+.table-scroll-daily-history thead,
+.table-scroll-confirmed-fills thead {
   position: sticky;
   top: 0;
   z-index: 1;
+}
+
+/* 단일 거래소 모드에서는 API 카드 2개만 좌우 균등 분할해 우측 공백을 제거한다. */
+.api-cards-grid-single {
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+}
+@media (min-width: 768px) {
+  .api-cards-grid-single {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* Custom Scrollbar */

@@ -894,6 +894,8 @@
       ? safety.by_exchange
       : null;
     const details = byExchange || { current: safety || {} };
+    const isMultiDetail = Object.keys(details).length > 1;
+    container.classList.toggle('md:grid-cols-2', isMultiDetail);
     const labels = { bithumb: '🟡 빗썸', upbit: '🔵 업비트', current: '현재 거래소' };
 
     Object.entries(details).forEach(([exchange, item]) => {
@@ -1547,7 +1549,8 @@
     const apiGrid = document.getElementById('api_cards_grid');
     if (apiGrid) {
       apiGrid.classList.toggle('xl:grid-cols-4', !isSingle);
-      apiGrid.classList.toggle('xl:grid-cols-2', isSingle);
+      apiGrid.classList.toggle('md:grid-cols-2', !isSingle);
+      apiGrid.classList.toggle('api-cards-grid-single', isSingle);
     }
 
     const labelAll = document.getElementById('modal_action_label_all');

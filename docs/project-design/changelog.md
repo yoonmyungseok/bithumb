@@ -6,7 +6,7 @@
 
 - `src/process_manager.py`: `ENABLED_EXCHANGES` 환경변수 파싱(`get_enabled_exchanges()`)을 추가하고 `all start`/`all status`가 활성화된 거래소와 대시보드만 대상으로 실행되도록 개선(`all stop`은 잔여 프로세스 정리를 위해 전체 종료 유지).
 - `src/dashboard_server.py`: `/api/status`에 `enabled_exchanges`·`default_exchange` 메타데이터를 추가하고, 비활성 거래소에 대한 내부 HTTP 호출, 원격 제어(`forward_action`), 공통 설정 전파(`get_common_config`/`update_common_config`), 이상 로그(`get_alert_logs`) 수집을 생략하도록 개선.
-- `dashboard/index.html`, `dashboard/src/app.js`: `syncExchangeVisibility()`를 통해 단일 거래소 모드 감지 시 비활성 거래소·통합 탭, API 사용량 카드, 긴급 제어 모달 대상 라디오를 숨기고 기본 거래소를 자동 고정.
+- `dashboard/index.html`, `dashboard/src/app.js`, `dashboard/src/styles.css`: `syncExchangeVisibility()`를 통해 단일 거래소 모드 감지 시 비활성 거래소·통합 탭, API 사용량 카드, 긴급 제어 모달 대상 라디오를 숨기고 기본 거래소를 자동 고정. 또한 단일 모드에서 실거래 안전 상세 패널(`#safety_exchange_detail`) 1열 확장 및 API 카드 2열 균등 배치(`.api-cards-grid-single`)로 우측 공백을 제거하고, 일일 성과 이력·확정 체결 성과 테이블에 최대 10건 높이 스크롤(`.table-scroll-daily-history`, `.table-scroll-confirmed-fills`) 및 고정 헤더(`sticky`) 적용.
 - `.env.sample`, `docs/project-design/architecture.md`, `docs/project-design/operations-and-observability.md`: `ENABLED_EXCHANGES` 설정 및 단일 거래소 운영 동작 반영.
 - `tests/test_process_manager_status.py`, `tests/test_dashboard_server.py`: 단일 거래소 모드(`ENABLED_EXCHANGES=upbit`) 프로세스 디스패치 및 대시보드 비활성 거래소 스킵 회귀 테스트 추가.
 

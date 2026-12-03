@@ -595,6 +595,23 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         self.assertEqual(parsed["warn"], 1)
         self.assertEqual(parsed["kw"], 1)
 
+    def test_single_exchange_grid_and_table_scroll_limits(self):
+        """단일 거래소 모드 우측 공백 제거 클래스와 일일 성과/확정 체결 10건 스크롤 제한을 검증"""
+        from pathlib import Path
+
+        html_path = Path(self.index_html_path) if hasattr(self, "index_html_path") else (Path(__file__).resolve().parent.parent / "dashboard" / "index.html")
+        css_path = Path(__file__).resolve().parent.parent / "dashboard" / "src" / "styles.css"
+        html = html_path.read_text(encoding="utf-8")
+        css = css_path.read_text(encoding="utf-8")
+
+        self.assertIn("table-scroll-daily-history", html)
+        self.assertIn("table-scroll-confirmed-fills", html)
+        self.assertIn(".table-scroll-daily-history", css)
+        self.assertIn(".table-scroll-confirmed-fills", css)
+        self.assertIn(".api-cards-grid-single", css)
+        self.assertIn("api-cards-grid-single", self.app_js_content)
+        self.assertIn("const isMultiDetail = Object.keys(details).length > 1;", self.app_js_content)
+
 
 if __name__ == "__main__":
     unittest.main()

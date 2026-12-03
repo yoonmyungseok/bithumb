@@ -13,11 +13,15 @@ class UnifiedDashboardServerTests(unittest.TestCase):
     """통합 대시보드 게이트웨이 서버 단위 테스트"""
 
     def setUp(self):
+        env_patcher = patch.dict(os.environ, {"ENABLED_EXCHANGES": ""})
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
         self.server = UnifiedDashboardServer(
             port=17999,
             host="127.0.0.1",
             bithumb_api_url="http://127.0.0.1:17979",
             upbit_api_url="http://127.0.0.1:17980",
+            enabled_exchanges=["bithumb", "upbit"],
         )
 
     def test_both_exchanges_online_aggregation(self):
