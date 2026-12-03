@@ -2,11 +2,32 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-04 전략 프리셋 원클릭 전환 & 설정 변경 이력·차트 마커 추가 (Phase 2-B)
+
+- `src/runtime_config.py`: `ConfigPresetStore` 및 내장 프리셋 3종(`defensive`, `balanced`, `trend`) 추가. `COMMON_CONFIG_SCHEMA` 키만 허용해 민감정보 저장을 차단하고, 변경된 키의 `before → after` diff를 거래소별 `config_history.jsonl`에 기록.
+- `src/dashboard_server.py`: `GET/POST /api/config/presets`(`is_action_authorized` 검증), `GET /api/config/history` 추가 및 `update_common_config()` 저장 시 자동 변경 이력 기록 연결.
+- `dashboard/index.html`, `dashboard/src/app.js`: 설정 모달 상단에 프리셋 선택·폼 적용·현재값 저장 바 추가 및 14일 일일 성과 차트(`renderDailyPerformanceChart`)에 설정 변경일 세로 점선 마커(`⚙️`) 표시.
+- `tests/test_config_presets.py`: 프리셋 민감정보 필터링·diff 변경 이력 기록 단위 테스트 추가.
+
+## 2026-12-04 설정 모달 백테스트 비교 시뮬레이터 추가 (Phase 2-A)
+
+- `src/backtest_runner.py`: `QuantBacktester` 기반 비동기 설정 비교 실행기 `BacktestRunner` 구현(동시 실행 1건 뮤텍스 제한, 동일 캔들 데이터 공유 A/B 비교, `StrategyPolicy` 임시 오버라이드 후 `finally` 원복, 실거래 주문 경로 완전 분리).
+- `src/dashboard_server.py`: `POST /api/backtest/run`(`is_action_authorized` 토큰 인증, 동시 실행 시 409 반환) 및 `GET /api/backtest/status` 엔드포인트 연결.
+- `dashboard/index.html`, `dashboard/src/app.js`: `⚙️ 공통 설정` 모달에 `🧪 7일 백테스트 비교` 버튼 및 `#cfg_backtest_result` 비교 카드 추가(`collectConfigFormPayload()` 공통 헬퍼 추출).
+- `tests/test_backtest_runner.py`: 비교 잡 완료·`StrategyPolicy` 원복·동시 실행 차단 단위 테스트 추가.
+
+## 2026-12-04 대시보드 전략 진단 분석 뷰 추가 (Phase 1: 진입 필터 병목 퍼널 & 장기 KPI)
+
+- `src/analytics_service.py`: 거래소별 SQLite(`strategy_decisions`, `trade_memory`)를 읽기 전용(`mode=ro`)으로 집계하는 `AnalyticsService` 구현(30초 TTL 캐시, 진입 필터 단계별 통과 퍼널, 세부 차단 사유 TOP 10, 알파 스코어 히스토그램, 청산 사유·레짐·보유시간·KST 시간대별 장기 KPI).
+- `src/dashboard_server.py`: `/api/analytics/funnel`, `/api/analytics/kpi` GET 엔드포인트 연결(거래소 격리 및 활성 거래소 스코프 보정).
+- `dashboard/index.html`, `dashboard/src/app.js`: 상단 `[📈 전략 분석]` 탭 및 `#view-analytics` 화면 구현(`#analytics` 해시 라우팅 지원, XSS 방지 `textContent` 렌더링).
+- `tests/test_analytics_service.py`: 퍼널·알파 분포·청산 사유별 KPI 집계 및 미존재 DB 방어 단위 테스트 추가.
+
 ## 2026-12-03 코드 삭제 없는 단일 거래소 전환(`ENABLED_EXCHANGES`) 및 대시보드 전용 표시 지원
 
 - `src/process_manager.py`: `ENABLED_EXCHANGES` 환경변수 파싱(`get_enabled_exchanges()`)을 추가하고 `all start`/`all status`가 활성화된 거래소와 대시보드만 대상으로 실행되도록 개선(`all stop`은 잔여 프로세스 정리를 위해 전체 종료 유지).
 - `src/dashboard_server.py`: `/api/status`에 `enabled_exchanges`·`default_exchange` 메타데이터를 추가하고, 비활성 거래소에 대한 내부 HTTP 호출, 원격 제어(`forward_action`), 공통 설정 전파(`get_common_config`/`update_common_config`), 이상 로그(`get_alert_logs`) 수집을 생략하도록 개선.
-- `dashboard/index.html`, `dashboard/src/app.js`, `dashboard/src/styles.css`: `syncExchangeVisibility()`를 통해 단일 거래소 모드 감지 시 비활성 거래소·통합 탭, API 사용량 카드, 긴급 제어 모달 대상 라디오를 숨기고 기본 거래소를 자동 고정. 또한 단일 모드에서 실거래 안전 상세 패널(`#safety_exchange_detail`) 1열 확장, API 카드 2열 균등 배치(`.api-cards-grid-single`), 데스크톱(`xl+`) 실거래 안전 상태(좌 5)와 API 사용량 패널(우 7) 2단 나란히 배치(`.safety-api-layout-single`)로 세로 길이와 우측 공백을 제거하고, 일일 성과 이력·확정 체결 성과 테이블에 최대 10건 높이 스크롤(`.table-scroll-daily-history`, `.table-scroll-confirmed-fills`) 및 고정 헤더(`sticky`) 적용.
+- `dashboard/index.html`, `dashboard/src/app.js`, `dashboard/src/styles.css`: `syncExchangeVisibility()`를 통해 단일 거래소 모드 감지 시 비활성 거래소·통합 탭, API 사용량 카드, 긴급 제어 모달 대상 라디오를 숨기고 기본 거래소를 자동 고정. 또한 단일 모드에서 실거래 안전 상세 패널(`#safety_exchange_detail`) 1열 확장 및 세부 관제 지표(시세 구독/지연, 재연결/큐, 체결 WS, REST 미해결/미확인) 표시, API 카드 2열 균등 배치(`.api-cards-grid-single`), 데스크톱(`xl+`) 실거래 안전 상태(좌 5)와 API 사용량 패널(우 7) 2단 나란히 배치(`.safety-api-layout-single`)로 세로 길이와 우측/하단 공백을 제거하고, 일일 성과 이력·확정 체결 성과 테이블에 최대 10건 높이 스크롤(`.table-scroll-daily-history`, `.table-scroll-confirmed-fills`) 및 고정 헤더(`sticky`) 적용.
 - `.env.sample`, `docs/project-design/architecture.md`, `docs/project-design/operations-and-observability.md`: `ENABLED_EXCHANGES` 설정 및 단일 거래소 운영 동작 반영.
 - `tests/test_process_manager_status.py`, `tests/test_dashboard_server.py`: 단일 거래소 모드(`ENABLED_EXCHANGES=upbit`) 프로세스 디스패치 및 대시보드 비활성 거래소 스킵 회귀 테스트 추가.
 

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import threading
+import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 
@@ -747,5 +752,199 @@ class CommonConfigManager:
             return float(raw)
         except Exception:
             return field_def.default
+
+
+DEFAULT_CONFIG_PRESETS: dict[str, dict[str, Any]] = {
+    "defensive": {
+        "id": "defensive",
+        "name": "방어형 (약세장)",
+        "description": "약세·고변동 장세에서 노출도를 낮추고 손절·트레일링을 타이트하게 운용합니다.",
+        "builtin": True,
+        "settings": {
+            "TRAILING_START_PCT": 0.025,
+            "TRAILING_STOP_PCT": 0.015,
+            "MAX_TOTAL_EXPOSURE_PCT": 0.40,
+            "MAX_ALT_ALLOC_PCT": 0.10,
+            "MOMENTUM_BREAKOUT_ENABLED": False,
+        },
+    },
+    "balanced": {
+        "id": "balanced",
+        "name": "표준형 (균형)",
+        "description": "기본 퀀트 정책 비율을 유지하는 균형 프리셋입니다.",
+        "builtin": True,
+        "settings": {
+            "TRAILING_START_PCT": 0.035,
+            "TRAILING_STOP_PCT": 0.020,
+            "MAX_TOTAL_EXPOSURE_PCT": 0.55,
+            "MAX_ALT_ALLOC_PCT": 0.15,
+            "MOMENTUM_BREAKOUT_ENABLED": True,
+        },
+    },
+    "trend": {
+        "id": "trend",
+        "name": "추세추종형 (상승장)",
+        "description": "강세장에서 돌파 진입과 목표 추종 폭을 넓혀 추세 수익을 극대화합니다.",
+        "builtin": True,
+        "settings": {
+            "TRAILING_START_PCT": 0.050,
+            "TRAILING_STOP_PCT": 0.025,
+            "MAX_TOTAL_EXPOSURE_PCT": 0.80,
+            "MAX_ALT_ALLOC_PCT": 0.18,
+            "MOMENTUM_BREAKOUT_ENABLED": True,
+        },
+    },
+}
+
+
+class ConfigPresetStore:
+    """거래소별 전략 프리셋 및 공통 설정 변경 이력 저장소 (민감정보 제외)."""
+
+    def __init__(self, exchange: str = "upbit", data_dir: str | None = None):
+        self.exchange = "upbit" if str(exchange or "upbit").strip().lower() == "upbit" else "bithumb"
+        if data_dir is None:
+            project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            data_dir = os.path.join(project_root, "data", "upbit") if self.exchange == "upbit" else os.path.join(project_root, "data")
+        self.data_dir = os.path.abspath(data_dir)
+        self.presets_path = os.path.join(self.data_dir, "config_presets.json")
+        self.history_path = os.path.join(self.data_dir, "config_history.jsonl")
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _filter_allowed_settings(settings: dict[str, Any]) -> dict[str, Any]:
+        """COMMON_CONFIG_SCHEMA에 등록된 안전 키만 허용해 민감정보 저장을 원천 차단한다."""
+        if not isinstance(settings, dict):
+            return {}
+        return {k: v for k, v in settings.items() if k in COMMON_CONFIG_SCHEMA}
+
+    def list_presets(self) -> list[dict[str, Any]]:
+        """내장 프리셋 3종과 사용자 저장 프리셋 목록을 반환한다."""
+        presets: dict[str, dict[str, Any]] = {
+            k: {**v, "settings": dict(v["settings"])}
+            for k, v in DEFAULT_CONFIG_PRESETS.items()
+        }
+        with self._lock:
+            if os.path.exists(self.presets_path):
+                try:
+                    with open(self.presets_path, "r", encoding="utf-8") as f:
+                        custom = json.load(f)
+                    if isinstance(custom, dict):
+                        for pid, item in custom.items():
+                            if isinstance(item, dict) and pid not in DEFAULT_CONFIG_PRESETS:
+                                presets[pid] = {
+                                    "id": pid,
+                                    "name": str(item.get("name") or pid),
+                                    "description": str(item.get("description") or "사용자 저장 프리셋"),
+                                    "builtin": False,
+                                    "settings": self._filter_allowed_settings(item.get("settings", {})),
+                                    "updated_at": item.get("updated_at"),
+                                }
+                except Exception:
+                    pass
+        return list(presets.values())
+
+    def get_preset(self, preset_id: str) -> dict[str, Any] | None:
+        pid = str(preset_id or "").strip()
+        for item in self.list_presets():
+            if item.get("id") == pid:
+                return item
+        return None
+
+    def save_custom_preset(self, name: str, settings: dict[str, Any], description: str = "") -> dict[str, Any]:
+        clean_name = str(name or "").strip()[:40]
+        if not clean_name:
+            raise ValueError("프리셋 이름을 입력해 주세요.")
+        slug = re.sub(r"[^a-zA-Z0-9가-힣_-]+", "_", clean_name).strip("_") or f"preset_{int(time.time())}"
+        if slug in DEFAULT_CONFIG_PRESETS:
+            slug = f"custom_{slug}"
+
+        filtered = self._filter_allowed_settings(settings)
+        entry = {
+            "id": slug,
+            "name": clean_name,
+            "description": str(description or "사용자 저장 프리셋").strip()[:120],
+            "builtin": False,
+            "settings": filtered,
+            "updated_at": time.time(),
+        }
+        os.makedirs(self.data_dir, exist_ok=True)
+        with self._lock:
+            existing: dict[str, Any] = {}
+            if os.path.exists(self.presets_path):
+                try:
+                    with open(self.presets_path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                        if isinstance(loaded, dict):
+                            existing = loaded
+                except Exception:
+                    existing = {}
+            existing[slug] = entry
+            with open(self.presets_path, "w", encoding="utf-8") as f:
+                json.dump(existing, f, ensure_ascii=False, indent=2)
+        return entry
+
+    def record_change(
+        self,
+        before_settings: dict[str, Any],
+        after_settings: dict[str, Any],
+        source: str = "manual",
+        label: str = "",
+    ) -> dict[str, Any] | None:
+        """실제로 값이 변경된 공통 설정 키만 diff로 추출해 변경 이력에 추가한다."""
+        changes: list[dict[str, Any]] = []
+        for key, after_val in after_settings.items():
+            if key not in COMMON_CONFIG_SCHEMA:
+                continue
+            before_val = before_settings.get(key)
+            if before_val == after_val:
+                continue
+            field_def = COMMON_CONFIG_SCHEMA[key]
+            changes.append({
+                "key": key,
+                "label": field_def.label,
+                "before": before_val,
+                "after": after_val,
+            })
+        if not changes:
+            return None
+
+        kst = timezone(timedelta(hours=9))
+        now_kst = datetime.now(kst)
+        entry = {
+            "ts": time.time(),
+            "date_kst": now_kst.strftime("%Y-%m-%d"),
+            "ts_kst": now_kst.strftime("%Y-%m-%d %H:%M:%S"),
+            "source": str(source or "manual"),
+            "label": str(label or ""),
+            "changes": changes,
+        }
+        os.makedirs(self.data_dir, exist_ok=True)
+        with self._lock:
+            with open(self.history_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return entry
+
+    def get_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        """최근 설정 변경 이력을 최신순으로 반환한다."""
+        if not os.path.exists(self.history_path):
+            return []
+        entries: list[dict[str, Any]] = []
+        with self._lock:
+            try:
+                with open(self.history_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        raw = line.strip()
+                        if not raw:
+                            continue
+                        try:
+                            item = json.loads(raw)
+                            if isinstance(item, dict):
+                                entries.append(item)
+                        except Exception:
+                            continue
+            except Exception:
+                return []
+        entries.reverse()
+        return entries[: max(1, int(limit or 50))]
 
 

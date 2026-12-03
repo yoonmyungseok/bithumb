@@ -8,6 +8,9 @@
 - 업비트 Gemini 대시보드의 진입 안전 표시는 매매 엔진과 동일한 계측 인스턴스의 상태를 사용한다.
 - 실거래 안전 상태(`safety`)는 거래소별로 `신규 BUY 허용/차단`, `REST 대사(reconciliation_state)`, `Private WebSocket(private_ws)` 및 `Public WebSocket(feed)` 상태를 분리해 노출한다. `BasePrivateWebSocketClient.get_health_status()`는 자격 증명을 노출하지 않고 연결 상태·재연결 횟수·대기 이벤트 수를 제공하며, 통합 대시보드는 거래소별 상태를 보존한 채 요약한다.
 - AI·필터 의사결정 피드(`recent_decisions`, `decision_summary`)는 거래소별 SQLite(`strategy_decisions`)에서 최근 스캔·진입·필터 탈락 이력을 조회해 최근 1시간 요약과 상위 탈락 사유 TOP 3를 제공하며, 내부 코드(`action`, `policy_mode`)는 보존하고 UI 경계에서만 한국어 라벨로 표시한다.
+- **전략 진단 분석 뷰(`src/analytics_service.py`, `#view-analytics`)**: 거래소별 SQLite(`strategy_decisions`, `trade_memory`)를 읽기 전용(`mode=ro`, 30초 TTL 캐시)으로 집계해 `/api/analytics/funnel`(진입 필터 병목 퍼널, 세부 차단 사유 TOP 10, 알파 스코어 분포)과 `/api/analytics/kpi`(청산 사유·시장 레짐·보유 시간·KST 시간대별 장기 KPI)를 제공한다. 실거래 DB 쓰기 경로나 주문 경로에 영향을 주지 않으며 거래소 격리를 유지한다.
+- **설정 모달 백테스트 비교 시뮬레이터(`src/backtest_runner.py`)**: `QuantBacktester`를 래핑해 `POST /api/backtest/run`(원격 제어 토큰 검증, 동시 1건 뮤텍스 제한)과 `GET /api/backtest/status`로 현재 설정 vs 변경안의 최근 7일 포트폴리오 성과 비교를 비동기로 제공한다. 실거래 주문 경로와 완전 분리되며, 시뮬레이션 중 임시 오버라이드한 `StrategyPolicy` 속성은 `finally`에서 원복한다.
+- **전략 프리셋 및 설정 변경 이력(`src/runtime_config.py` `ConfigPresetStore`)**: 거래소별 `data/{exchange}/config_presets.json`·`config_history.jsonl`에 내장 프리셋 3종(`방어형`, `표준형`, `추세추종형`), 사용자 프리셋, 그리고 `COMMON_CONFIG_SCHEMA` 키 기준의 변경 diff 이력만 저장(민감정보 저장 차단)한다. `/api/config/presets`, `/api/config/history`로 제공하며 대시보드 14일 일일 성과 차트에 설정 변경일 마커를 표시한다.
 - 원격 제어 액션(`pause` / `pause_buy`, `resume` / `resume_buy`)은 기존 보유 포지션의 손절·트레일링 익절 감시를 유지한 채 신규 매수만 중지/재개하며, 비정상 운영 로그(`/api/alerts`)는 `WARNING` 이상만 노출하고 자격 증명 마스킹을 유지한 상태에서 수준(`ALL`/`ERROR`/`WARNING`)과 키워드 필터링을 지원한다.
 - Public 가격 스트림 복구만으로 Private 주문·체결 정상화를 판단하지 않는다. 재연결 뒤 구독 상태와 REST 대사를 확인한다.
 - 워치독은 거래소별 하트비트, stale 상태, crash-loop를 감시한다. 재시작과 실거래 활성화는 문서 변경과 별도의 운영 승인 사항이다.

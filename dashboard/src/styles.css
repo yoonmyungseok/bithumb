@@ -164,8 +164,14 @@ body {
     display: flex;
     flex-direction: column;
   }
+  .safety-api-layout-single > #safety_panel > #safety_exchange_detail {
+    flex: 1;
+  }
   .safety-api-layout-single > #api_usage_panel > #api_cards_grid {
     flex: 1;
+  }
+  .safety-api-layout-single > #api_usage_panel .rounded-xl.p-4 {
+    padding: 0.875rem;
   }
 }
 

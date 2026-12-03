@@ -25,9 +25,11 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
+from analytics_service import AnalyticsService
+from backtest_runner import BacktestRunner
 from confirmed_fill_performance import merge_exchange_reports
 from market_intelligence import MarketIntelligenceService
-from runtime_config import CommonConfigManager
+from runtime_config import CommonConfigManager, ConfigPresetStore
 
 # UTF-8 표준 출력 보장
 if sys.platform == "win32":
@@ -159,6 +161,9 @@ class UnifiedDashboardServer:
         self._cache_lock = threading.Lock()
         self._alert_cache: dict[str, tuple[float, dict[str, Any], dict[str, float]]] = {}
         self._alert_cache_lock = threading.Lock()
+        self._analytics_services: dict[str, AnalyticsService] = {}
+        self._preset_stores: dict[str, ConfigPresetStore] = {}
+        self.backtest_runner = BacktestRunner()
         self._last_known_good: dict[str, dict[str, Any]] = {}
         self._last_success_ts: dict[str, float] = {}
         self.http_session = requests.Session()
@@ -182,6 +187,95 @@ class UnifiedDashboardServer:
         """활성 거래소가 1개뿐이면 해당 거래소를, 2개 이상이면 combined를 기본 탭으로 반환한다."""
         enabled = self.get_enabled_exchanges()
         return enabled[0] if len(enabled) == 1 else "combined"
+
+    def _get_analytics_service(self, exchange: str | None = None) -> AnalyticsService:
+        enabled = self.get_enabled_exchanges()
+        ex = str(exchange or "").strip().lower()
+        if ex not in ("bithumb", "upbit") or ex not in enabled:
+            ex = enabled[0] if enabled else "upbit"
+        svc = self._analytics_services.get(ex)
+        if svc is None:
+            svc = AnalyticsService(exchange=ex)
+            self._analytics_services[ex] = svc
+        return svc
+
+    def get_analytics_funnel(self, exchange: str | None = None, days: int = 14) -> dict[str, Any]:
+        return self._get_analytics_service(exchange).get_entry_funnel(days=days)
+
+    def get_analytics_kpi(self, exchange: str | None = None, days: int = 90) -> dict[str, Any]:
+        return self._get_analytics_service(exchange).get_kpi_matrix(days=days)
+
+    def start_backtest_comparison(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """설정 모달에서 전달한 후보 파라미터로 비교 백테스트 비동기 잡을 시작한다."""
+        enabled = self.get_enabled_exchanges()
+        req_ex = str(payload.get("exchange", "") or "").strip().lower()
+        ex = req_ex if req_ex in enabled else (enabled[0] if enabled else "upbit")
+
+        current_params = payload.get("current_params")
+        if not isinstance(current_params, dict):
+            raw_settings = CommonConfigManager().get_all_settings()
+            current_params = {k: v.get("value") for k, v in raw_settings.items() if isinstance(v, dict)}
+
+        candidate_params = payload.get("candidate_params")
+        if not isinstance(candidate_params, dict):
+            candidate_params = dict(current_params)
+
+        days = int(payload.get("days", 7) or 7)
+        markets = payload.get("markets") if isinstance(payload.get("markets"), list) else None
+        return self.backtest_runner.start_comparison_job(
+            exchange=ex,
+            current_params=current_params,
+            candidate_params=candidate_params,
+            days=days,
+            markets=markets,
+        )
+
+    def get_backtest_status(self, job_id: str) -> dict[str, Any]:
+        return self.backtest_runner.get_job_status(job_id)
+
+    def _get_preset_store(self, exchange: str | None = None) -> ConfigPresetStore:
+        enabled = self.get_enabled_exchanges()
+        ex = str(exchange or "").strip().lower()
+        if ex not in ("bithumb", "upbit") or ex not in enabled:
+            ex = enabled[0] if enabled else "upbit"
+        store = self._preset_stores.get(ex)
+        if store is None:
+            store = ConfigPresetStore(exchange=ex)
+            self._preset_stores[ex] = store
+        return store
+
+    def get_config_presets(self, exchange: str | None = None) -> dict[str, Any]:
+        store = self._get_preset_store(exchange)
+        return {"success": True, "exchange": store.exchange, "presets": store.list_presets()}
+
+    def get_config_history(self, exchange: str | None = None, limit: int = 50) -> dict[str, Any]:
+        store = self._get_preset_store(exchange)
+        return {"success": True, "exchange": store.exchange, "history": store.get_history(limit=limit)}
+
+    def handle_config_preset_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action", "") or "").strip().lower()
+        ex = str(payload.get("exchange", "") or "").strip().lower() or None
+        store = self._get_preset_store(ex)
+
+        if action == "save":
+            name = str(payload.get("name", "") or "").strip()
+            settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
+            try:
+                saved = store.save_custom_preset(name=name, settings=settings)
+                return {"success": True, "message": f"프리셋 '{saved['name']}' 저장 완료", "preset": saved}
+            except ValueError as exc:
+                return {"success": False, "message": str(exc)}
+
+        if action == "apply":
+            preset_id = str(payload.get("preset_id", "") or "").strip()
+            preset = store.get_preset(preset_id)
+            if not preset:
+                return {"success": False, "message": "선택한 프리셋을 찾을 수 없습니다."}
+            res = self.update_common_config(preset.get("settings", {}), source="preset", label=preset.get("name", preset_id))
+            res["preset"] = preset
+            return res
+
+        return {"success": False, "message": f"지원되지 않는 프리셋 액션입니다: {action}"}
 
     def is_action_authorized(self, supplied_token: str) -> bool:
         """원격 제어 토큰이 설정된 경우에만 상수 시간 비교로 검증한다."""
@@ -1271,9 +1365,16 @@ class UnifiedDashboardServer:
             "settings": settings,
         }
 
-    def update_common_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def update_common_config(
+        self,
+        payload: dict[str, Any],
+        source: str = "manual",
+        label: str = "",
+    ) -> dict[str, Any]:
         """통합 공통 설정 검증, .env 영구 저장 및 활성 거래소 봇 핫 리로드 전파"""
         manager = CommonConfigManager()
+        before_raw = manager.get_all_settings()
+        before_values = {k: v.get("value") for k, v in before_raw.items() if isinstance(v, dict)}
         ok, normalized, errors = manager.update_settings(payload)
         if not ok:
             return {
@@ -1281,6 +1382,11 @@ class UnifiedDashboardServer:
                 "message": "설정 유효성 검증 실패",
                 "errors": errors,
             }
+
+        try:
+            self._get_preset_store().record_change(before_values, normalized, source=source, label=label)
+        except Exception as exc:
+            logger.debug(f"설정 변경 이력 기록 스킵: {exc}")
 
         # 대시보드 프로세스 환경 변수 동기화
         for k, v in normalized.items():
@@ -1453,6 +1559,87 @@ class UnifiedDashboardServer:
                         self.wfile.write(body)
                         return
 
+                    if path == "/api/config/presets":
+                        qs = urllib.parse.parse_qs(parsed_url.query)
+                        ex = qs.get("exchange", [""])[0]
+                        body = json.dumps(server_self.get_config_presets(exchange=ex), ensure_ascii=False).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if path == "/api/config/history":
+                        qs = urllib.parse.parse_qs(parsed_url.query)
+                        ex = qs.get("exchange", [""])[0]
+                        try:
+                            limit = int(qs.get("limit", ["50"])[0])
+                        except (TypeError, ValueError):
+                            limit = 50
+                        body = json.dumps(server_self.get_config_history(exchange=ex, limit=limit), ensure_ascii=False).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    # 2-5. 전략 진단 분석 API (진입 필터 병목 퍼널 & 장기 KPI)
+                    if path == "/api/analytics/funnel":
+                        qs = urllib.parse.parse_qs(parsed_url.query)
+                        ex = qs.get("exchange", [""])[0]
+                        try:
+                            days = int(qs.get("days", ["14"])[0])
+                        except (TypeError, ValueError):
+                            days = 14
+                        data = server_self.get_analytics_funnel(exchange=ex, days=days)
+                        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if path == "/api/analytics/kpi":
+                        qs = urllib.parse.parse_qs(parsed_url.query)
+                        ex = qs.get("exchange", [""])[0]
+                        try:
+                            days = int(qs.get("days", ["90"])[0])
+                        except (TypeError, ValueError):
+                            days = 90
+                        data = server_self.get_analytics_kpi(exchange=ex, days=days)
+                        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if path == "/api/backtest/status":
+                        qs = urllib.parse.parse_qs(parsed_url.query)
+                        job_id = qs.get("job_id", [""])[0]
+                        data = server_self.get_backtest_status(job_id)
+                        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200 if data.get("status") != "not_found" else 404)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
                     # 2-2. 일일 퀀트 보고서 목록 조회 API
                     if path == "/api/reports":
                         data = server_self.get_daily_reports()
@@ -1574,6 +1761,65 @@ class UnifiedDashboardServer:
                     parsed_url = urllib.parse.urlparse(self.path)
                     path = parsed_url.path
                     query = urllib.parse.parse_qs(parsed_url.query)
+
+                    if path == "/api/config/presets":
+                        if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):
+                            body = json.dumps({"success": False, "message": "프리셋 변경 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(401)
+                            self.send_header("Content-Type", "application/json; charset=utf-8")
+                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
+
+                        content_len = int(self.headers.get("Content-Length", 0))
+                        raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
+                        try:
+                            payload = json.loads(raw_body.decode("utf-8"))
+                        except Exception:
+                            payload = {}
+                        res = server_self.handle_config_preset_action(payload if isinstance(payload, dict) else {})
+                        body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200 if res.get("success") else 400)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if path == "/api/backtest/run":
+                        if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):
+                            body = json.dumps({"success": False, "message": "백테스트 실행 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(401)
+                            self.send_header("Content-Type", "application/json; charset=utf-8")
+                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
+
+                        content_len = int(self.headers.get("Content-Length", 0))
+                        raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
+                        try:
+                            payload = json.loads(raw_body.decode("utf-8"))
+                        except Exception:
+                            payload = {}
+                        res = server_self.start_backtest_comparison(payload if isinstance(payload, dict) else {})
+                        status_code = 200 if res.get("success") else (409 if res.get("status") == "busy" else 400)
+                        body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+                        self.send_response(status_code)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
 
                     if path.startswith("/api/action/"):
                         if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):

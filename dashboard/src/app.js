@@ -33,7 +33,13 @@
     analysis24hList: [],
     currentAnalysis24hTarget: '',
     currentAnalysis24hData: null,
-    isAnalysis24hLoading: false
+    isAnalysis24hLoading: false,
+    // 전략 진단 분석 뷰 상태
+    analyticsDays: 14,
+    isAnalyticsLoading: false,
+    // 전략 프리셋 및 설정 변경 이력 상태
+    configPresets: [],
+    configHistory: []
   };
 
   // API Helper
@@ -910,9 +916,10 @@
         : {};
 
       const card = document.createElement('div');
-      card.className = ready
+      const cardLayoutCls = !isMultiDetail ? ' flex flex-col justify-between h-full' : '';
+      card.className = (ready
         ? 'rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3'
-        : 'rounded-xl border border-rose-500/30 bg-rose-500/5 p-3';
+        : 'rounded-xl border border-rose-500/30 bg-rose-500/5 p-3') + cardLayoutCls;
 
       const title = document.createElement('div');
       title.className = 'font-semibold text-slate-100 flex items-center justify-between gap-2';
@@ -939,13 +946,51 @@
         body.textContent = '모든 안전 게이트 정상';
       }
 
-      card.append(title, chips, body);
+      const topWrap = document.createElement('div');
+      topWrap.append(title, chips, body);
 
       if (blockingMarkets.length > 0) {
         const lockedEl = document.createElement('div');
         lockedEl.className = 'text-[11px] mt-1.5 text-amber-300 font-medium';
         lockedEl.textContent = `매수 잠금 종목: ${blockingMarkets.join(', ')}`;
-        card.appendChild(lockedEl);
+        topWrap.appendChild(lockedEl);
+      }
+      card.appendChild(topWrap);
+
+      if (!isMultiDetail) {
+        const metricsGrid = document.createElement('div');
+        metricsGrid.className = 'grid grid-cols-2 gap-2 mt-3 pt-2.5 border-t border-slate-800/70 text-[11px]';
+
+        const pubSub = Number(feed.subscribed_count || 0);
+        const pubLat = (feed.latency_seconds !== null && feed.latency_seconds !== undefined)
+          ? `${Number(feed.latency_seconds).toFixed(1)}s`
+          : '-';
+        const pubReconn = Number(feed.reconnect_count || 0);
+        const pubQueue = Number(feed.callback_queue_depth || 0);
+        const privReconn = Number(privateWs.reconnect_count || 0);
+        const privPending = Number(privateWs.pending_order_events || 0);
+        const recPending = Number(data.reconciliation_pending_count || 0);
+        const recUnknown = Number(data.unknown_orders_count || 0);
+
+        const metricItems = [
+          ['시세 구독 / 지연', `${pubSub}종목 · ${pubLat}`],
+          ['시세 재연결 / 큐', `${pubReconn}회 · ${pubQueue}건`],
+          ['체결 WS 재연결 / 대기', `${privReconn}회 · ${privPending}건`],
+          ['REST 미해결 / 미확인', `${recPending}건 · ${recUnknown}건`],
+        ];
+        metricItems.forEach(([labelText, valText]) => {
+          const box = document.createElement('div');
+          box.className = 'rounded-lg bg-slate-900/50 border border-slate-800/70 px-2.5 py-1.5 flex items-center justify-between gap-2';
+          const lbl = document.createElement('span');
+          lbl.className = 'text-slate-400';
+          lbl.textContent = labelText;
+          const val = document.createElement('span');
+          val.className = 'text-slate-200 font-medium tabular-nums';
+          val.textContent = valText;
+          box.append(lbl, val);
+          metricsGrid.appendChild(box);
+        });
+        card.appendChild(metricsGrid);
       }
       container.appendChild(card);
     });
@@ -2310,6 +2355,52 @@
         ctx.stroke();
       });
     }
+
+    // 설정 변경 이력 마커 표시 (해당 날짜에 세로 점선 + ⚙️)
+    const historyList = Array.isArray(state.configHistory) ? state.configHistory : [];
+    const byDate = {};
+    historyList.forEach(ev => {
+      if (ev && ev.date_kst) {
+        if (!byDate[ev.date_kst]) byDate[ev.date_kst] = [];
+        byDate[ev.date_kst].push(ev);
+      }
+    });
+
+    const matchedNotes = [];
+    items.forEach((d, i) => {
+      const dateStr = d && d.date ? String(d.date) : '';
+      if (!dateStr || !byDate[dateStr]) return;
+      const cx = padLeft + i * slotW + slotW / 2;
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(cx, padTop - 4);
+      ctx.lineTo(cx, height - padBottom);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = '10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('⚙', cx, 11);
+
+      const ev = byDate[dateStr][0];
+      const summaryTxt = (ev.changes || []).slice(0, 2).map(c => c.label || c.key).join(', ');
+      matchedNotes.push(`${dateStr}: ${ev.label ? `[${ev.label}] ` : ''}${summaryTxt}`);
+    });
+
+    const notesEl = document.getElementById('daily_chart_change_notes');
+    if (notesEl) {
+      if (matchedNotes.length > 0) {
+        notesEl.classList.remove('hidden');
+        notesEl.textContent = `⚙️ 설정 변경 이력 마커 — ${matchedNotes.slice(0, 3).join(' | ')}`;
+      } else {
+        notesEl.classList.add('hidden');
+        notesEl.textContent = '';
+      }
+    }
   }
 
   // Render Daily Asset & Performance History Table
@@ -2870,17 +2961,125 @@
 
     try {
       const baseUrl = getApiBaseUrl();
-      const res = await fetch(`${baseUrl}/api/config`);
+      const ex = state.activeExchange === 'combined'
+        ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+        : state.activeExchange;
+      const [res, presetRes] = await Promise.all([
+        fetch(`${baseUrl}/api/config`),
+        fetch(`${baseUrl}/api/config/presets?exchange=${encodeURIComponent(ex)}`),
+      ]);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data && data.settings) {
         cachedConfig = data.settings;
         populateConfigForm(data.settings);
       }
+      if (presetRes.ok) {
+        const pData = await presetRes.json();
+        renderPresetSelect(pData.presets || []);
+      }
     } catch (err) {
       showConfigBanner(`설정 로드 실패: ${err.message}`, 'error');
     }
   };
+
+  function renderPresetSelect(presets) {
+    state.configPresets = Array.isArray(presets) ? presets : [];
+    const sel = document.getElementById('cfg_preset_select');
+    if (!sel) return;
+    sel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '프리셋 선택...';
+    sel.appendChild(defOpt);
+    state.configPresets.forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = String(p.id || '');
+      opt.textContent = p.builtin ? `${p.name} (기본)` : `${p.name} (사용자)`;
+      sel.appendChild(opt);
+    });
+  }
+
+  window.applySelectedPresetToForm = function () {
+    const sel = document.getElementById('cfg_preset_select');
+    if (!sel || !sel.value || !cachedConfig) return;
+    const preset = state.configPresets.find(p => p.id === sel.value);
+    if (!preset || !preset.settings) return;
+
+    const merged = {};
+    for (const [k, meta] of Object.entries(cachedConfig)) {
+      merged[k] = Object.assign({}, meta);
+      if (Object.prototype.hasOwnProperty.call(preset.settings, k)) {
+        const raw = preset.settings[k];
+        merged[k].value = raw;
+        merged[k].display_value = meta.type === 'percent' ? Math.round(Number(raw) * 10000) / 100 : raw;
+      }
+    }
+    populateConfigForm(merged);
+    showConfigBanner(`🎛️ '${preset.name}' 프리셋 값을 폼에 불러왔습니다. [7일 백테스트 비교] 또는 [저장 및 즉시 적용]을 눌러주세요.`, 'info');
+  };
+
+  window.saveCurrentAsPreset = async function () {
+    const payload = collectConfigFormPayload();
+    if (!payload) return;
+    const name = window.prompt('저장할 프리셋 이름을 입력하세요 (예: 업비트 단타 최적화)');
+    if (!name || !name.trim()) return;
+
+    try {
+      const baseUrl = getApiBaseUrl();
+      const actionToken = window.sessionStorage.getItem('dashboardActionToken') || '';
+      const headers = { 'Content-Type': 'application/json' };
+      if (actionToken) headers['X-Dashboard-Action-Token'] = actionToken;
+      const ex = state.activeExchange === 'combined'
+        ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+        : state.activeExchange;
+
+      const res = await fetch(`${baseUrl}/api/config/presets`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'save', exchange: ex, name: name.trim(), settings: payload }),
+      });
+      if (res.status === 401) {
+        const suppliedToken = window.prompt('원격 제어 토큰을 입력하세요.');
+        if (!suppliedToken) return;
+        window.sessionStorage.setItem('dashboardActionToken', suppliedToken);
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || `HTTP ${res.status}`);
+      const listRes = await fetch(`${baseUrl}/api/config/presets?exchange=${encodeURIComponent(ex)}`);
+      if (listRes.ok) {
+        const listData = await listRes.json();
+        renderPresetSelect(listData.presets || []);
+      }
+      showConfigBanner(`✅ ${data.message}`, 'success');
+    } catch (err) {
+      showConfigBanner(`프리셋 저장 실패: ${err.message}`, 'error');
+    }
+  };
+
+  async function fetchConfigHistory() {
+    try {
+      const baseUrl = getApiBaseUrl();
+      const ex = state.activeExchange === 'combined'
+        ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+        : state.activeExchange;
+      const res = await fetch(`${baseUrl}/api/config/history?exchange=${encodeURIComponent(ex)}&limit=30`);
+      if (!res.ok) return;
+      const data = await res.json();
+      state.configHistory = Array.isArray(data.history) ? data.history : [];
+      if (state.lastData) {
+        const d = state.lastData.combined
+          ? (state.activeExchange === 'upbit' ? (state.lastData.upbit || state.lastData.combined) : (state.activeExchange === 'bithumb' ? (state.lastData.bithumb || state.lastData.combined) : state.lastData.combined))
+          : state.lastData;
+        if (d && d.daily_stats_history) {
+          renderDailyPerformanceChart(d.daily_stats_history);
+        }
+      }
+    } catch (_) {
+      // 이력 조회 실패는 대시보드 본 흐름에 영향을 주지 않는다.
+    }
+  }
 
   window.closeConfigModal = function () {
     const modal = document.getElementById('config-modal');
@@ -2977,10 +3176,8 @@
     }
   }
 
-  window.saveAndApplyConfig = async function () {
-    const saveBtn = document.getElementById('cfg-save-btn');
-    if (!cachedConfig) return;
-
+  function collectConfigFormPayload() {
+    if (!cachedConfig) return null;
     const payload = {};
     for (const [key, item] of Object.entries(cachedConfig)) {
       const el = document.getElementById(`cfg_${key}`);
@@ -2997,6 +3194,149 @@
         payload[key] = el.value;
       }
     }
+    return payload;
+  }
+
+  function renderBacktestComparisonBox(data) {
+    const box = document.getElementById('cfg_backtest_result');
+    if (!box) return;
+    box.classList.remove('hidden');
+    box.replaceChildren();
+
+    const status = String((data && data.status) || '');
+    if (status === 'running') {
+      const msg = document.createElement('div');
+      msg.className = 'text-cyan-300 font-medium';
+      msg.textContent = `⏳ ${String(data.message || '시뮬레이션 진행 중...')} (${Number(data.progress || 0)}%)`;
+      box.appendChild(msg);
+      return;
+    }
+    if (status === 'error' || !data || data.success === false) {
+      const err = document.createElement('div');
+      err.className = 'text-rose-400 font-medium';
+      err.textContent = `❌ ${String((data && data.message) || '시뮬레이션 실패')}`;
+      box.appendChild(err);
+      return;
+    }
+
+    const base = data.baseline || {};
+    const cand = data.candidate || {};
+    const delta = data.delta || {};
+
+    const head = document.createElement('div');
+    head.className = 'flex items-center justify-between text-slate-300 font-semibold';
+    head.textContent = `🧪 최근 ${Number(data.days || 7)}일 포트폴리오 비교 (${(data.markets || []).join(', ')})`;
+
+    const grid = document.createElement('div');
+    grid.className = 'grid grid-cols-1 sm:grid-cols-3 gap-2';
+
+    const makeCard = (titleText, stats, isDelta) => {
+      const card = document.createElement('div');
+      card.className = 'rounded-lg bg-slate-900/70 border border-slate-800 p-2.5 space-y-1';
+      const t = document.createElement('div');
+      t.className = 'font-bold text-slate-200';
+      t.textContent = titleText;
+      const l1 = document.createElement('div');
+      l1.className = 'text-slate-400';
+      const l2 = document.createElement('div');
+      l2.className = 'font-semibold';
+      if (isDelta) {
+        const dRet = Number(stats.return_pct || 0);
+        const dPnl = Number(stats.total_pnl_krw || 0);
+        l1.textContent = `거래 ${Number(stats.total_trades || 0) >= 0 ? '+' : ''}${Number(stats.total_trades || 0)}건 · 승률 ${Number(stats.win_rate_pct || 0) >= 0 ? '+' : ''}${Number(stats.win_rate_pct || 0).toFixed(1)}%p`;
+        l2.className = `font-semibold ${dPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+        l2.textContent = `수익률 ${dRet >= 0 ? '+' : ''}${dRet.toFixed(2)}%p (${dPnl >= 0 ? '+' : ''}${formatKrw(dPnl)})`;
+      } else {
+        const pnl = Number(stats.total_pnl_krw || 0);
+        l1.textContent = `거래 ${Number(stats.total_trades || 0)}건 · 승률 ${Number(stats.win_rate_pct || 0).toFixed(1)}% · MDD ${Number(stats.max_drawdown_pct || 0).toFixed(2)}%`;
+        l2.className = `font-semibold ${pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+        l2.textContent = `${Number(stats.return_pct || 0) >= 0 ? '+' : ''}${Number(stats.return_pct || 0).toFixed(2)}% (${pnl >= 0 ? '+' : ''}${formatKrw(pnl)})`;
+      }
+      card.append(t, l1, l2);
+      return card;
+    };
+
+    grid.append(
+      makeCard('현재 설정', base, false),
+      makeCard('변경안', cand, false),
+      makeCard('차이 (변경안 - 현재)', delta, true),
+    );
+    box.append(head, grid);
+  }
+
+  window.runConfigBacktest = async function () {
+    const btn = document.getElementById('cfg-backtest-btn');
+    const candidateParams = collectConfigFormPayload();
+    if (!candidateParams) return;
+
+    const currentParams = {};
+    for (const [key, item] of Object.entries(cachedConfig)) {
+      currentParams[key] = item.value;
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span>⏳</span><span>시뮬레이션 중...</span>';
+    }
+    renderBacktestComparisonBox({ status: 'running', progress: 10, message: '백테스트 요청 전송 중...' });
+
+    try {
+      const baseUrl = getApiBaseUrl();
+      const actionToken = window.sessionStorage.getItem('dashboardActionToken') || '';
+      const headers = { 'Content-Type': 'application/json' };
+      if (actionToken) headers['X-Dashboard-Action-Token'] = actionToken;
+
+      const ex = state.activeExchange === 'combined'
+        ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+        : state.activeExchange;
+
+      const res = await fetch(`${baseUrl}/api/backtest/run`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          exchange: ex,
+          days: 7,
+          current_params: currentParams,
+          candidate_params: candidateParams,
+        }),
+      });
+
+      if (res.status === 401) {
+        const suppliedToken = window.prompt('원격 제어 토큰을 입력하세요. 토큰은 이 브라우저 세션에만 저장됩니다.');
+        if (!suppliedToken) throw new Error('백테스트 실행 인증이 필요합니다.');
+        window.sessionStorage.setItem('dashboardActionToken', suppliedToken);
+        throw new Error('인증 토큰이 저장되었습니다. 다시 클릭해 실행하세요.');
+      }
+
+      const startRes = await res.json();
+      if (!res.ok || !startRes.success) {
+        throw new Error(startRes.message || `HTTP ${res.status}`);
+      }
+
+      const jobId = startRes.job_id;
+      for (let attempt = 0; attempt < 90; attempt++) {
+        await new Promise(r => setTimeout(r, 1000));
+        const pollRes = await fetch(`${baseUrl}/api/backtest/status?job_id=${encodeURIComponent(jobId)}`);
+        const pollData = await pollRes.json();
+        renderBacktestComparisonBox(pollData);
+        if (pollData.status === 'done' || pollData.status === 'error') {
+          break;
+        }
+      }
+    } catch (err) {
+      renderBacktestComparisonBox({ success: false, status: 'error', message: err.message });
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<span>🧪</span><span>7일 백테스트 비교</span>';
+      }
+    }
+  };
+
+  window.saveAndApplyConfig = async function () {
+    const saveBtn = document.getElementById('cfg-save-btn');
+    const payload = collectConfigFormPayload();
+    if (!payload) return;
 
     if (saveBtn) {
       saveBtn.disabled = true;
@@ -3030,6 +3370,7 @@
       }
 
       showConfigBanner('✅ 공통 설정이 .env에 저장되고 실행 중인 봇에 무중단(Hot-Reload) 반영되었습니다!', 'success');
+      fetchConfigHistory();
       setTimeout(() => {
         window.closeConfigModal();
         fetchStatus();
@@ -3347,20 +3688,37 @@
     const dashView = document.getElementById('view-dashboard');
     const repView = document.getElementById('view-report');
     const analysisView = document.getElementById('view-analysis-24h');
+    const analyticsView = document.getElementById('view-analytics');
     const navDashBtn = document.getElementById('view_nav_dashboard');
     const navRepBtn = document.getElementById('view_nav_report');
     const navAnalysisBtn = document.getElementById('view_nav_analysis_24h');
+    const navAnalyticsBtn = document.getElementById('view_nav_analytics');
 
     const activeNavClass = "px-3 py-1.5 rounded-lg text-xs font-bold transition bg-indigo-600 text-white inline-flex items-center gap-1.5 shadow-sm";
     const inactiveNavClass = "px-3 py-1.5 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white inline-flex items-center gap-1.5";
 
-    if (viewName === 'analysis-24h' || viewName === 'analysis24h') {
+    if (viewName === 'analytics') {
       if (dashView) dashView.classList.add('hidden');
       if (repView) repView.classList.add('hidden');
+      if (analysisView) analysisView.classList.add('hidden');
+      if (analyticsView) analyticsView.classList.remove('hidden');
+
+      if (navDashBtn) navDashBtn.className = inactiveNavClass;
+      if (navRepBtn) navRepBtn.className = inactiveNavClass;
+      if (navAnalysisBtn) navAnalysisBtn.className = inactiveNavClass;
+      if (navAnalyticsBtn) navAnalyticsBtn.className = activeNavClass;
+
+      fetchStrategyAnalytics(state.analyticsDays);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (viewName === 'analysis-24h' || viewName === 'analysis24h') {
+      if (dashView) dashView.classList.add('hidden');
+      if (repView) repView.classList.add('hidden');
+      if (analyticsView) analyticsView.classList.add('hidden');
       if (analysisView) analysisView.classList.remove('hidden');
 
       if (navDashBtn) navDashBtn.className = inactiveNavClass;
       if (navRepBtn) navRepBtn.className = inactiveNavClass;
+      if (navAnalyticsBtn) navAnalyticsBtn.className = inactiveNavClass;
       if (navAnalysisBtn) navAnalysisBtn.className = activeNavClass;
 
       if (state.analysis24hList.length === 0) {
@@ -3372,10 +3730,12 @@
     } else if (viewName === 'report') {
       if (dashView) dashView.classList.add('hidden');
       if (analysisView) analysisView.classList.add('hidden');
+      if (analyticsView) analyticsView.classList.add('hidden');
       if (repView) repView.classList.remove('hidden');
 
       if (navDashBtn) navDashBtn.className = inactiveNavClass;
       if (navAnalysisBtn) navAnalysisBtn.className = inactiveNavClass;
+      if (navAnalyticsBtn) navAnalyticsBtn.className = inactiveNavClass;
       if (navRepBtn) navRepBtn.className = activeNavClass;
 
       if (state.reportList.length === 0) {
@@ -3387,13 +3747,15 @@
     } else {
       if (repView) repView.classList.add('hidden');
       if (analysisView) analysisView.classList.add('hidden');
+      if (analyticsView) analyticsView.classList.add('hidden');
       if (dashView) dashView.classList.remove('hidden');
 
       if (navRepBtn) navRepBtn.className = inactiveNavClass;
       if (navAnalysisBtn) navAnalysisBtn.className = inactiveNavClass;
+      if (navAnalyticsBtn) navAnalyticsBtn.className = inactiveNavClass;
       if (navDashBtn) navDashBtn.className = activeNavClass;
 
-      if (window.location.hash.startsWith('#report') || window.location.hash.startsWith('#analysis-24h')) {
+      if (window.location.hash.startsWith('#report') || window.location.hash.startsWith('#analysis-24h') || window.location.hash.startsWith('#analytics')) {
         history.replaceState(null, '', window.location.pathname);
       }
     }
@@ -3776,9 +4138,224 @@
     window.open(`/analysis_24h.html${fileParam}`, '_blank');
   }
 
+  async function fetchStrategyAnalytics(days) {
+    if (state.isAnalyticsLoading) return;
+    state.isAnalyticsLoading = true;
+    const dVal = Number.isFinite(Number(days)) ? Number(days) : 14;
+    const ex = state.activeExchange === 'combined'
+      ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+      : state.activeExchange;
+
+    try {
+      const baseUrl = getApiBaseUrl();
+      const [funnelRes, kpiRes] = await Promise.all([
+        fetch(`${baseUrl}/api/analytics/funnel?exchange=${encodeURIComponent(ex)}&days=${dVal}`),
+        fetch(`${baseUrl}/api/analytics/kpi?exchange=${encodeURIComponent(ex)}&days=${dVal}`),
+      ]);
+      const funnelData = funnelRes.ok ? await funnelRes.json() : {};
+      const kpiData = kpiRes.ok ? await kpiRes.json() : {};
+      renderStrategyAnalytics(funnelData, kpiData);
+    } catch (err) {
+      console.warn('전략 분석 데이터 조회 실패:', err);
+    } finally {
+      state.isAnalyticsLoading = false;
+    }
+  }
+
+  function renderAnalyticsGroupList(containerId, items) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    el.replaceChildren();
+    if (!Array.isArray(items) || items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'text-slate-500 text-center py-4';
+      empty.textContent = '집계된 거래 데이터가 없습니다.';
+      el.appendChild(empty);
+      return;
+    }
+    items.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'rounded-lg bg-slate-900/60 border border-slate-800/80 px-3 py-2 flex items-center justify-between gap-2';
+
+      const left = document.createElement('div');
+      const lbl = document.createElement('div');
+      lbl.className = 'font-semibold text-slate-200';
+      lbl.textContent = String(item.label || '-');
+      const sub = document.createElement('div');
+      sub.className = 'text-[11px] text-slate-400';
+      sub.textContent = `${item.count || 0}건 · 승률 ${Number(item.win_rate_pct || 0).toFixed(1)}%`;
+      left.append(lbl, sub);
+
+      const pnl = Number(item.total_pnl_krw || 0);
+      const right = document.createElement('div');
+      right.className = `font-bold tabular-nums ${pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+      right.textContent = `${pnl >= 0 ? '+' : ''}${formatKrw(pnl)}`;
+
+      row.append(left, right);
+      el.appendChild(row);
+    });
+  }
+
+  function renderStrategyAnalytics(funnelData, kpiData) {
+    const funnelBadge = document.getElementById('analytics_funnel_badge');
+    if (funnelBadge) {
+      const total = Number((funnelData && funnelData.total_scans) || 0);
+      const buys = Number((funnelData && funnelData.buy_executed) || 0);
+      funnelBadge.textContent = `스캔 ${total.toLocaleString()}건 → 매수 ${buys.toLocaleString()}건`;
+    }
+
+    const stagesEl = document.getElementById('analytics_funnel_stages');
+    if (stagesEl) {
+      stagesEl.replaceChildren();
+      const stages = (funnelData && Array.isArray(funnelData.stages)) ? funnelData.stages : [];
+      if (stages.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'text-slate-500 text-center py-4';
+        empty.textContent = '해당 기간의 의사결정 스캔 로그가 없습니다.';
+        stagesEl.appendChild(empty);
+      } else {
+        stages.forEach(st => {
+          const wrap = document.createElement('div');
+          wrap.className = 'space-y-1';
+          const head = document.createElement('div');
+          head.className = 'flex justify-between text-slate-300';
+          const lSpan = document.createElement('span');
+          lSpan.textContent = String(st.label || '');
+          const rSpan = document.createElement('span');
+          rSpan.className = 'font-mono text-slate-200';
+          rSpan.textContent = `${Number(st.count || 0).toLocaleString()}건 (${Number(st.pct || 0).toFixed(1)}%)`;
+          head.append(lSpan, rSpan);
+
+          const track = document.createElement('div');
+          track.className = 'w-full h-2 rounded-full bg-slate-800 overflow-hidden';
+          const bar = document.createElement('div');
+          bar.className = 'h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400';
+          bar.style.width = `${Math.max(1, Math.min(100, Number(st.pct || 0)))}%`;
+          track.appendChild(bar);
+          wrap.append(head, track);
+          stagesEl.appendChild(wrap);
+        });
+      }
+    }
+
+    const alphaEl = document.getElementById('analytics_alpha_histogram');
+    if (alphaEl) {
+      alphaEl.replaceChildren();
+      const hist = (funnelData && Array.isArray(funnelData.alpha_histogram)) ? funnelData.alpha_histogram : [];
+      hist.forEach(item => {
+        const box = document.createElement('div');
+        box.className = 'rounded-lg bg-slate-900/70 border border-slate-800 p-2';
+        const bLbl = document.createElement('div');
+        bLbl.className = 'text-slate-400 font-semibold';
+        bLbl.textContent = String(item.bucket || '');
+        const bVal = document.createElement('div');
+        bVal.className = 'text-sm font-bold text-white mt-0.5';
+        bVal.textContent = `${Number(item.pct || 0).toFixed(0)}%`;
+        const bCnt = document.createElement('div');
+        bCnt.className = 'text-[10px] text-slate-500';
+        bCnt.textContent = `${Number(item.count || 0).toLocaleString()}건`;
+        box.append(bLbl, bVal, bCnt);
+        alphaEl.appendChild(box);
+      });
+    }
+
+    const reasonsEl = document.getElementById('analytics_top_reasons');
+    if (reasonsEl) {
+      reasonsEl.replaceChildren();
+      const reasons = (funnelData && Array.isArray(funnelData.top_block_reasons)) ? funnelData.top_block_reasons : [];
+      if (reasons.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'text-slate-500 text-center py-4';
+        empty.textContent = '집계된 차단 사유가 없습니다.';
+        reasonsEl.appendChild(empty);
+      } else {
+        reasons.forEach((item, idx) => {
+          const row = document.createElement('div');
+          row.className = 'rounded-lg bg-slate-900/60 border border-slate-800/80 px-3 py-2 flex items-center justify-between gap-2';
+          const left = document.createElement('div');
+          const title = document.createElement('div');
+          title.className = 'font-medium text-slate-200';
+          title.textContent = `${idx + 1}. ${String(item.label || '')}`;
+          const hint = document.createElement('div');
+          hint.className = 'text-[11px] text-slate-400';
+          hint.textContent = `관련 설정: ${String(item.hint || '-')}`;
+          left.append(title, hint);
+
+          const right = document.createElement('div');
+          right.className = 'text-right shrink-0 font-mono text-amber-300 font-semibold';
+          right.textContent = `${Number(item.count || 0).toLocaleString()}건 (${Number(item.pct || 0).toFixed(1)}%)`;
+          row.append(left, right);
+          reasonsEl.appendChild(row);
+        });
+      }
+    }
+
+    const summaryEl = document.getElementById('analytics_kpi_summary');
+    const summary = (kpiData && kpiData.summary) ? kpiData.summary : {};
+    if (summaryEl) {
+      summaryEl.replaceChildren();
+      const totalPnl = Number(summary.total_pnl_krw || 0);
+      const chips = [
+        `총 거래 ${Number(summary.total_trades || 0).toLocaleString()}건`,
+        `승률 ${Number(summary.win_rate_pct || 0).toFixed(1)}%`,
+        `수익팩터 ${summary.profit_factor != null ? Number(summary.profit_factor).toFixed(2) : '-'}`,
+        `누적 순손익 ${totalPnl >= 0 ? '+' : ''}${formatKrw(totalPnl)}`,
+      ];
+      chips.forEach(txt => {
+        const span = document.createElement('span');
+        span.className = 'px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 font-semibold';
+        span.textContent = txt;
+        summaryEl.appendChild(span);
+      });
+    }
+
+    const tbody = document.getElementById('analytics_exit_reasons_tbody');
+    if (tbody) {
+      tbody.replaceChildren();
+      const rows = (kpiData && Array.isArray(kpiData.by_exit_reason)) ? kpiData.by_exit_reason : [];
+      if (rows.length === 0) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 6;
+        td.className = 'p-4 text-center text-slate-500';
+        td.textContent = '해당 기간의 청산 거래 기록이 없습니다.';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        rows.forEach(item => {
+          const tr = document.createElement('tr');
+          tr.className = 'hover:bg-slate-800/40';
+          const pnl = Number(item.total_pnl_krw || 0);
+          const avgPct = Number(item.avg_pnl_pct || 0);
+          const cells = [
+            { text: String(item.label || '-'), cls: 'p-2.5 font-semibold text-slate-200' },
+            { text: `${Number(item.count || 0)}건`, cls: 'p-2.5 tabular-nums' },
+            { text: `${Number(item.win_rate_pct || 0).toFixed(1)}%`, cls: 'p-2.5 tabular-nums' },
+            { text: `${avgPct >= 0 ? '+' : ''}${avgPct.toFixed(2)}%`, cls: `p-2.5 tabular-nums ${avgPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}` },
+            { text: `${pnl >= 0 ? '+' : ''}${formatKrw(pnl)}`, cls: `p-2.5 font-bold tabular-nums ${pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}` },
+            { text: item.avg_hold_min != null ? `${item.avg_hold_min}분` : '-', cls: 'p-2.5 tabular-nums text-slate-400' },
+          ];
+          cells.forEach(c => {
+            const td = document.createElement('td');
+            td.className = c.cls;
+            td.textContent = c.text;
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+      }
+    }
+
+    renderAnalyticsGroupList('analytics_regime_list', (kpiData && kpiData.by_regime) || []);
+    renderAnalyticsGroupList('analytics_hold_list', (kpiData && kpiData.by_hold_duration) || []);
+    renderAnalyticsGroupList('analytics_hour_list', (kpiData && kpiData.by_hour_block) || []);
+  }
+
   function checkHashRoute() {
     const hash = window.location.hash;
-    if (hash.startsWith('#analysis-24h') || hash.startsWith('#analysis24h')) {
+    if (hash.startsWith('#analytics')) {
+      switchView('analytics');
+    } else if (hash.startsWith('#analysis-24h') || hash.startsWith('#analysis24h')) {
       const match = hash.match(/file=([^&]+)/) || hash.match(/symbol=([^&]+)/);
       const target = match ? decodeURIComponent(match[1]) : '';
       switchView('analysis-24h', target);
@@ -3806,11 +4383,17 @@
   window.copyAnalysis24hMarkdown = copyAnalysis24hMarkdown;
   window.downloadAnalysis24hMarkdown = downloadAnalysis24hMarkdown;
   window.openAnalysis24hInNewTab = openAnalysis24hInNewTab;
+  window.onAnalyticsDaysChange = (val) => {
+    state.analyticsDays = Number(val || 0);
+    fetchStrategyAnalytics(state.analyticsDays);
+  };
+  window.refreshStrategyAnalytics = () => fetchStrategyAnalytics(state.analyticsDays);
 
   // Initialize on DOM Ready
   document.addEventListener('DOMContentLoaded', () => {
     window.switchExchange('combined');
     setupPolling();
+    fetchConfigHistory();
 
     // 초기 해시 라우팅 확인
     checkHashRoute();
