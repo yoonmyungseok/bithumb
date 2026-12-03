@@ -609,7 +609,11 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         self.assertIn(".table-scroll-daily-history", css)
         self.assertIn(".table-scroll-confirmed-fills", css)
         self.assertIn(".api-cards-grid-single", css)
+        self.assertIn(".safety-api-layout-single", css)
+        self.assertIn("minmax(0, 5fr) minmax(0, 7fr)", css)
+        self.assertIn('id="safety_api_layout"', html)
         self.assertIn("api-cards-grid-single", self.app_js_content)
+        self.assertIn("safety-api-layout-single", self.app_js_content)
         self.assertIn("const isMultiDetail = Object.keys(details).length > 1;", self.app_js_content)
 
 

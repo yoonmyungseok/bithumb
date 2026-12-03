@@ -1553,6 +1553,13 @@
       apiGrid.classList.toggle('api-cards-grid-single', isSingle);
     }
 
+    const safetyApiLayout = document.getElementById('safety_api_layout');
+    if (safetyApiLayout) {
+      safetyApiLayout.classList.toggle('space-y-4', !isSingle);
+      safetyApiLayout.classList.toggle('sm:space-y-6', !isSingle);
+      safetyApiLayout.classList.toggle('safety-api-layout-single', isSingle);
+    }
+
     const labelAll = document.getElementById('modal_action_label_all');
     const labelBt = document.getElementById('modal_action_label_bithumb');
     const labelUp = document.getElementById('modal_action_label_upbit');

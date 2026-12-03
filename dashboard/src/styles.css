@@ -146,6 +146,29 @@ body {
   }
 }
 
+/* 단일 거래소 모드 데스크톱(xl+)에서는 실거래 안전 상태(좌 5)와 API 사용량(우 7)을 나란히 배치한다. */
+.safety-api-layout-single {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+@media (min-width: 1280px) {
+  .safety-api-layout-single {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 1.5rem;
+    align-items: stretch;
+  }
+  .safety-api-layout-single > #safety_panel,
+  .safety-api-layout-single > #api_usage_panel {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .safety-api-layout-single > #api_usage_panel > #api_cards_grid {
+    flex: 1;
+  }
+}
+
 /* Custom Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
