@@ -6,6 +6,8 @@
   const state = {
     currentTab: 'all',
     activeExchange: 'combined',
+    enabledExchanges: ['bithumb', 'upbit'],
+    defaultExchange: 'combined',
     customPort: window.location.port || '7979',
     autoRefreshInterval: 5000,
     timerId: null,
@@ -487,15 +489,22 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       const data = await res.json();
+      syncExchangeVisibility(data);
       state.lastData = data;
       renderDashboard(data);
       // 상태 갱신과 같은 주기로 비정상 로그만 읽어 운영 이상을 빠르게 확인한다.
       fetchAlertLogs();
 
       if (connStatusEl) {
+        const isSingle = state.enabledExchanges.length === 1;
+        const connLabel = isSingle && state.enabledExchanges[0] === 'upbit'
+          ? '업비트 게이트웨이 정상 연결됨 (:7979)'
+          : (isSingle && state.enabledExchanges[0] === 'bithumb'
+            ? '빗썸 게이트웨이 정상 연결됨 (:7979)'
+            : '통합 게이트웨이 정상 연결됨 (:7979)');
         connStatusEl.innerHTML = `
           <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 pulse-dot mr-2"></span>
-          <span class="text-xs font-medium text-emerald-400">통합 게이트웨이 정상 연결됨 (:7979)</span>
+          <span class="text-xs font-medium text-emerald-400">${connLabel}</span>
         `;
       }
       state.countdown = 5;
@@ -1482,9 +1491,82 @@
     }
   }
 
+  // 활성 거래소 목록(ENABLED_EXCHANGES)에 맞춰 탭, API 카드, 제어 모달 표시를 동기화한다.
+  function updateExchangeTabStyles(exchange) {
+    document.querySelectorAll('.exchange-tab-btn').forEach(btn => {
+      btn.classList.remove('bg-blue-600', 'text-white');
+      btn.classList.add('text-slate-400');
+    });
+    const activeBtn = document.getElementById(`exchange_${exchange}`);
+    if (activeBtn) {
+      activeBtn.classList.add('bg-blue-600', 'text-white');
+      activeBtn.classList.remove('text-slate-400');
+    }
+  }
+
+  function syncExchangeVisibility(data) {
+    if (data && Array.isArray(data.enabled_exchanges) && data.enabled_exchanges.length > 0) {
+      state.enabledExchanges = data.enabled_exchanges
+        .map(x => String(x || '').trim().toLowerCase())
+        .filter(x => x === 'bithumb' || x === 'upbit');
+    }
+    if (state.enabledExchanges.length === 0) {
+      state.enabledExchanges = ['bithumb', 'upbit'];
+    }
+    const isSingle = state.enabledExchanges.length === 1;
+    state.defaultExchange = (data && data.default_exchange)
+      ? String(data.default_exchange).toLowerCase()
+      : (isSingle ? state.enabledExchanges[0] : 'combined');
+
+    // 단일 거래소 모드에서는 허용되지 않은 탭을 자동으로 기본 거래소로 보정한다.
+    if (isSingle && state.activeExchange !== state.defaultExchange) {
+      state.activeExchange = state.defaultExchange;
+    } else if (!isSingle && !['combined', 'bithumb', 'upbit'].includes(state.activeExchange)) {
+      state.activeExchange = 'combined';
+    }
+    updateExchangeTabStyles(state.activeExchange);
+
+    const tabCombined = document.getElementById('exchange_combined');
+    const tabBithumb = document.getElementById('exchange_bithumb');
+    const tabUpbit = document.getElementById('exchange_upbit');
+    if (tabCombined) tabCombined.classList.toggle('hidden', isSingle);
+    if (tabBithumb) tabBithumb.classList.toggle('hidden', !state.enabledExchanges.includes('bithumb'));
+    if (tabUpbit) tabUpbit.classList.toggle('hidden', !state.enabledExchanges.includes('upbit'));
+
+    const cardBithumb = document.getElementById('api_card_bithumb');
+    const cardBithumbGemini = document.getElementById('api_card_gemini_bithumb');
+    const cardUpbit = document.getElementById('api_card_upbit');
+    const cardUpbitGemini = document.getElementById('api_card_gemini_upbit');
+    const showBt = state.enabledExchanges.includes('bithumb');
+    const showUp = state.enabledExchanges.includes('upbit');
+    if (cardBithumb) cardBithumb.classList.toggle('hidden', !showBt);
+    if (cardBithumbGemini) cardBithumbGemini.classList.toggle('hidden', !showBt);
+    if (cardUpbit) cardUpbit.classList.toggle('hidden', !showUp);
+    if (cardUpbitGemini) cardUpbitGemini.classList.toggle('hidden', !showUp);
+
+    const apiGrid = document.getElementById('api_cards_grid');
+    if (apiGrid) {
+      apiGrid.classList.toggle('xl:grid-cols-4', !isSingle);
+      apiGrid.classList.toggle('xl:grid-cols-2', isSingle);
+    }
+
+    const labelAll = document.getElementById('modal_action_label_all');
+    const labelBt = document.getElementById('modal_action_label_bithumb');
+    const labelUp = document.getElementById('modal_action_label_upbit');
+    const actionGrid = document.getElementById('modal-action-exchange-grid');
+    if (labelAll) labelAll.classList.toggle('hidden', isSingle);
+    if (labelBt) labelBt.classList.toggle('hidden', !showBt);
+    if (labelUp) labelUp.classList.toggle('hidden', !showUp);
+    if (actionGrid) {
+      actionGrid.classList.toggle('grid-cols-3', !isSingle);
+      actionGrid.classList.toggle('grid-cols-1', isSingle);
+    }
+  }
+
   // Render Core Dashboard Data
   function renderDashboard(data) {
     if (!data) return;
+    syncExchangeVisibility(data);
 
     // 통합 게이트웨이 응답 구조 지원 (combined, bithumb, upbit)
     let d = data;
@@ -2687,10 +2769,13 @@
       btn.innerText = actionName === 'panic' ? '전량 매도 실행' : '확인 및 실행';
     }
 
-    // 기본 대상 거래소: 현재 활성 탭
+    // 기본 대상 거래소: 단일 모드면 활성 거래소, 듀얼 모드면 현재 활성 탭
+    const defaultTarget = state.enabledExchanges.length === 1
+      ? state.defaultExchange
+      : (state.activeExchange === 'combined' ? 'all' : (state.activeExchange || 'all'));
     const radios = document.getElementsByName('modal_action_exchange');
     radios.forEach(r => {
-      r.checked = (r.value === (state.activeExchange || 'all'));
+      r.checked = (r.value === defaultTarget);
     });
 
     const inputWrap = document.getElementById('modal-confirm-input-wrap');
@@ -2974,16 +3059,13 @@
 
   // Exchange Switcher
   window.switchExchange = function (exchange) {
-    state.activeExchange = exchange;
-    document.querySelectorAll('.exchange-tab-btn').forEach(btn => {
-      btn.classList.remove('bg-blue-600', 'text-white');
-      btn.classList.add('text-slate-400');
-    });
-    const activeBtn = document.getElementById(`exchange_${exchange}`);
-    if (activeBtn) {
-      activeBtn.classList.add('bg-blue-600', 'text-white');
-      activeBtn.classList.remove('text-slate-400');
+    const isSingle = state.enabledExchanges.length === 1;
+    let targetEx = exchange;
+    if (isSingle && !state.enabledExchanges.includes(targetEx)) {
+      targetEx = state.defaultExchange;
     }
+    state.activeExchange = targetEx;
+    updateExchangeTabStyles(targetEx);
     if (state.lastData) {
       renderDashboard(state.lastData);
     }
@@ -3002,7 +3084,9 @@
 
     // 거래소 판별: 파라미터 exchange > activeExchange > 기본값 bithumb
     let targetEx = (exchange || state.activeExchange || 'bithumb').toLowerCase();
-    if (targetEx === 'combined') targetEx = 'bithumb';
+    if (targetEx === 'combined') {
+      targetEx = state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb';
+    }
     const tvPrefix = targetEx === 'upbit' ? 'UPBIT' : 'BITHUMB';
     const exNameKo = targetEx === 'upbit' ? '업비트' : '빗썸';
 

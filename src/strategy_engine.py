@@ -1459,7 +1459,7 @@ def calculate_macd_acceleration(
         "macd": round(macd_series[-1], 2),
         "signal": round(signal_series[-1], 2),
         "hist": round(hist_now, 2),
-        "slope": round(slope, 4),
+        "slope": round(slope, 8),
         "is_accelerating": is_accelerating,
         "momentum_state": state,
     }

@@ -90,21 +90,21 @@ class TickRoundingDirectionalTests(unittest.TestCase):
         bithumb = BithumbAPI()
         bithumb._request = MagicMock(return_value={"order_id": "test-ord"})
 
-        # 빗썸 매수 지정가 ➜ 1원 틱 내림 보정 확인 (543.26 -> 543) 및 수량 4자리 보정
+        # 빗썸 매수 지정가 ➜ 1원 틱 내림 보정 확인 (543.26 -> 543) 및 수량 8자리 보정
         bithumb.create_order(market="KRW-TRX", side="bid", volume=10.12345678, price=543.26, ord_type="limit")
         sent_data = bithumb._request.call_args[1]["data"]
         self.assertEqual(sent_data["price"], "543")
-        self.assertEqual(sent_data["volume"], "10.1235")  # 4자리 반올림 자동 보정
+        self.assertEqual(sent_data["volume"], "10.12345678")  # 8자리 소수점 정밀도 보존
 
         # 빗썸 매도 지정가 ➜ 1원 틱 올림 보정 확인 (543.21 -> 544)
         bithumb.create_order(market="KRW-TRX", side="ask", volume=10.0, price=543.21, ord_type="limit")
         sent_data = bithumb._request.call_args[1]["data"]
         self.assertEqual(sent_data["price"], "544")
 
-        # 빗썸 시장가 매도 ➜ 수량 4자리 자동 보정 확인
+        # 빗썸 시장가 매도 ➜ 수량 8자리 소수점 보존 확인
         bithumb.create_order(market="KRW-TRX", side="ask", volume=79.66758, ord_type="market")
         sent_data = bithumb._request.call_args[1]["data"]
-        self.assertEqual(sent_data["volume"], "79.6676")
+        self.assertEqual(sent_data["volume"], "79.66758")
 
         # 빗썸 매수 지정가 (10~100원 구간 0.01원 틱) ➜ 내림 보정 확인 (45.678 -> 45.67)
         bithumb.create_order(market="KRW-ICX", side="bid", volume=10.0, price=45.678, ord_type="limit")

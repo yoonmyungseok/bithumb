@@ -91,7 +91,15 @@ class TestIsolatedBotBudgetMode(unittest.TestCase):
 
         order_journal = MagicMock()
         order_journal.orders = [
-            {"market": "KRW-XRP", "side": "bid", "status": "FILLED", "volume": 50.0, "created_at": 100.0}
+            {
+                "market": "KRW-XRP",
+                "side": "bid",
+                "status": "FILLED",
+                "volume": 50.0,
+                "executed_volume": 50.0,
+                "processed_executed_volume": 50.0,
+                "created_at": 100.0,
+            }
         ]
 
         bot_held = get_bot_held_markets(balances, order_journal=order_journal)

@@ -130,11 +130,17 @@ class UnifiedDashboardServer:
         alert_log_dir: str | None = None,
         reports_dir: str | None = None,
         analysis_24h_dir: str | None = None,
+        enabled_exchanges: list[str] | tuple[str, ...] | None = None,
     ):
         self.port = port if port is not None else int(os.getenv("DASHBOARD_PORT", "7979"))
         self.host = host if host is not None else os.getenv("DASHBOARD_HOST", "100.76.22.126")
         self.bithumb_api_url = bithumb_api_url.rstrip("/")
         self.upbit_api_url = upbit_api_url.rstrip("/")
+        self._explicit_enabled_exchanges = (
+            [str(x).strip().lower() for x in enabled_exchanges if str(x).strip().lower() in ("bithumb", "upbit")]
+            if enabled_exchanges is not None
+            else None
+        )
         self.static_dir = static_dir or self._resolve_static_dir()
         # 설정된 경우에만 원격 제어에 토큰을 요구해 기존 로컬 운영 환경의 호환을 유지한다.
         self.action_token = os.getenv("DASHBOARD_ACTION_TOKEN", "").strip()
@@ -157,6 +163,25 @@ class UnifiedDashboardServer:
         self._last_success_ts: dict[str, float] = {}
         self.http_session = requests.Session()
         self.http_session.trust_env = False
+
+    def get_enabled_exchanges(self) -> list[str]:
+        """활성화된 거래소 목록을 반환한다 (ENABLED_EXCHANGES 미설정 시 bithumb, upbit 모두 활성)."""
+        if self._explicit_enabled_exchanges:
+            return list(self._explicit_enabled_exchanges)
+        raw = str(os.getenv("ENABLED_EXCHANGES", "") or "").strip()
+        if not raw:
+            return ["bithumb", "upbit"]
+        parsed: list[str] = []
+        for token in raw.split(","):
+            ex = token.strip().lower()
+            if ex in ("bithumb", "upbit") and ex not in parsed:
+                parsed.append(ex)
+        return parsed if parsed else ["bithumb", "upbit"]
+
+    def get_default_exchange(self) -> str:
+        """활성 거래소가 1개뿐이면 해당 거래소를, 2개 이상이면 combined를 기본 탭으로 반환한다."""
+        enabled = self.get_enabled_exchanges()
+        return enabled[0] if len(enabled) == 1 else "combined"
 
     def is_action_authorized(self, supplied_token: str) -> bool:
         """원격 제어 토큰이 설정된 경우에만 상수 시간 비교로 검증한다."""
@@ -263,6 +288,9 @@ class UnifiedDashboardServer:
             target = "combined"
 
         now = time.time()
+        enabled_set = set(self.get_enabled_exchanges())
+        if target != "combined" and target not in enabled_set:
+            return {"alerts": [], "exchange": target, "updated_at": now, "level_filter": str(level_filter or "ALL").upper(), "keyword": keyword}
         with self._alert_cache_lock:
             cached_entry = self._alert_cache.get(target)
             if cached_entry:
@@ -276,6 +304,8 @@ class UnifiedDashboardServer:
                 files_changed = False
                 current_mtimes = {}
                 for filename, (_, exchange) in ALERT_LOG_SOURCES.items():
+                    if exchange not in enabled_set and exchange != "combined":
+                        continue
                     if target != "combined" and exchange != target:
                         continue
                     path = os.path.join(self.alert_log_dir, filename)
@@ -296,7 +326,10 @@ class UnifiedDashboardServer:
         alerts: list[dict[str, str]] = []
         scan_mtimes: dict[str, float] = {}
         for filename, (source, exchange) in ALERT_LOG_SOURCES.items():
-            # 통합 탭은 양쪽 거래소와 통합 게이트웨이 로그를 모두 포함한다.
+            # 비활성화된 거래소 로그는 통합 탭에서도 제외한다.
+            if exchange not in enabled_set and exchange != "combined":
+                continue
+            # 통합 탭은 활성 거래소와 통합 게이트웨이 로그만 포함한다.
             if target != "combined" and exchange != target:
                 continue
             path = os.path.join(self.alert_log_dir, filename)
@@ -565,6 +598,61 @@ class UnifiedDashboardServer:
             return base_dir
         return None
 
+    def _build_offline_exchange_status(self, exchange_name: str, message: str = "봇 프로세스 미구동 또는 응답 없음", status_code: str = "OFFLINE") -> dict[str, Any]:
+        """오프라인 또는 비활성 거래소에 대한 fail-closed 기본 상태 객체를 생성한다."""
+        fb_mi: dict[str, Any] = {}
+        if status_code != "DISABLED":
+            try:
+                fb_mi = MarketIntelligenceService.get_instance(exchange_scope=exchange_name).get_latest_intelligence(max_age_sec=3600.0) or {}
+            except Exception:
+                fb_mi = {}
+
+        return {
+            "online": False,
+            "status": status_code,
+            "exchange": exchange_name,
+            "title": f"{exchange_name.capitalize()} 트레이딩 봇",
+            "total_equity": 0.0,
+            "bot_equity": 0.0,
+            "manual_isolated_equity": 0.0,
+            "krw_available": 0.0,
+            "daily_start_equity": 0.0,
+            "daily_pnl_krw": 0.0,
+            "daily_pnl_pct": 0.0,
+            "realized_pnl_krw": 0.0,
+            "total_trades": 0,
+            "win_trades": 0,
+            "win_rate": 0.0,
+            "positions": [],
+            "candidates": [],
+            "recent_trades": [],
+            "recent_orders": [],
+            "recent_decisions": [],
+            "decision_summary": {},
+            "daily_stats_history": [],
+            "confirmed_fill_performance": {},
+            "message": message,
+            "safety": {
+                "entry_ready": False,
+                "entry_block_reasons": [message],
+                "entry_blocking_markets": [],
+                "reconciliation_state": "PENDING",
+                "order_status_counts": {},
+                "feed": {"is_healthy": False, "status": status_code},
+                "private_ws": {"is_connected": False, "is_running": False, "status": status_code, "pending_order_events": 0},
+            },
+            "api_usage": {
+                "exchange": {},
+                "gemini": {},
+                "gemini_bithumb": {},
+                "gemini_upbit": {},
+                "ai_provider_bithumb": {},
+            },
+            "market_intelligence": fb_mi,
+            "market_intelligence_bithumb": fb_mi if exchange_name == "bithumb" else {},
+            "market_intelligence_upbit": fb_mi if exchange_name == "upbit" else {},
+        }
+
     def fetch_exchange_status(self, api_url: str, exchange_name: str) -> dict[str, Any]:
         """개별 거래소 봇의 상태를 5.0초 타임아웃으로 안전 조회 및 Stale-While-Revalidate 지원"""
         now = time.time()
@@ -597,62 +685,22 @@ class UnifiedDashboardServer:
             return fallback_data
 
         # 오프라인은 신규 매수 가능으로 해석될 여지가 없도록 명시적으로 차단한다.
-        fb_mi: dict[str, Any] = {}
-        try:
-            fb_mi = MarketIntelligenceService.get_instance(exchange_scope=exchange_name).get_latest_intelligence(max_age_sec=3600.0) or {}
-        except Exception:
-            fb_mi = {}
-
-        return {
-            "online": False,
-            "status": "OFFLINE",
-            "exchange": exchange_name,
-            "title": f"{exchange_name.capitalize()} 트레이딩 봇",
-            "total_equity": 0.0,
-            "bot_equity": 0.0,
-            "manual_isolated_equity": 0.0,
-            "krw_available": 0.0,
-            "daily_start_equity": 0.0,
-            "daily_pnl_krw": 0.0,
-            "daily_pnl_pct": 0.0,
-            "realized_pnl_krw": 0.0,
-            "total_trades": 0,
-            "win_trades": 0,
-            "win_rate": 0.0,
-            "positions": [],
-            "candidates": [],
-            "recent_trades": [],
-            "recent_orders": [],
-            "recent_decisions": [],
-            "decision_summary": {},
-            "daily_stats_history": [],
-            "confirmed_fill_performance": {},
-            "message": "봇 프로세스 미구동 또는 응답 없음",
-            "safety": {
-                "entry_ready": False,
-                "entry_block_reasons": ["봇 프로세스 미구동 또는 응답 없음"],
-                "entry_blocking_markets": [],
-                "reconciliation_state": "PENDING",
-                "order_status_counts": {},
-                "feed": {"is_healthy": False, "status": "OFFLINE"},
-                "private_ws": {"is_connected": False, "is_running": False, "status": "OFFLINE", "pending_order_events": 0},
-            },
-            "api_usage": {
-                "exchange": {},
-                "gemini": {},
-                "gemini_bithumb": {},
-                "gemini_upbit": {},
-                "ai_provider_bithumb": {},
-            },
-            "market_intelligence": fb_mi,
-            "market_intelligence_bithumb": fb_mi if exchange_name == "bithumb" else {},
-            "market_intelligence_upbit": fb_mi if exchange_name == "upbit" else {},
-        }
+        return self._build_offline_exchange_status(exchange_name)
 
     def get_aggregated_status(self) -> dict[str, Any]:
-        """빗썸과 업비트의 상태를 수집하여 통합 지표 산출"""
-        bithumb_data = self.fetch_exchange_status(self.bithumb_api_url, "bithumb")
-        upbit_data = self.fetch_exchange_status(self.upbit_api_url, "upbit")
+        """활성 거래소의 상태를 수집하여 통합 지표 산출"""
+        enabled = self.get_enabled_exchanges()
+        default_exchange = self.get_default_exchange()
+        bithumb_data = (
+            self.fetch_exchange_status(self.bithumb_api_url, "bithumb")
+            if "bithumb" in enabled
+            else self._build_offline_exchange_status("bithumb", "비활성화된 거래소 (ENABLED_EXCHANGES 설정)", status_code="DISABLED")
+        )
+        upbit_data = (
+            self.fetch_exchange_status(self.upbit_api_url, "upbit")
+            if "upbit" in enabled
+            else self._build_offline_exchange_status("upbit", "비활성화된 거래소 (ENABLED_EXCHANGES 설정)", status_code="DISABLED")
+        )
 
         # 종합 자산 및 손익 지표 산출
         bt_eq = float(bithumb_data.get("total_equity", 0.0) or 0.0)
@@ -1105,6 +1153,8 @@ class UnifiedDashboardServer:
         }
 
         return {
+            "enabled_exchanges": enabled,
+            "default_exchange": default_exchange,
             "combined": combined,
             "bithumb": bithumb_data,
             "upbit": upbit_data,
@@ -1115,11 +1165,12 @@ class UnifiedDashboardServer:
         }
 
     def forward_action(self, action: str, exchange_target: str = "all") -> dict[str, Any]:
-        """지정된 거래소로 명령 전달 (panic, pause, resume 등)"""
+        """지정된 활성 거래소로 명령 전달 (panic, pause, resume 등)"""
         results = {}
         target = exchange_target.lower()
+        enabled = set(self.get_enabled_exchanges())
 
-        if target in ("bithumb", "all"):
+        if target in ("bithumb", "all") and "bithumb" in enabled:
             try:
                 headers = {"X-Dashboard-Action-Token": self.action_token} if self.action_token else None
                 res = self.http_session.post(f"{self.bithumb_api_url}/api/action/{action}", timeout=2.0, headers=headers)
@@ -1127,7 +1178,7 @@ class UnifiedDashboardServer:
             except Exception as e:
                 results["bithumb"] = {"success": False, "message": f"빗썸 연결 실패: {e}"}
 
-        if target in ("upbit", "all"):
+        if target in ("upbit", "all") and "upbit" in enabled:
             try:
                 headers = {"X-Dashboard-Action-Token": self.action_token} if self.action_token else None
                 res = self.http_session.post(f"{self.upbit_api_url}/api/action/{action}", timeout=2.0, headers=headers)
@@ -1150,7 +1201,12 @@ class UnifiedDashboardServer:
 
         # 활성 거래소 코어에서 인메모리 런타임 설정이 있다면 병합
         headers = {"X-Dashboard-Action-Token": self.action_token} if self.action_token else None
-        for api_url in (self.bithumb_api_url, self.upbit_api_url):
+        enabled = set(self.get_enabled_exchanges())
+        active_api_urls = [
+            url for name, url in (("bithumb", self.bithumb_api_url), ("upbit", self.upbit_api_url))
+            if name in enabled
+        ]
+        for api_url in active_api_urls:
             try:
                 res = self.http_session.get(f"{api_url}/api/config", timeout=1.5, headers=headers)
                 if res.status_code == 200:
@@ -1233,11 +1289,14 @@ class UnifiedDashboardServer:
             else:
                 os.environ[k] = str(v)
 
-        # 거래소 코어로 핫 리로드 전파
+        # 거래소 코어로 핫 리로드 전파 (활성화된 거래소만 대상)
         broadcast_results = {}
         headers = {"X-Dashboard-Action-Token": self.action_token} if self.action_token else None
+        enabled = set(self.get_enabled_exchanges())
 
         for name, api_url in [("bithumb", self.bithumb_api_url), ("upbit", self.upbit_api_url)]:
+            if name not in enabled:
+                continue
             try:
                 res = self.http_session.post(
                     f"{api_url}/api/config",

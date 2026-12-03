@@ -90,8 +90,10 @@ class TestConcurrencyRisk(unittest.TestCase):
         # 초기 상태: 1차 분할익절 미완료
         self.assertFalse(self.trailing.partial_tp_done.get(market, False))
 
-        # +3.6% 도달 시 check_position 호출 (1차 분할 익절 기준 +3.5%)
-        action, peak_p, trig_p, peak_pct, real_pct = self.trailing.check_position(market, 1036.0, avg_buy)
+        # +4.2% 도달 시 check_position 호출 (1차 분할 익절 기준 StrategyPolicy.PARTIAL_TP_1_PCT)
+        from strategy_engine import StrategyPolicy
+        tp1_price = avg_buy * (1.0 + StrategyPolicy.PARTIAL_TP_1_PCT + 0.002)
+        action, peak_p, trig_p, peak_pct, real_pct = self.trailing.check_position(market, tp1_price, avg_buy)
         self.assertEqual(action, "PARTIAL_TP_1")
         # 주문 신호는 ACK와 같으므로 체결 처리 전에는 단계를 완료하지 않는다.
         self.assertFalse(self.trailing.partial_tp_done.get(market, False))

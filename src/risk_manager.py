@@ -165,20 +165,34 @@ def calculate_total_equity(
     balances: dict[str, dict[str, float]],
     bithumb: Any,
     price_map: dict[str, float] | None = None,
+    order_journal: Any = None,
+    trailing_tracker: Any = None,
 ) -> float:
-    """원화 잔고 및 보유 코인 평가금액을 합산하여 총 평가 자산 계산 (수동 격리 종목 완전 배제)"""
+    """원화 잔고 및 보유 코인 평가금액을 합산하여 총 평가 자산 계산 (수동 격리 종목 완전 배제).
+
+    order_journal 또는 trailing_tracker가 주어지면 봇이 관리하는 포지션만 합산하고
+    모든 수동 매수 코인을 제외한다.
+    """
     krw_balance = balances.get("KRW", {}).get("balance", 0.0) + balances.get("KRW", {}).get("locked", 0.0)
     total_coin_val = 0.0
     excluded = get_excluded_manual_holdings()
     if price_map is None:
         price_map = _fetch_held_prices(balances, bithumb)
 
+    is_bot_managed_fn = None
+    if order_journal is not None or trailing_tracker is not None:
+        from position_guard import is_bot_managed_position
+        is_bot_managed_fn = is_bot_managed_position
+
     for cur, info in balances.items():
-        if cur == "KRW" or cur in excluded or f"KRW-{cur}" in excluded:
+        if cur in ("KRW", "P") or cur in excluded or f"KRW-{cur}" in excluded:
             continue
         vol = info.get("balance", 0.0) + info.get("locked", 0.0)
         if vol > 0:
-            price = price_map.get(f"KRW-{cur}", 0.0)
+            market = f"KRW-{cur}"
+            if is_bot_managed_fn is not None and not is_bot_managed_fn(order_journal, trailing_tracker, market):
+                continue
+            price = price_map.get(market, 0.0)
             if price > 0:
                 total_coin_val += vol * price
 

@@ -44,10 +44,10 @@ class StrategyAlphaProTests(unittest.TestCase):
 
     def test_composite_alpha_score_high_bullish(self):
         """강세 정배열 시장에서 7대 팩터 앙상블 스코어 65점 이상 승인 검증"""
-        # 5분봉 30개 (자연스러운 우상향 파동, RSI ~55 수준)
+        # 5분봉 60개 (자연스러운 우상향 파동, MACD 가속도 및 RSI ~55 수준)
         candles_5m = []
-        for i in range(30):
-            # i=0(최신) -> 29(과거)
+        for i in range(60):
+            # i=0(최신) -> 59(과거)
             oscillation = 1.5 if i % 2 == 0 else -1.0
             base_p = 1000.0 - (i * 0.8) + oscillation
             candles_5m.append({
@@ -128,6 +128,41 @@ class StrategyAlphaProTests(unittest.TestCase):
 
         self.assertEqual(out["action"], "BUY")
         self.assertGreaterEqual(out["alpha_score"], 65)
+
+    def test_risk_off_macd_acceleration_with_60_candles_and_low_price_coin(self):
+        """5분봉 60개 조회 시 RISK_OFF MACD 가속도가 0 고정 없이 정상 계산되는지 검증."""
+        from strategy_engine import entry_signal
+
+        # 0.01원대 저가 코인에서 최근 반등 가속도가 붙는 60봉 시계열 (index 0이 최신)
+        candles_5m = []
+        for i in range(60):
+            if i < 4:
+                # 최근 4봉 급반등
+                price = 0.0100 + (4 - i) * 0.0003
+            else:
+                # 이전 완만 하락/횡보
+                price = 0.0100 + (i - 4) * 0.00002
+            candles_5m.append({
+                "trade_price": price,
+                "opening_price": price * 0.995,
+                "high_price": price * 1.005,
+                "low_price": price * 0.99,
+                "candle_acc_trade_volume": 1000.0 if i == 0 else 500.0,
+            })
+
+        candles_1h = [{"trade_price": 0.0110 - i * 0.00002} for i in range(25)]
+
+        acc = calculate_macd_acceleration([c["trade_price"] for c in candles_5m])
+        self.assertGreater(acc["slope"], 0.0)
+        self.assertNotEqual(acc["momentum_state"], "NEUTRAL")
+
+        entry = entry_signal(
+            candles_5m,
+            candles_1h=candles_1h,
+            btc_regime="RISK_OFF",
+            market="KRW-SHIB",
+        )
+        self.assertIn("MACD가속도 양수통과", entry["reason"])
 
 
 if __name__ == "__main__":

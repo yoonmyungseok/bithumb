@@ -803,6 +803,53 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertFalse(paused_state["val"])
         self.assertIn("재개", msg_resume)
 
+    def test_single_exchange_mode_skips_disabled_exchange_and_exposes_metadata(self):
+        """ENABLED_EXCHANGES=upbit 단일 모드 시 비활성 거래소 호출을 생략하고 메타데이터를 반환하는지 검증"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            server = UnifiedDashboardServer(
+                bithumb_api_url="http://127.0.0.1:17979",
+                upbit_api_url="http://127.0.0.1:17980",
+                alert_log_dir=tmpdir,
+                reports_dir=tmpdir,
+                analysis_24h_dir=tmpdir,
+                enabled_exchanges=["upbit"],
+            )
+            called_urls = []
+
+            def fake_fetch(api_url, exchange_name):
+                called_urls.append((api_url, exchange_name))
+                return server._build_offline_exchange_status(exchange_name)
+
+            with patch.object(server, "fetch_exchange_status", side_effect=fake_fetch):
+                status = server.get_aggregated_status()
+
+            self.assertEqual(status["enabled_exchanges"], ["upbit"])
+            self.assertEqual(status["default_exchange"], "upbit")
+            self.assertEqual(called_urls, [("http://127.0.0.1:17980", "upbit")])
+            self.assertEqual(status["bithumb"]["status"], "DISABLED")
+
+            post_urls = []
+
+            class FakeResp:
+                status_code = 200
+
+                @staticmethod
+                def json():
+                    return {"success": True, "message": "ok"}
+
+            def fake_post(url, timeout=2.0, headers=None):
+                post_urls.append(url)
+                return FakeResp()
+
+            with patch.object(server.http_session, "post", side_effect=fake_post):
+                action_res = server.forward_action("pause", "all")
+
+            self.assertEqual(post_urls, ["http://127.0.0.1:17980/api/action/pause"])
+            self.assertIn("upbit", action_res["results"])
+            self.assertNotIn("bithumb", action_res["results"])
+
 
 if __name__ == "__main__":
     unittest.main()

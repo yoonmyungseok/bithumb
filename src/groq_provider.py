@@ -22,8 +22,6 @@ DEFAULT_GROQ_MODELS = [
     "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
     "openai/gpt-oss-20b",
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant",
 ]
 
 MAX_GROQ_PROMPT_CHARS = 18000

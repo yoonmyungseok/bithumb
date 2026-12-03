@@ -39,6 +39,7 @@ class TestExecutionSafetyComprehensive(unittest.TestCase):
         self.journal = OrderJournal(data_dir=self.data_dir)
         self.journal.reconciliation_state = "READY"
         self.journal.reconciliation_metrics["last_completed_at"] = time.time()
+        self.journal.set_valuation_ready(True)
         self.executor = SafeOrderExecutor(self.journal)
         self.risk_manager = DailyRiskManager(data_dir=self.data_dir)
         self.trade_memory = TradeMemoryManager(data_dir=self.data_dir)

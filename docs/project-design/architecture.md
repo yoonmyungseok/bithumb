@@ -23,3 +23,5 @@ Python과 Windows 배치·`process_manager.py` 기반의 듀얼 거래소 자동
 
 `KRW-HOLO`는 업비트의 수동 관리 종목으로 환경 설정, 스크리닝, 매수, 주문, 자산 평가, 실시간 청산과 긴급 매도의 자동 경로에서 제외한다.
 
+- `ENABLED_EXCHANGES` 환경변수(기본값 `bithumb,upbit`)를 통해 코드 삭제 없이 단일 거래소 모드(`upbit` 또는 `bithumb`)로 전환할 수 있다. `process_manager.py`의 `all start`/`all status`는 활성 거래소와 대시보드만 대상으로 하며, `all stop`은 잔여 프로세스 안전 정리를 위해 양 거래소와 대시보드를 모두 종료한다.
+

@@ -223,7 +223,7 @@
         </span>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 text-xs">
+      <div id="api_cards_grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 text-xs">
         <!-- 1. 빗썸 Open API 카드 -->
         <div id="api_card_bithumb" class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between space-y-3">
           <div class="flex items-center justify-between">
@@ -1029,16 +1029,16 @@
       </div>
       <div class="space-y-2">
         <label class="text-xs text-slate-400 block font-medium">대상 거래소 선택</label>
-        <div class="grid grid-cols-3 gap-2 text-xs">
-          <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
+        <div id="modal-action-exchange-grid" class="grid grid-cols-3 gap-2 text-xs">
+          <label id="modal_action_label_all" class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
             <input type="radio" name="modal_action_exchange" value="all" checked class="accent-blue-500">
             <span class="text-slate-200 font-semibold">전체</span>
           </label>
-          <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
+          <label id="modal_action_label_bithumb" class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
             <input type="radio" name="modal_action_exchange" value="bithumb" class="accent-amber-500">
             <span class="text-amber-300 font-semibold">빗썸만</span>
           </label>
-          <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
+          <label id="modal_action_label_upbit" class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
             <input type="radio" name="modal_action_exchange" value="upbit" class="accent-blue-400">
             <span class="text-blue-300 font-semibold">업비트만</span>
           </label>

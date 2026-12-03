@@ -263,17 +263,30 @@ class TradingOrchestrator:
         from position_guard import calculate_bot_equity, calculate_bot_unrealized_pnl
         from risk_manager import _fetch_held_prices, filter_small_manual_holdings
 
-        valuation_balances = filter_small_manual_holdings(balances, order_journal, trailing_tracker)
-        price_map = _fetch_held_prices(valuation_balances, exchange)
-        try:
-            total_equity = calculate_total_equity(balances, exchange, price_map=price_map)
-        except TypeError:
-            total_equity = calculate_total_equity(balances, exchange)
+        def _evaluate_balances(current_balances: dict[str, Any]) -> tuple[dict[str, Any], dict[str, float], float, list[str]]:
+            val_balances = filter_small_manual_holdings(current_balances, order_journal, trailing_tracker)
+            p_map = _fetch_held_prices(val_balances, exchange)
+            try:
+                t_equity = calculate_total_equity(
+                    current_balances,
+                    exchange,
+                    price_map=p_map,
+                    order_journal=order_journal,
+                    trailing_tracker=trailing_tracker,
+                )
+            except TypeError:
+                try:
+                    t_equity = calculate_total_equity(current_balances, exchange, price_map=p_map)
+                except TypeError:
+                    t_equity = calculate_total_equity(current_balances, exchange)
 
-        try:
-            held_markets = get_held_markets(balances, exchange, price_map=price_map)
-        except TypeError:
-            held_markets = get_held_markets(balances, exchange)
+            try:
+                h_markets = get_held_markets(current_balances, exchange, price_map=p_map)
+            except TypeError:
+                h_markets = get_held_markets(current_balances, exchange)
+            return val_balances, p_map, t_equity, h_markets
+
+        valuation_balances, price_map, total_equity, held_markets = _evaluate_balances(balances)
 
         # 추적 상태 삭제는 평가액이 아닌 실제 잔고로 판단한다. 시세 누락이나
         # 최소 평가액 미달만으로 보유 포지션의 손절 상태를 지우면 안 된다.
@@ -299,17 +312,7 @@ class TradingOrchestrator:
         if canceled_stale or requoted:
             # 취소/재호가 직후에는 잠긴 잔고가 달라질 수 있으므로 다시 강제 조회한다.
             balances = self.get_balance_snapshot(exchange, force_refresh=True)
-            valuation_balances = filter_small_manual_holdings(balances, order_journal, trailing_tracker)
-            price_map = _fetch_held_prices(valuation_balances, exchange)
-            try:
-                total_equity = calculate_total_equity(balances, exchange, price_map=price_map)
-            except TypeError:
-                total_equity = calculate_total_equity(balances, exchange)
-
-            try:
-                held_markets = get_held_markets(balances, exchange, price_map=price_map)
-            except TypeError:
-                held_markets = get_held_markets(balances, exchange)
+            valuation_balances, price_map, total_equity, held_markets = _evaluate_balances(balances)
 
         krw_available = float(balances.get("KRW", {}).get("balance", 0.0))
 
@@ -551,7 +554,7 @@ class TradingOrchestrator:
 
         def _fetch_market_candles(market: str) -> tuple[str, dict[str, Any] | None]:
             try:
-                candles_5m = exchange.get_candles(unit=interval_minutes, count=30, market=market)
+                candles_5m = exchange.get_candles(unit=interval_minutes, count=60, market=market)
                 candles_1h = exchange.get_candles(unit=60, count=50, market=market)
                 payload: dict[str, Any] = {
                     "candles_5m": candles_5m,
@@ -609,7 +612,7 @@ class TradingOrchestrator:
         if isinstance(cached, list) and len(cached) >= MIN_BTC_5M_CANDLES_FOR_RS:
             return cached
         try:
-            fetched = exchange.get_candles(unit=interval_minutes, count=30, market="KRW-BTC")
+            fetched = exchange.get_candles(unit=interval_minutes, count=60, market="KRW-BTC")
             if isinstance(fetched, list) and len(fetched) >= MIN_BTC_5M_CANDLES_FOR_RS:
                 return fetched
         except Exception:
@@ -640,7 +643,7 @@ class TradingOrchestrator:
             four_hour_history = None
 
         if not isinstance(candles_5m, list):
-            candles_5m = exchange.get_candles(unit=interval_minutes, count=30, market=market)
+            candles_5m = exchange.get_candles(unit=interval_minutes, count=60, market=market)
         if not isinstance(candles_1h, list):
             candles_1h = exchange.get_candles(unit=60, count=50, market=market)
         if four_hour_history is None:

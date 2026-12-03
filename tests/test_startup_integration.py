@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from bithumb_api import BithumbAPI
 from bot_controller import BotController
-from order_safety import CooldownManager, OrderJournal, RiskGuard, SafeOrderExecutor
+from order_safety import CooldownManager, OrderJournal, OrderStatus, RiskGuard, SafeOrderExecutor
 from realtime_engine import RealtimeRiskEngine
 from risk_manager import DailyRiskManager, TrailingStopTracker
 from telegram_alert import TelegramAlert
@@ -152,6 +152,8 @@ class StartupAndIntegrationAuditTests(unittest.TestCase):
         )
 
         paused = [False]
+        buy_cid = journal.record_intent(market="KRW-ETH", side="bid", volume=0.05, price=3800000.0, ord_type="limit")
+        journal.mark(buy_cid, OrderStatus.FILLED, executed_volume=0.05, avg_price=3800000.0, processed_executed_volume=0.05)
 
         rt_engine = RealtimeRiskEngine(
             exchange_factory=lambda: mock_upbit,

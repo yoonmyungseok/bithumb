@@ -497,6 +497,24 @@ class TradingOrchestratorPerformanceTests(unittest.TestCase):
         self.assertEqual(metrics["AI후보랭킹"], 0.0)
         self.assertGreaterEqual(metrics["스윙스캔"], 0.0)
 
+    def test_5m_candle_fetch_requests_at_least_60_bars_for_macd_acceleration(self):
+        """사전 조회 및 폴백 조회에서 MACD 가속도 최소 요구치(38개) 이상인 60봉을 요청하는지 검증."""
+        requested_counts = []
+
+        class CountingAdapter(type(self.adapter)):
+            def get_candles(self, unit=5, count=30, market="KRW-BTC", to=None):
+                if unit == 5:
+                    requested_counts.append((market, count))
+                return super().get_candles(unit=unit, count=count, market=market, to=to)
+
+        adapter = CountingAdapter(self.client)
+        self.orchestrator.prefetch_cycle_candles(adapter, ["KRW-BTC"], 5, prefetch_4h=False)
+        self.orchestrator._resolve_cached_candles("KRW-XRP", 5, adapter, {}, load_4h=False)
+
+        self.assertTrue(requested_counts)
+        for market, count in requested_counts:
+            self.assertGreaterEqual(count, 60, f"{market} 5m candle count={count} < 60")
+
 
 if __name__ == "__main__":
     unittest.main()

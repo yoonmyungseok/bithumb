@@ -2,6 +2,14 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-03 코드 삭제 없는 단일 거래소 전환(`ENABLED_EXCHANGES`) 및 대시보드 전용 표시 지원
+
+- `src/process_manager.py`: `ENABLED_EXCHANGES` 환경변수 파싱(`get_enabled_exchanges()`)을 추가하고 `all start`/`all status`가 활성화된 거래소와 대시보드만 대상으로 실행되도록 개선(`all stop`은 잔여 프로세스 정리를 위해 전체 종료 유지).
+- `src/dashboard_server.py`: `/api/status`에 `enabled_exchanges`·`default_exchange` 메타데이터를 추가하고, 비활성 거래소에 대한 내부 HTTP 호출, 원격 제어(`forward_action`), 공통 설정 전파(`get_common_config`/`update_common_config`), 이상 로그(`get_alert_logs`) 수집을 생략하도록 개선.
+- `dashboard/index.html`, `dashboard/src/app.js`: `syncExchangeVisibility()`를 통해 단일 거래소 모드 감지 시 비활성 거래소·통합 탭, API 사용량 카드, 긴급 제어 모달 대상 라디오를 숨기고 기본 거래소를 자동 고정.
+- `.env.sample`, `docs/project-design/architecture.md`, `docs/project-design/operations-and-observability.md`: `ENABLED_EXCHANGES` 설정 및 단일 거래소 운영 동작 반영.
+- `tests/test_process_manager_status.py`, `tests/test_dashboard_server.py`: 단일 거래소 모드(`ENABLED_EXCHANGES=upbit`) 프로세스 디스패치 및 대시보드 비활성 거래소 스킵 회귀 테스트 추가.
+
 ## 2026-11-25 DB KPI 기반 전략 개선 (전 레짐 호가 잔량비·저탄력 필터 및 타임스탑 정교화)
 
 - `src/strategy_engine.py`: `StrategyPolicy`에 `NORMAL_MIN_ORDERBOOK_RATIO = 0.95`, `BULL_MIN_ORDERBOOK_RATIO = 0.95`, `MIN_ENTRY_ATR_PCT = 0.25`, `get_min_orderbook_ratio()`를 추가하고, `entry_signal()`의 `hard_gate_orderbook`과 `hard_gate_atr`에 반영.

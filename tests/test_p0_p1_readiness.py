@@ -76,6 +76,7 @@ class ReadinessP0P1Tests(unittest.TestCase):
         journal = OrderJournal(data_dir=self.test_dir)
         journal.reconciliation_state = "READY"
         journal.reconciliation_metrics["last_completed_at"] = time.time()
+        journal.set_valuation_ready(True)
         memory = TradeMemoryManager(data_dir=self.test_dir)
         processor = OrderFillProcessor(order_journal=journal, trade_memory=memory)
         executor = SafeOrderExecutor(journal)

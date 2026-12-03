@@ -293,6 +293,62 @@ class ManualAssetsExclusionTests(unittest.TestCase):
         self.assertEqual(combined["manual_isolated_equity"], 800_000.0)
         self.assertEqual(combined["account_total_equity"], 350_000.0)
 
+    def test_calculate_total_equity_and_refresh_portfolio_exclude_all_manual_coins(self):
+        """트레이딩 사이클 총 자산 계산 및 시세 평가에서 모든 수동 매수 코인이 배제되는지 검증."""
+        import logging
+        from risk_manager import calculate_total_equity, get_held_markets
+        from trading_orchestrator import TradingOrchestrator
+
+        balances = {
+            "KRW": {"balance": 100_000.0, "locked": 0.0},
+            "BTC": {"balance": 1.0, "locked": 0.0, "avg_buy_price": 50_000.0},   # 봇 보유
+            "RSR": {"balance": 10_000.0, "locked": 0.0, "avg_buy_price": 10.0},  # 수동 보유 (대형)
+        }
+        journal = FakeOrderJournal(bot_markets=["KRW-BTC"])
+        tracker = MagicMock()
+        tracker.get_entry_time = MagicMock(side_effect=lambda m: 1000.0 if m == "KRW-BTC" else 0.0)
+        tracker.reconcile_markets = MagicMock(return_value=0)
+
+        exchange = MagicMock()
+        exchange.get_balances = MagicMock(return_value=balances)
+        exchange.get_tickers = MagicMock(return_value=[
+            {"market": "KRW-BTC", "trade_price": 52_000.0},
+            {"market": "KRW-RSR", "trade_price": 80.0},
+        ])
+
+        # 1. calculate_total_equity 직접 호출 검증
+        direct_equity = calculate_total_equity(
+            balances,
+            exchange,
+            price_map={"KRW-BTC": 52_000.0, "KRW-RSR": 80.0},
+            order_journal=journal,
+            trailing_tracker=tracker,
+        )
+        self.assertEqual(direct_equity, 152_000.0)
+
+        # 2. TradingOrchestrator.refresh_portfolio 검증
+        realtime = MagicMock()
+        realtime.clean_stale_orders.return_value = 0
+        realtime.requote_pending_orders.return_value = 0
+        risk_guard = MagicMock()
+        orchestrator = TradingOrchestrator(logging.getLogger(__name__))
+
+        snapshot = orchestrator.refresh_portfolio(
+            exchange,
+            calculate_total_equity=calculate_total_equity,
+            get_held_markets=get_held_markets,
+            trailing_tracker=tracker,
+            realtime_engine=realtime,
+            risk_manager=self.risk_manager,
+            risk_guard=risk_guard,
+            get_portfolio_tiers=lambda _: (3, 0.35, 10),
+            now=self.now,
+            order_journal=journal,
+        )
+
+        self.assertEqual(snapshot.total_equity, 152_000.0)
+        self.assertEqual(snapshot.bot_equity, 152_000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

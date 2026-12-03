@@ -1774,7 +1774,7 @@ class TradingCycleEngine:
             btc_candles_5m = market_inputs.btc_candles_5m
             if not isinstance(btc_candles_5m, list) or len(btc_candles_5m) < 10:
                 btc_candles_5m = exchange.get_candles(
-                    unit=self.config.interval_minutes, count=30, market="KRW-BTC",
+                    unit=self.config.interval_minutes, count=60, market="KRW-BTC",
                 )
             rs_info = calculate_relative_strength(completed_candles_5m, btc_candles_5m)
             ai_started_at = time.monotonic()

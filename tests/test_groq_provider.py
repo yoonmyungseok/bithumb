@@ -131,15 +131,17 @@ class TestGroqProvider(unittest.TestCase):
         self.assertEqual(call_kwargs["json"]["max_tokens"], 2048)
 
     def test_default_models_resilience(self):
-        """기본 Groq 모델 목록에 성능순 모델들이 포함되어 있는지 검증"""
+        """기본 Groq 모델 목록에 유효한 성능순 모델들이 포함되어 있는지 검증"""
         self.assertIn("openai/gpt-oss-120b", DEFAULT_GROQ_MODELS)
         self.assertIn("qwen/qwen3.8-27b", DEFAULT_GROQ_MODELS)
         self.assertIn("openai/gpt-oss-20b", DEFAULT_GROQ_MODELS)
-        self.assertIn("groq/compound", DEFAULT_GROQ_MODELS)
-        self.assertIn("groq/compound-mini", DEFAULT_GROQ_MODELS)
+        self.assertNotIn("groq/compound", DEFAULT_GROQ_MODELS)
+        self.assertNotIn("groq/compound-mini", DEFAULT_GROQ_MODELS)
+        self.assertNotIn("llama-3.3-70b-versatile", DEFAULT_GROQ_MODELS)
+        self.assertNotIn("llama-3.1-8b-instant", DEFAULT_GROQ_MODELS)
         self.assertEqual(DEFAULT_GROQ_MODELS[0], "openai/gpt-oss-120b")
         self.assertEqual(DEFAULT_GROQ_MODELS[1], "qwen/qwen3.8-27b")
-        self.assertGreaterEqual(len(DEFAULT_GROQ_MODELS), 5)
+        self.assertGreaterEqual(len(DEFAULT_GROQ_MODELS), 3)
 
 
 if __name__ == "__main__":

@@ -110,6 +110,24 @@ class BackgroundProcessTests(unittest.TestCase):
             self.assertEqual(kwargs["creationflags"], 0x08000000 | 0x00000200 | 0x00000008)
             self.assertTrue(kwargs["stdout"].closed)
 
+    def test_enabled_exchanges_parsing_and_all_dispatch(self):
+        """ENABLED_EXCHANGES=upbit 설정 시 all 가동이 업비트와 대시보드만 대상으로 하는지 검증"""
+        with patch.dict(os.environ, {"ENABLED_EXCHANGES": "upbit"}):
+            self.assertEqual(process_manager.get_enabled_exchanges(), ["upbit"])
+            calls = []
+
+            def fake_start(exchange="bithumb", background=True):
+                if exchange == "all":
+                    return original_start("all", background=background)
+                calls.append(exchange)
+                return True
+
+            original_start = process_manager.start_action
+            with patch.object(process_manager, "start_action", side_effect=fake_start), patch("time.sleep"):
+                ok = original_start("all", background=True)
+            self.assertTrue(ok)
+            self.assertEqual(calls, ["upbit", "dashboard"])
+
 
 if __name__ == "__main__":
     unittest.main()

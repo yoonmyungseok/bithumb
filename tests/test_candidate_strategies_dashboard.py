@@ -117,7 +117,15 @@ class TestCandidateStrategiesDashboard(unittest.TestCase):
     def test_bot_controller_get_dashboard_data_structure(self):
         mock_executor = MagicMock(spec=SafeOrderExecutor)
         mock_journal = MagicMock(spec=OrderJournal)
-        mock_journal.orders = []
+        mock_journal.orders = [{
+            "market": "KRW-BTC",
+            "side": "bid",
+            "status": "FILLED",
+            "volume": 0.01,
+            "executed_volume": 0.01,
+            "processed_executed_volume": 0.01,
+            "created_at": 100.0,
+        }]
         mock_journal.get_recent_orders.return_value = []
         
         mock_risk = MagicMock(spec=DailyRiskManager)

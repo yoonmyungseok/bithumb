@@ -27,6 +27,22 @@ except ImportError:
     pass
 
 
+DEFAULT_ENABLED_EXCHANGES = ("bithumb", "upbit")
+
+
+def get_enabled_exchanges() -> list[str]:
+    """ENABLED_EXCHANGES 환경변수를 파싱해 활성 거래소 목록을 반환한다 (미설정 시 양쪽 모두 활성)."""
+    raw = str(os.getenv("ENABLED_EXCHANGES", "") or "").strip()
+    if not raw:
+        return list(DEFAULT_ENABLED_EXCHANGES)
+    parsed: list[str] = []
+    for token in raw.split(","):
+        ex = token.strip().lower()
+        if ex in DEFAULT_ENABLED_EXCHANGES and ex not in parsed:
+            parsed.append(ex)
+    return parsed if parsed else list(DEFAULT_ENABLED_EXCHANGES)
+
+
 def _runtime_paths(exchange: str) -> tuple[str, str]:
     """거래소별 워치독 PID 파일과 봇 하트비트 파일 위치를 반환한다."""
     ex = exchange.lower()
@@ -273,8 +289,8 @@ def inspect_runtime_status(exchange: str, *, now: float | None = None) -> dict[s
 def status_action(exchange: str = "bithumb"):
     ex = exchange.lower()
     if ex == "all":
-        status_action("bithumb")
-        status_action("upbit")
+        for active_ex in get_enabled_exchanges():
+            status_action(active_ex)
         status_action("dashboard")
         return
 
@@ -708,15 +724,17 @@ def start_action(exchange: str = "bithumb", background: bool = True) -> bool:
     """프로세스 안전 시작 (bithumb | upbit | dashboard | all)"""
     ex = exchange.lower()
     if ex == "all":
+        enabled = get_enabled_exchanges()
+        labels = ["업비트" if item == "upbit" else "빗썸" for item in enabled]
         print("======================================================")
-        print(" [빗썸 + 업비트 + 통합 대시보드 전체 일괄 가동 시작] ")
+        print(f" [{' + '.join(labels)} + 통합 대시보드 일괄 가동 시작] ")
         print("======================================================\n")
-        r1 = start_action("bithumb", background=background)
-        time.sleep(1.0)
-        r2 = start_action("upbit", background=background)
-        time.sleep(1.0)
-        r3 = start_action("dashboard", background=background)
-        return r1 and r2 and r3
+        results: list[bool] = []
+        for active_ex in enabled:
+            results.append(start_action(active_ex, background=background))
+            time.sleep(1.0)
+        results.append(start_action("dashboard", background=background))
+        return all(results)
 
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     python_exe = os.path.join(project_root, "venv", "Scripts", "python.exe")
