@@ -2,6 +2,15 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-05 읽기 전용 로컬 LLM(`qwen3.5:9b`) 외부 거시·김치 프리미엄 브리핑 및 리포팅 폴백 추가
+
+- `src/local_llm_provider.py`: 외부 SDK 없이 Ollama `/api/chat`을 호출하는 읽기 전용 `LocalLLMProvider` 구현(`think: false`, JSON Schema 강제, `<think>`·코드블록 정제, `num_ctx=8192`·`keep_alive=5m` 메모리 보호, 동시 추론 직렬화 락, 헬스체크 캐시).
+- `config/macro_events.json`, `src/external_macro_briefing.py`: Python이 거래소별 김치 프리미엄(%), 원/달러 환율, 거시 일정 주의 구간(`-30분 ~ +15분`)을 직접 산출하고 로컬 Ollama는 한국어 요약 JSON만 생성하는 `ExternalMacroBriefingService` 구현(장애 시 수치 기반 요약 Fail-Open, `data/{exchange}/external_macro_briefing.json` 거래소별 격리 저장).
+- `src/dashboard_server.py`: `/api/status`에 거래소별 격리된 `external_macro_briefing` 필드 추가, 15분 백그라운드 업데이터 연동 및 UI에 `매매 미반영 참고용` 카드(`#external_macro_briefing_card`, `textContent` 안전 렌더링) 추가.
+- `src/daily_quant_reporter.py`, `src/analysis_24h_generator.py`: 일일 퀀트 리포트 3차 폴백(템플릿 직전) 및 수동 종목 24시간 분석 보고서 로컬 LLM 폴백/우선 옵션(`ANALYSIS_24H_PREFER_LOCAL_LLM`) 연동.
+- **안전 영향:** 실매매 실행 경로(`trading_runtime.py`, `trading_orchestrator.py`, `strategy_engine.py`, `order_safety/`)는 일체 수정하지 않았으며, AST 정적 테스트로 참조 차단을 검증.
+- `tests/test_external_macro_briefing.py`, `tests/test_daily_quant_reporter.py`: 로컬 LLM JSON 파싱·폴백, 김프/거시 캘린더, 거래소 격리, 트레이딩 코어 AST 격리, 대시보드·리포터 연동 단위 테스트 추가 및 Mac mini Ollama(`qwen3.5:9b`) 실동작 스모크 테스트 검증.
+
 ## 2026-12-04 전략 프리셋 원클릭 전환 & 설정 변경 이력·차트 마커 추가 (Phase 2-B)
 
 - `src/runtime_config.py`: `ConfigPresetStore` 및 내장 프리셋 3종(`defensive`, `balanced`, `trend`) 추가. `COMMON_CONFIG_SCHEMA` 키만 허용해 민감정보 저장을 차단하고, 변경된 키의 `before → after` diff를 거래소별 `config_history.jsonl`에 기록.

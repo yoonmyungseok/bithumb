@@ -28,6 +28,7 @@ from dotenv import load_dotenv
 from analytics_service import AnalyticsService
 from backtest_runner import BacktestRunner
 from confirmed_fill_performance import merge_exchange_reports
+from external_macro_briefing import ExternalMacroBriefingService
 from market_intelligence import MarketIntelligenceService
 from runtime_config import CommonConfigManager, ConfigPresetStore
 
@@ -1079,6 +1080,29 @@ class UnifiedDashboardServer:
 
         combined_mi = bt_mi or up_mi or {}
 
+        # 읽기 전용 외부 거시·김치 프리미엄 브리핑 (거래소별 격리 캐시 0ms 조회, 실매매 미반영)
+        bt_ext_brief = bithumb_data.get("external_macro_briefing")
+        if bt_ext_brief is None:
+            try:
+                bt_ext_brief = ExternalMacroBriefingService.get_instance(exchange_scope="bithumb").get_latest_briefing(max_age_sec=3600.0) or {}
+            except Exception:
+                bt_ext_brief = {}
+        bithumb_data["external_macro_briefing"] = bt_ext_brief
+
+        up_ext_brief = upbit_data.get("external_macro_briefing")
+        if up_ext_brief is None:
+            try:
+                up_ext_brief = ExternalMacroBriefingService.get_instance(exchange_scope="upbit").get_latest_briefing(max_age_sec=3600.0) or {}
+            except Exception:
+                up_ext_brief = {}
+        upbit_data["external_macro_briefing"] = up_ext_brief
+
+        base_ext_brief = bt_ext_brief if bt_ext_brief else up_ext_brief
+        combined_ext_brief: dict[str, Any] = dict(base_ext_brief) if isinstance(base_ext_brief, dict) and base_ext_brief else {}
+        if combined_ext_brief:
+            combined_ext_brief["bithumb_kimchi_premium_pct"] = bt_ext_brief.get("kimchi_premium_pct") if isinstance(bt_ext_brief, dict) else None
+            combined_ext_brief["upbit_kimchi_premium_pct"] = up_ext_brief.get("kimchi_premium_pct") if isinstance(up_ext_brief, dict) else None
+
         bt_fill_report = bithumb_data.get("confirmed_fill_performance") or {}
         up_fill_report = upbit_data.get("confirmed_fill_performance") or {}
         combined_fill_report = merge_exchange_reports(bt_fill_report, up_fill_report) if (
@@ -1164,6 +1188,9 @@ class UnifiedDashboardServer:
             "market_intelligence": combined_mi,
             "market_intelligence_bithumb": bt_mi,
             "market_intelligence_upbit": up_mi,
+            "external_macro_briefing": combined_ext_brief,
+            "external_macro_briefing_bithumb": bt_ext_brief,
+            "external_macro_briefing_upbit": up_ext_brief,
             "api_usage": {
                 "bithumb": bithumb_data.get("api_usage", {}).get("exchange", {}),
                 "upbit": upbit_data.get("api_usage", {}).get("exchange", {}),
@@ -1255,6 +1282,9 @@ class UnifiedDashboardServer:
             "market_intelligence": combined.get("market_intelligence", {}),
             "market_intelligence_bithumb": combined.get("market_intelligence_bithumb", {}),
             "market_intelligence_upbit": combined.get("market_intelligence_upbit", {}),
+            "external_macro_briefing": combined.get("external_macro_briefing", {}),
+            "external_macro_briefing_bithumb": combined.get("external_macro_briefing_bithumb", {}),
+            "external_macro_briefing_upbit": combined.get("external_macro_briefing_upbit", {}),
             "timestamp": time.time(),
         }
 
@@ -1466,6 +1496,13 @@ class UnifiedDashboardServer:
                 self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True, name="DashboardPoller")
                 self._poll_thread.start()
 
+                # 읽기 전용 외부 거시·김치 프리미엄 브리핑 백그라운드 업데이터 (거래소별 격리, 15분 주기)
+                for ex_scope in self.get_enabled_exchanges():
+                    try:
+                        ExternalMacroBriefingService.get_instance(exchange_scope=ex_scope).start_periodic_updater(interval_sec=900.0)
+                    except Exception as ext_exc:
+                        logger.debug("외부 거시 브리핑 업데이터 시작 예외 (%s, 무시): %s", ex_scope, ext_exc)
+
                 if block:
                     self.server.serve_forever()
                 else:
@@ -1481,6 +1518,11 @@ class UnifiedDashboardServer:
     def stop(self):
         """서버 안전 종료"""
         self._running = False
+        for ex_scope in ("bithumb", "upbit"):
+            try:
+                ExternalMacroBriefingService.get_instance(exchange_scope=ex_scope).stop_periodic_updater()
+            except Exception:
+                pass
         if self.server:
             try:
                 self.server.shutdown()
@@ -1986,6 +2028,26 @@ class UnifiedDashboardServer:
           </div>
         </div>
 
+        <!-- External Macro & Kimchi Premium Briefing Card (Local LLM · Read-Only) -->
+        <div class="card" id="external_macro_briefing_card" style="margin-bottom: 15px;">
+          <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <span>🧭 외부 거시·김치 프리미엄 브리핑 (로컬 AI · 매매 미반영 참고용)</span>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <span id="ext_source_badge" class="badge badge-secondary">대기 중</span>
+              <span id="ext_mood_badge" class="badge badge-secondary">중립</span>
+            </div>
+          </div>
+          <div class="card-body" style="display:flex; gap:18px; align-items:center; flex-wrap:wrap;">
+            <div><strong>김치 프리미엄:</strong> <span id="ext_kimchi_pct">-</span></div>
+            <div><strong>원/달러 환율:</strong> <span id="ext_usd_krw">-</span></div>
+            <div><strong>다음 거시 일정:</strong> <span id="ext_next_event">-</span></div>
+            <div style="flex:1; min-width:260px;">
+              <div><strong>브리핑 요약:</strong> <span id="ext_summary_ko" style="color:#cbd5e1;">외부 지표 수집 대기 중</span></div>
+              <div style="font-size:0.85em; color:#94a3b8; margin-top:4px;"><strong>참고 포인트:</strong> <span id="ext_watch_point_ko">-</span></div>
+            </div>
+          </div>
+        </div>
+
         <!-- Major Metric Cards -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div class="card p-5 shadow-md">
@@ -2171,6 +2233,86 @@ class UnifiedDashboardServer:
                 if (scoreEl) scoreEl.textContent = '-';
                 if (cashEl) cashEl.textContent = '-%';
                 if (summaryEl) summaryEl.textContent = '데이터 수신 대기 중';
+            }
+
+            // 읽기 전용 외부 거시·김치 프리미엄 브리핑 카드 렌더링 (거래소별 탭 격리 + textContent 안전 렌더링)
+            const extBrief = (
+                currentView === 'bithumb'
+                    ? (data.bithumb && data.bithumb.external_macro_briefing)
+                    : (currentView === 'upbit'
+                        ? (data.upbit && data.upbit.external_macro_briefing)
+                        : (data.combined && data.combined.external_macro_briefing))
+            ) || {};
+            const extMoodEl = document.getElementById('ext_mood_badge');
+            const extSrcEl = document.getElementById('ext_source_badge');
+            const extKimchiEl = document.getElementById('ext_kimchi_pct');
+            const extFxEl = document.getElementById('ext_usd_krw');
+            const extEventEl = document.getElementById('ext_next_event');
+            const extSumEl = document.getElementById('ext_summary_ko');
+            const extWatchEl = document.getElementById('ext_watch_point_ko');
+
+            if (extMoodEl && extBrief && Object.keys(extBrief).length > 0) {
+                const moodMap = {
+                    'RISK_ON': '🟢 우호적',
+                    'NEUTRAL': '🔵 중립',
+                    'CAUTION': '🟡 주의',
+                    'EVENT_ALERT': '🚨 거시 일정 주의',
+                };
+                const moodKey = String(extBrief.mood || 'NEUTRAL').toUpperCase();
+                extMoodEl.textContent = moodMap[moodKey] || moodKey;
+                extMoodEl.className = 'badge ' + (
+                    moodKey === 'EVENT_ALERT' ? 'badge-danger' :
+                    moodKey === 'CAUTION' ? 'badge-warning' :
+                    moodKey === 'RISK_ON' ? 'badge-success' : 'badge-info'
+                );
+
+                if (extSrcEl) {
+                    extSrcEl.textContent = extBrief.llm_used
+                        ? ('로컬 AI: ' + (extBrief.llm_model || 'ollama'))
+                        : '수치 기반 요약';
+                }
+
+                if (extKimchiEl) {
+                    if (currentView === 'combined' && (extBrief.bithumb_kimchi_premium_pct != null || extBrief.upbit_kimchi_premium_pct != null)) {
+                        const btKp = extBrief.bithumb_kimchi_premium_pct != null ? formatPct(extBrief.bithumb_kimchi_premium_pct) : '-';
+                        const upKp = extBrief.upbit_kimchi_premium_pct != null ? formatPct(extBrief.upbit_kimchi_premium_pct) : '-';
+                        extKimchiEl.textContent = `빗썸 ${btKp} / 업비트 ${upKp}`;
+                    } else if (extBrief.kimchi_premium_pct != null) {
+                        extKimchiEl.textContent = extBrief.kimchi_label || formatPct(extBrief.kimchi_premium_pct);
+                    } else {
+                        extKimchiEl.textContent = '조회 대기';
+                    }
+                }
+
+                if (extFxEl) {
+                    extFxEl.textContent = extBrief.usd_krw_rate != null
+                        ? (Number(extBrief.usd_krw_rate).toLocaleString('ko-KR', { maximumFractionDigits: 1 }) + ' 원')
+                        : '조회 대기';
+                }
+
+                if (extEventEl) {
+                    const cal = extBrief.calendar || {};
+                    if (cal.event_window_active && cal.active_event) {
+                        extEventEl.textContent = `⚠️ ${cal.active_event.name || '주요 이벤트'} 진행 중`;
+                    } else if (cal.next_event) {
+                        const hrs = cal.hours_to_next_event != null ? ` (${cal.hours_to_next_event}시간 후)` : '';
+                        extEventEl.textContent = `${cal.next_event.name || '예정 일정'}${hrs}`;
+                    } else {
+                        extEventEl.textContent = '예정된 주요 일정 없음';
+                    }
+                }
+
+                if (extSumEl) extSumEl.textContent = extBrief.summary_ko || '브리핑 요약 대기 중';
+                if (extWatchEl) extWatchEl.textContent = extBrief.watch_point_ko || '-';
+            } else if (extMoodEl) {
+                extMoodEl.textContent = '대기 중';
+                extMoodEl.className = 'badge badge-secondary';
+                if (extSrcEl) extSrcEl.textContent = '수집 대기';
+                if (extKimchiEl) extKimchiEl.textContent = '-';
+                if (extFxEl) extFxEl.textContent = '-';
+                if (extEventEl) extEventEl.textContent = '-';
+                if (extSumEl) extSumEl.textContent = '외부 지표 수집 대기 중';
+                if (extWatchEl) extWatchEl.textContent = '-';
             }
         }
 

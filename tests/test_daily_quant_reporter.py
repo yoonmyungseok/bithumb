@@ -93,8 +93,9 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
     @patch("src.daily_quant_reporter.fetch_btc_macro")
     @patch.object(DailyQuantReportGenerator, "_call_gemini_flash")
     @patch.object(DailyQuantReportGenerator, "_call_groq")
-    def test_all_llm_fail_template_fallback_and_retry(self, mock_groq, mock_gemini, mock_btc, mock_ex):
-        """3단계: Gemini Flash & Groq 모두 실패 시 팩트 템플릿 발행 및 30분 재시도 플래그 설정 검증."""
+    @patch.object(DailyQuantReportGenerator, "_call_local_llm")
+    def test_all_llm_fail_template_fallback_and_retry(self, mock_local_llm, mock_groq, mock_gemini, mock_btc, mock_ex):
+        """4단계: Gemini Flash, Groq 및 로컬 LLM 모두 실패 시 팩트 템플릿 발행 및 30분 재시도 플래그 설정 검증."""
         mock_btc.return_value = {"open": 100, "close": 101, "change_pct": 1.0, "summary": "안정"}
         mock_ex.return_value = {
             "start_equity": 1000000.0,
@@ -112,6 +113,7 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
         }
         mock_gemini.return_value = (None, "GEMINI_FLASH_FAILED")
         mock_groq.return_value = (None, "GROQ_FAILED")
+        mock_local_llm.return_value = (None, "LOCAL_LLM_UNAVAILABLE")
 
         generator = DailyQuantReportGenerator(output_dir=self.output_dir)
         outcome = generator.generate(start_dt=self.start_dt, end_dt=self.end_dt)

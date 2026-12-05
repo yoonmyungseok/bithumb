@@ -25,6 +25,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from src.groq_provider import GroqProvider
+from src.local_llm_provider import LocalLLMProvider
 from src.sheets.manual_position_collector import ManualPositionCollector
 
 logger = logging.getLogger(__name__)
@@ -325,22 +326,70 @@ class Analysis24hGenerator:
         mkt = self.fetch_market_data(exchange, market)
         system_prompt, user_prompt = self.build_prompts(pos, mkt, korean_name, total_account_buy, now_dt)
 
-        provider = self._get_groq_provider(exchange)
-        logger.info(f"[{exchange}] {currency} Groq API 분석 요청 시작...")
+        prefer_local = os.getenv("ANALYSIS_24H_PREFER_LOCAL_LLM", "false").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        raw_content: str | None = None
+        used_source = ""
+        used_model = ""
+        used_latency = 0.0
 
-        result = provider.complete_text(
-            prompt=user_prompt,
-            system_instruction=system_prompt,
-            temperature=0.3,
-            max_tokens=4096,
-            timeout=25.0,
-        )
+        def _try_local_llm() -> bool:
+            nonlocal raw_content, used_source, used_model, used_latency
+            local_provider = LocalLLMProvider(timeout=45.0)
+            if not local_provider.is_available():
+                return False
+            logger.info(f"[{exchange}] {currency} 로컬 Ollama LLM 분석 요청 시작 ({local_provider.model})...")
+            local_res = local_provider.complete_text(
+                prompt=user_prompt,
+                system_instruction=system_prompt,
+                temperature=0.3,
+                max_tokens=3072,
+                timeout=45.0,
+            )
+            if local_res.success and local_res.value:
+                raw_content = str(local_res.value).strip()
+                used_source = "로컬 Ollama"
+                used_model = local_res.model
+                used_latency = local_res.latency_sec
+                return True
+            logger.warning(f"[{exchange}] {currency} 로컬 Ollama 보고서 생성 실패: {local_res.error_kind}")
+            return False
 
-        if not result.success or not result.value:
+        def _try_groq() -> bool:
+            nonlocal raw_content, used_source, used_model, used_latency
+            provider = self._get_groq_provider(exchange)
+            logger.info(f"[{exchange}] {currency} Groq API 분석 요청 시작...")
+            result = provider.complete_text(
+                prompt=user_prompt,
+                system_instruction=system_prompt,
+                temperature=0.3,
+                max_tokens=4096,
+                timeout=25.0,
+            )
+            if result.success and result.value:
+                raw_content = str(result.value).strip()
+                used_source = "Groq"
+                used_model = result.model
+                used_latency = result.latency_sec
+                return True
             logger.error(f"[{exchange}] {currency} Groq 보고서 생성 실패: {result.error_kind}")
+            return False
+
+        if prefer_local:
+            if not _try_local_llm():
+                _try_groq()
+        else:
+            if not _try_groq():
+                _try_local_llm()
+
+        if not raw_content:
             return None
 
-        content = str(result.value).strip()
+        content = raw_content
         # 혹시 모를 코드 블록 래핑(```markdown ... ```) 제거
         if content.startswith("```markdown"):
             content = content[len("```markdown"):].strip()
@@ -349,7 +398,7 @@ class Analysis24hGenerator:
         if content.endswith("```"):
             content = content[:-3].strip()
 
-        logger.info(f"[{exchange}] {currency} Groq 보고서 생성 성공 (모델: {result.model}, 소요: {result.latency_sec:.2f}s)")
+        logger.info(f"[{exchange}] {currency} {used_source} 보고서 생성 성공 (모델: {used_model}, 소요: {used_latency:.2f}s)")
         return content
 
     def save_report(self, currency: str, content: str, date_str: str, exchange: str) -> str:

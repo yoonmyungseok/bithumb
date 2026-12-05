@@ -2,7 +2,8 @@
 
 - 1차: Gemini Flash API (Pro 모델 제외, Flash 계열 순차 시도)
 - 2차 폴백: Groq API (초저지연 LLM 폴백)
-- 3차 폴백: 수치 팩트 기반 템플릿 리포트 생성 및 30분/1시간 후 지연 재시도 등록
+- 3차 폴백: 로컬 Ollama LLM (읽기 전용 관찰자 폴백, 기본 qwen3.5:9b)
+- 4차 폴백: 수치 팩트 기반 템플릿 리포트 생성 및 30분/1시간 후 지연 재시도 등록
 - 결과 파일: reports/daily_quant_report_{YYYYMMDD}.md
 - 대시보드 뷰어 및 웹 서버 API 연동 규격 준수
 """
@@ -348,6 +349,29 @@ class DailyQuantReportGenerator:
 
         return None, "GROQ_FAILED"
 
+    def _call_local_llm(self, prompt: str, timeout: float = 45.0) -> tuple[str | None, str]:
+        """Gemini 및 Groq 실패 시 읽기 전용 로컬 Ollama LLM 폴백 호출."""
+        try:
+            from local_llm_provider import LocalLLMProvider
+
+            provider = LocalLLMProvider(timeout=timeout)
+            if not provider.is_available():
+                return None, "LOCAL_LLM_UNAVAILABLE"
+
+            res = provider.complete_text(
+                prompt,
+                system_instruction="당신은 암호화폐 퀀트 수석 분석가입니다. 마크다운 형식으로 상세한 전문 보고서를 작성하세요.",
+                timeout=timeout,
+                temperature=0.2,
+                max_tokens=3072,
+            )
+            if res.success and isinstance(res.value, str) and len(res.value.strip()) >= 200:
+                return res.value.strip(), res.model
+            return None, f"LOCAL_LLM_{res.error_kind or 'FAILED'}"
+        except Exception as e:
+            logger.info(f"[로컬 LLM 폴백] 예외: {e}")
+            return None, "LOCAL_LLM_EXCEPTION"
+
     def _build_prompt(
         self,
         start_dt: datetime.datetime,
@@ -526,14 +550,20 @@ class DailyQuantReportGenerator:
                 used_provider = "groq"
                 logger.info(f"Groq API 호출 성공 (모델: {used_model})")
             else:
-                # 3단계: 모두 실패 -> 템플릿 리포트 폴백 발행 + 재시도 예약 플래그
-                logger.error("Gemini Flash 및 Groq 모두 실패 -> 3단계: 팩트 템플릿 폴백 리포트 발행")
-                content = self._generate_template_report(start_dt, end_dt, btc_info, upbit_data, bithumb_data)
-                used_provider = "template"
-                used_model = "deterministic_template"
-                error_msg = "Gemini Flash & Groq LLM unavailable"
-                needs_retry = True
-                retry_delay = 30  # 1차 재시도: 30분 후
+                logger.warning("Groq 호출 실패 -> 3단계: 로컬 Ollama LLM 폴백 시도...")
+                content, used_model = self._call_local_llm(prompt, timeout=45.0)
+                if content:
+                    used_provider = "local_llm"
+                    logger.info(f"로컬 Ollama LLM 호출 성공 (모델: {used_model})")
+                else:
+                    # 4단계: 모두 실패 -> 템플릿 리포트 폴백 발행 + 재시도 예약 플래그
+                    logger.error("Gemini Flash, Groq 및 로컬 LLM 모두 실패 -> 4단계: 팩트 템플릿 폴백 리포트 발행")
+                    content = self._generate_template_report(start_dt, end_dt, btc_info, upbit_data, bithumb_data)
+                    used_provider = "template"
+                    used_model = "deterministic_template"
+                    error_msg = "Gemini Flash, Groq & Local LLM unavailable"
+                    needs_retry = True
+                    retry_delay = 30  # 1차 재시도: 30분 후
 
         # 리포트 파일 원자적(Atomic) 저장
         filename = f"daily_quant_report_{end_dt.strftime('%Y%m%d')}.md"
