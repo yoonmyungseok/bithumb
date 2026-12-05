@@ -918,15 +918,15 @@
       const card = document.createElement('div');
       const cardLayoutCls = !isMultiDetail ? ' flex flex-col justify-between h-full' : '';
       card.className = (ready
-        ? 'rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3'
-        : 'rounded-xl border border-rose-500/30 bg-rose-500/5 p-3') + cardLayoutCls;
+        ? 'rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-2.5'
+        : 'rounded-xl border border-rose-500/30 bg-rose-500/5 p-2.5') + cardLayoutCls;
 
       const title = document.createElement('div');
-      title.className = 'font-semibold text-slate-100 flex items-center justify-between gap-2';
+      title.className = 'font-semibold text-slate-100 text-xs flex items-center justify-between gap-2';
       title.textContent = `${labels[exchange] || exchange}: ${ready ? '신규 매수 가능' : '신규 매수 차단'}`;
 
       const chips = document.createElement('div');
-      chips.className = 'flex flex-wrap gap-1.5 mt-2';
+      chips.className = 'flex flex-wrap gap-1.5 mt-1.5';
       chips.appendChild(createSafetyChip('신규 BUY', ready ? { text: '허용', tone: 'ok' } : { text: '차단', tone: 'bad' }));
       chips.appendChild(createSafetyChip('REST 대사', formatReconciliationLabel(
         data.reconciliation_state,
@@ -937,7 +937,7 @@
       chips.appendChild(createSafetyChip('Public WS', formatPublicWsLabel(feed)));
 
       const body = document.createElement('div');
-      body.className = 'text-[11px] mt-2 text-slate-300';
+      body.className = 'text-[11px] mt-1.5 text-slate-300';
       if (reasons.length) {
         body.textContent = reasons.slice(0, 2).join(' · ');
       } else if (recMetrics.last_suspend_reason) {
@@ -959,7 +959,7 @@
 
       if (!isMultiDetail) {
         const metricsGrid = document.createElement('div');
-        metricsGrid.className = 'grid grid-cols-2 gap-2 mt-3 pt-2.5 border-t border-slate-800/70 text-[11px]';
+        metricsGrid.className = 'grid grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-slate-800/70 text-[11px]';
 
         const pubSub = Number(feed.subscribed_count || 0);
         const pubLat = (feed.latency_seconds !== null && feed.latency_seconds !== undefined)
@@ -980,7 +980,7 @@
         ];
         metricItems.forEach(([labelText, valText]) => {
           const box = document.createElement('div');
-          box.className = 'rounded-lg bg-slate-900/50 border border-slate-800/70 px-2.5 py-1.5 flex items-center justify-between gap-2';
+          box.className = 'rounded-lg bg-slate-900/50 border border-slate-800/70 px-2 py-1 flex items-center justify-between gap-1.5';
           const lbl = document.createElement('span');
           lbl.className = 'text-slate-400';
           lbl.textContent = labelText;
@@ -1316,6 +1316,180 @@
     }
   }
 
+  // 로컬 LLM(Ollama) 일일 사용량 및 모니터링 패널 렌더링
+  function renderLocalLlmPanel(localLlm) {
+    const data = (localLlm && typeof localLlm === 'object') ? localLlm : {};
+    const enabled = data.enabled !== false;
+    const available = data.available === true;
+    const totalCalls = Number(data.total_calls || 0);
+    const successCalls = Number(data.success_calls || 0);
+    const failedCalls = Number(data.failed_calls || 0);
+    const successRate = Number(data.success_rate_pct || 0);
+
+    const dateEl = document.getElementById('local_llm_date');
+    if (dateEl) {
+      dateEl.textContent = `${data.date_kst || data.date || '오늘'} 기준`;
+    }
+
+    const healthBadge = document.getElementById('local_llm_health_badge');
+    if (healthBadge) {
+      if (!enabled) {
+        healthBadge.textContent = '⚪ 비활성';
+        healthBadge.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-400 border border-slate-700';
+      } else if (available) {
+        healthBadge.textContent = '🟢 Ollama 온라인';
+        healthBadge.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+      } else {
+        healthBadge.textContent = '🔴 Ollama 오프라인';
+        healthBadge.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40';
+      }
+    }
+
+    const modelEl = document.getElementById('local_llm_model');
+    if (modelEl) modelEl.textContent = data.model || data.last_model || '미설정';
+
+    const endpointEl = document.getElementById('local_llm_endpoint');
+    if (endpointEl) {
+      const rawUrl = String(data.base_url || '-').replace(/^https?:\/\//i, '');
+      endpointEl.textContent = rawUrl || '-';
+    }
+
+    const ctxEl = document.getElementById('local_llm_ctx_keepalive');
+    if (ctxEl) {
+      const numCtx = data.num_ctx ? `${Number(data.num_ctx).toLocaleString()}` : '-';
+      const keepAlive = data.keep_alive || '-';
+      ctxEl.textContent = `${numCtx} / ${keepAlive}`;
+    }
+
+    const totalEl = document.getElementById('local_llm_total_calls');
+    if (totalEl) {
+      totalEl.replaceChildren();
+      totalEl.appendChild(document.createTextNode(totalCalls.toLocaleString()));
+      const unitSpan = document.createElement('span');
+      unitSpan.className = 'text-xs font-normal text-slate-400 ml-1';
+      unitSpan.textContent = '회';
+      totalEl.appendChild(unitSpan);
+    }
+
+    const rateBadgeEl = document.getElementById('local_llm_success_rate_badge');
+    if (rateBadgeEl) {
+      rateBadgeEl.textContent = `${successRate.toFixed(1)}% 성공`;
+      if (totalCalls === 0) {
+        rateBadgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700';
+      } else if (successRate >= 90) {
+        rateBadgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+      } else if (successRate >= 70) {
+        rateBadgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+      } else {
+        rateBadgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30';
+      }
+    }
+
+    const barEl = document.getElementById('local_llm_success_bar');
+    if (barEl) {
+      const clampPct = Math.min(100, Math.max(0, totalCalls > 0 ? successRate : 0));
+      barEl.style.width = `${clampPct}%`;
+    }
+
+    const sfEl = document.getElementById('local_llm_success_fail');
+    if (sfEl) {
+      sfEl.textContent = `${successCalls.toLocaleString()}회 / ${failedCalls.toLocaleString()}회`;
+      sfEl.className = failedCalls > 0 ? 'font-medium text-amber-300' : 'font-medium text-slate-200';
+    }
+
+    const errEl = document.getElementById('local_llm_errors_summary');
+    if (errEl) {
+      const byError = (data.by_error && typeof data.by_error === 'object') ? data.by_error : {};
+      const errEntries = Object.entries(byError).filter(([, cnt]) => Number(cnt) > 0);
+      errEl.textContent = errEntries.length
+        ? errEntries.map(([k, cnt]) => `${k} ${cnt}`).join(', ')
+        : '없음';
+      errEl.className = errEntries.length
+        ? 'font-medium truncate max-w-[160px] text-rose-300'
+        : 'font-medium truncate max-w-[160px] text-slate-400';
+    }
+
+    const timeoutBadgeEl = document.getElementById('local_llm_timeout_badge');
+    if (timeoutBadgeEl) {
+      const tSec = Number(data.timeout_sec || 0);
+      timeoutBadgeEl.textContent = tSec > 0 ? `타임아웃 ${tSec.toFixed(0)}s` : '타임아웃 -';
+    }
+
+    const avgLatEl = document.getElementById('local_llm_avg_latency');
+    if (avgLatEl) {
+      const avgLat = Number(data.avg_latency_sec || 0);
+      avgLatEl.replaceChildren();
+      avgLatEl.appendChild(document.createTextNode(avgLat.toFixed(2)));
+      const unitSpan = document.createElement('span');
+      unitSpan.className = 'text-xs font-normal text-slate-400 ml-1';
+      unitSpan.textContent = '초';
+      avgLatEl.appendChild(unitSpan);
+    }
+
+    const lmLatEl = document.getElementById('local_llm_last_max_latency');
+    if (lmLatEl) {
+      const lastLat = Number(data.last_latency_sec || 0);
+      const maxLat = Number(data.max_latency_sec || 0);
+      lmLatEl.textContent = `${lastLat.toFixed(2)}s / ${maxLat.toFixed(2)}s`;
+    }
+
+    const charsEl = document.getElementById('local_llm_chars_io');
+    if (charsEl) {
+      const pChars = Number(data.prompt_chars_total || 0);
+      const rChars = Number(data.response_chars_total || 0);
+      charsEl.textContent = `${pChars.toLocaleString()} / ${rChars.toLocaleString()}자`;
+    }
+
+    const tasksListEl = document.getElementById('local_llm_tasks_list');
+    if (tasksListEl) {
+      tasksListEl.replaceChildren();
+      const taskLabels = {
+        external_briefing: '외부 거시·김프 브리핑',
+        daily_report: '일일 퀀트 리포트',
+        analysis_24h: '24h 종목 분석',
+        general: '기타 추론',
+      };
+      const byTask = (data.by_task && typeof data.by_task === 'object') ? data.by_task : {};
+      const entries = Object.entries(byTask);
+      if (entries.length === 0) {
+        const emptyRow = document.createElement('div');
+        emptyRow.className = 'flex justify-between text-slate-400';
+        const lSpan = document.createElement('span');
+        lSpan.textContent = '오늘 호출 기록 없음';
+        const rSpan = document.createElement('span');
+        rSpan.textContent = '-';
+        emptyRow.append(lSpan, rSpan);
+        tasksListEl.appendChild(emptyRow);
+      } else {
+        entries.forEach(([taskKey, stat]) => {
+          const s = (stat && typeof stat === 'object') ? stat : {};
+          const row = document.createElement('div');
+          row.className = 'flex justify-between items-center gap-2 text-slate-300';
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'truncate text-slate-300';
+          nameSpan.textContent = taskLabels[taskKey] || taskKey;
+          const cntSpan = document.createElement('span');
+          cntSpan.className = 'font-medium tabular-nums shrink-0 text-slate-200';
+          const c = Number(s.calls || 0);
+          const f = Number(s.failed || 0);
+          cntSpan.textContent = f > 0 ? `${c}회 (실패 ${f})` : `${c}회`;
+          row.append(nameSpan, cntSpan);
+          tasksListEl.appendChild(row);
+        });
+      }
+    }
+
+    const lastTimeEl = document.getElementById('local_llm_last_event_time');
+    if (lastTimeEl) {
+      lastTimeEl.textContent = data.last_event_time_kst || '-';
+    }
+
+    const lastEventEl = document.getElementById('local_llm_last_event');
+    if (lastEventEl) {
+      lastEventEl.textContent = data.last_event || '-';
+    }
+  }
+
   // 표시 문구가 코드의 StrategyPolicy와 달라지지 않도록 API 값을 사용한다.
   function renderPolicyGuide(policy) {
     if (!policy || typeof policy !== 'object') return;
@@ -1538,6 +1712,89 @@
     }
   }
 
+  // 읽기 전용 외부 거시·김치 프리미엄 브리핑 카드 렌더링 (거래소별 탭 격리 + textContent 안전 렌더링)
+  function renderExternalMacroBriefing(data, d) {
+    const extBrief = (
+      state.activeExchange === 'bithumb'
+        ? (data && data.bithumb && data.bithumb.external_macro_briefing)
+        : (state.activeExchange === 'upbit'
+          ? (data && data.upbit && data.upbit.external_macro_briefing)
+          : ((d && d.external_macro_briefing) || (data && data.combined && data.combined.external_macro_briefing) || (data && data.external_macro_briefing)))
+    ) || {};
+
+    const extMoodEl = document.getElementById('ext_mood_badge');
+    const extSrcEl = document.getElementById('ext_source_badge');
+    const extKimchiEl = document.getElementById('ext_kimchi_pct');
+    const extFxEl = document.getElementById('ext_usd_krw');
+    const extEventEl = document.getElementById('ext_next_event');
+    const extSumEl = document.getElementById('ext_summary_ko');
+    const extWatchEl = document.getElementById('ext_watch_point_ko');
+
+    if (extMoodEl && extBrief && Object.keys(extBrief).length > 0) {
+      const moodMap = {
+        'RISK_ON': '🟢 우호적',
+        'NEUTRAL': '🔵 중립',
+        'CAUTION': '🟡 주의',
+        'EVENT_ALERT': '🚨 거시 일정 주의',
+      };
+      const moodKey = String(extBrief.mood || 'NEUTRAL').toUpperCase();
+      extMoodEl.textContent = moodMap[moodKey] || moodKey;
+      extMoodEl.className = 'badge ' + (
+        moodKey === 'EVENT_ALERT' ? 'badge-danger' :
+        moodKey === 'CAUTION' ? 'badge-warning' :
+        moodKey === 'RISK_ON' ? 'badge-success' : 'badge-info'
+      );
+
+      if (extSrcEl) {
+        extSrcEl.textContent = extBrief.llm_used
+          ? ('로컬 AI: ' + (extBrief.llm_model || 'ollama'))
+          : '수치 기반 요약';
+      }
+
+      if (extKimchiEl) {
+        if (state.activeExchange === 'combined' && (extBrief.bithumb_kimchi_premium_pct != null || extBrief.upbit_kimchi_premium_pct != null)) {
+          const btKp = extBrief.bithumb_kimchi_premium_pct != null ? formatPct(extBrief.bithumb_kimchi_premium_pct) : '-';
+          const upKp = extBrief.upbit_kimchi_premium_pct != null ? formatPct(extBrief.upbit_kimchi_premium_pct) : '-';
+          extKimchiEl.textContent = `빗썸 ${btKp} / 업비트 ${upKp}`;
+        } else if (extBrief.kimchi_premium_pct != null) {
+          extKimchiEl.textContent = extBrief.kimchi_label || formatPct(extBrief.kimchi_premium_pct);
+        } else {
+          extKimchiEl.textContent = '조회 대기';
+        }
+      }
+
+      if (extFxEl) {
+        extFxEl.textContent = extBrief.usd_krw_rate != null
+          ? (Number(extBrief.usd_krw_rate).toLocaleString('ko-KR', { maximumFractionDigits: 1 }) + ' 원')
+          : '조회 대기';
+      }
+
+      if (extEventEl) {
+        const cal = extBrief.calendar || {};
+        if (cal.event_window_active && cal.active_event) {
+          extEventEl.textContent = `⚠️ ${cal.active_event.name || '주요 이벤트'} 진행 중`;
+        } else if (cal.next_event) {
+          const hrs = cal.hours_to_next_event != null ? ` (${cal.hours_to_next_event}시간 후)` : '';
+          extEventEl.textContent = `${cal.next_event.name || '예정 일정'}${hrs}`;
+        } else {
+          extEventEl.textContent = '예정된 주요 일정 없음';
+        }
+      }
+
+      if (extSumEl) extSumEl.textContent = extBrief.summary_ko || '브리핑 요약 대기 중';
+      if (extWatchEl) extWatchEl.textContent = extBrief.watch_point_ko || '-';
+    } else if (extMoodEl) {
+      extMoodEl.textContent = '대기 중';
+      extMoodEl.className = 'badge badge-secondary';
+      if (extSrcEl) extSrcEl.textContent = '수집 대기';
+      if (extKimchiEl) extKimchiEl.textContent = '-';
+      if (extFxEl) extFxEl.textContent = '-';
+      if (extEventEl) extEventEl.textContent = '-';
+      if (extSumEl) extSumEl.textContent = '외부 지표 수집 대기 중';
+      if (extWatchEl) extWatchEl.textContent = '-';
+    }
+  }
+
   // 활성 거래소 목록(ENABLED_EXCHANGES)에 맞춰 탭, API 카드, 제어 모달 표시를 동기화한다.
   function updateExchangeTabStyles(exchange) {
     document.querySelectorAll('.exchange-tab-btn').forEach(btn => {
@@ -1637,6 +1894,7 @@
 
     // 0. Macro Market Intelligence Card (Groq AI)
     renderMarketIntelligence(data, d);
+    renderExternalMacroBriefing(data, d);
 
     // Header Title
     const titleEl = document.getElementById('bot-header-title');
@@ -1728,6 +1986,7 @@
     renderSafetyPanel(safetyWithSlots);
     renderPolicyGuide(d.policy);
     renderApiUsagePanel(d.api_usage, state.activeExchange);
+    renderLocalLlmPanel(data.local_llm || (d.api_usage && d.api_usage.local_llm));
 
     // Tab Counts
     const positions = d.positions || [];

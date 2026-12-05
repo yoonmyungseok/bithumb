@@ -616,6 +616,99 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         self.assertIn("safety-api-layout-single", self.app_js_content)
         self.assertIn("const isMultiDetail = Object.keys(details).length > 1;", self.app_js_content)
 
+    def test_compact_safety_panel_and_local_llm_monitoring_section(self):
+        """실거래 안전 상태 카드의 3열 컴팩트 배치와 로컬 LLM 모니터링 섹션/렌더러를 검증"""
+        from pathlib import Path
+
+        html_path = Path(__file__).resolve().parent.parent / "dashboard" / "index.html"
+        html = html_path.read_text(encoding="utf-8")
+
+        self.assertIn('id="safety_panel"', html)
+        self.assertIn("sm:grid-cols-3", html)
+        self.assertIn('id="local_llm_panel"', html)
+        self.assertIn('id="local_llm_health_badge"', html)
+        self.assertIn('id="local_llm_total_calls"', html)
+        self.assertIn('id="local_llm_avg_latency"', html)
+        self.assertIn('id="local_llm_tasks_list"', html)
+
+        func_code = self._extract_function("renderLocalLlmPanel")
+        js_code = f"""
+        const elements = {{}};
+        function makeEl(id) {{
+          const obj = {{
+            id,
+            textContent: '',
+            innerText: '',
+            className: '',
+            style: {{}},
+            children: [],
+            appendChild(child) {{ this.children.push(child); }},
+            append(...args) {{ this.children.push(...args); }},
+            replaceChildren(...args) {{ this.children = [...args]; }},
+          }};
+          elements[id] = obj;
+          return obj;
+        }}
+        const ids = [
+          'local_llm_date', 'local_llm_health_badge', 'local_llm_model',
+          'local_llm_endpoint', 'local_llm_ctx_keepalive', 'local_llm_total_calls',
+          'local_llm_success_rate_badge', 'local_llm_success_bar', 'local_llm_success_fail',
+          'local_llm_errors_summary', 'local_llm_timeout_badge', 'local_llm_avg_latency',
+          'local_llm_last_max_latency', 'local_llm_chars_io', 'local_llm_tasks_list',
+          'local_llm_last_event_time', 'local_llm_last_event'
+        ];
+        ids.forEach(makeEl);
+        const document = {{
+          getElementById: (id) => elements[id] || null,
+          createTextNode: (t) => ({{ textContent: String(t) }}),
+          createElement: (tag) => makeEl('_created_' + tag + '_' + Math.random()),
+        }};
+        {func_code}
+        renderLocalLlmPanel({{
+          enabled: true,
+          available: true,
+          date_kst: '2026-12-05',
+          model: 'qwen3.5:9b',
+          base_url: 'http://127.0.0.1:11434',
+          num_ctx: 8192,
+          keep_alive: '5m',
+          timeout_sec: 25,
+          total_calls: 12,
+          success_calls: 11,
+          failed_calls: 1,
+          success_rate_pct: 91.7,
+          avg_latency_sec: 2.34,
+          last_latency_sec: 1.85,
+          max_latency_sec: 4.12,
+          prompt_chars_total: 12000,
+          response_chars_total: 3400,
+          by_task: {{ external_briefing: {{ calls: 10, success: 10, failed: 0 }}, daily_report: {{ calls: 2, success: 1, failed: 1 }} }},
+          by_error: {{ TIMEOUT: 1 }},
+          last_event_time_kst: '15:01:02',
+          last_event: '외부 거시·김프 브리핑 · 성공 (1.85s)',
+        }});
+        console.log(JSON.stringify({{
+          health: elements['local_llm_health_badge'].textContent,
+          model: elements['local_llm_model'].textContent,
+          rate: elements['local_llm_success_rate_badge'].textContent,
+          errors: elements['local_llm_errors_summary'].textContent,
+          taskCount: elements['local_llm_tasks_list'].children.length,
+        }}));
+        """
+        proc = subprocess.run(
+            ["node", "-e", js_code],
+            capture_output=True,
+            text=True,
+            check=True,
+            encoding="utf-8",
+        )
+        parsed = json.loads(proc.stdout.strip())
+        self.assertEqual(parsed["health"], "🟢 Ollama 온라인")
+        self.assertEqual(parsed["model"], "qwen3.5:9b")
+        self.assertEqual(parsed["rate"], "91.7% 성공")
+        self.assertEqual(parsed["errors"], "TIMEOUT 1")
+        self.assertEqual(parsed["taskCount"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -103,6 +103,15 @@ except ImportError:
         from drive_sync import DriveAnalysis24hSyncer
     except ImportError:
         DriveAnalysis24hSyncer = None
+
+try:
+    from src.local_llm_provider import LocalLLMProvider
+except ImportError:
+    try:
+        from local_llm_provider import LocalLLMProvider
+    except ImportError:
+        LocalLLMProvider = None
+
 ALERT_LIMIT = 100
 
 
@@ -167,6 +176,7 @@ class UnifiedDashboardServer:
         self.backtest_runner = BacktestRunner()
         self._last_known_good: dict[str, dict[str, Any]] = {}
         self._last_success_ts: dict[str, float] = {}
+        self._local_llm_monitor = LocalLLMProvider(health_ttl_sec=60.0) if LocalLLMProvider else None
         self.http_session = requests.Session()
         self.http_session.trust_env = False
 
@@ -230,6 +240,32 @@ class UnifiedDashboardServer:
             days=days,
             markets=markets,
         )
+
+    def get_local_llm_status(self) -> dict[str, Any]:
+        """로컬 Ollama LLM 가용 상태 및 일일 사용량 스냅샷을 반환한다."""
+        if not self._local_llm_monitor:
+            return {
+                "enabled": False,
+                "available": False,
+                "model": "",
+                "base_url": "",
+                "total_calls": 0,
+                "success_calls": 0,
+                "failed_calls": 0,
+                "success_rate_pct": 0.0,
+                "avg_latency_sec": 0.0,
+                "last_latency_sec": 0.0,
+                "max_latency_sec": 0.0,
+                "by_task": {},
+                "by_error": {},
+                "last_event": "-",
+                "last_event_time_kst": "-",
+            }
+        try:
+            return self._local_llm_monitor.get_monitoring_status(check_health=True)
+        except Exception as exc:
+            logger.debug("로컬 LLM 모니터링 상태 조회 실패: %s", exc)
+            return {"enabled": True, "available": False, "total_calls": 0, "last_event": "-"}
 
     def get_backtest_status(self, job_id: str) -> dict[str, Any]:
         return self.backtest_runner.get_job_status(job_id)
@@ -1148,6 +1184,7 @@ class UnifiedDashboardServer:
             ],
         }
 
+        local_llm_status = self.get_local_llm_status()
         combined = {
             "title": "Bithumb & Upbit AI 퀀트 트레이딩 Pro (통합)",
             "total_equity": total_bot_equity,
@@ -1270,6 +1307,7 @@ class UnifiedDashboardServer:
                         upbit_data.get("api_usage", {}).get("gemini", {}).get("reset_info") or {}
                     ),
                 },
+                "local_llm": local_llm_status,
             },
         }
 
@@ -1279,6 +1317,7 @@ class UnifiedDashboardServer:
             "combined": combined,
             "bithumb": bithumb_data,
             "upbit": upbit_data,
+            "local_llm": local_llm_status,
             "market_intelligence": combined.get("market_intelligence", {}),
             "market_intelligence_bithumb": combined.get("market_intelligence_bithumb", {}),
             "market_intelligence_upbit": combined.get("market_intelligence_upbit", {}),

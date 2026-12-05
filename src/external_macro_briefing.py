@@ -723,6 +723,7 @@ class ExternalMacroBriefingService:
                     prompt,
                     schema=EXTERNAL_BRIEFING_LLM_SCHEMA,
                     max_tokens=256,
+                    task="external_briefing",
                 )
                 if llm_res.success and isinstance(llm_res.value, dict):
                     parsed_mood = str(llm_res.value.get("mood", "")).upper()

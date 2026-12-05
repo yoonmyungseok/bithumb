@@ -20,6 +20,11 @@ from typing import Any
 
 import requests
 
+try:
+    from src.local_llm_telemetry import LocalLLMTelemetry
+except ImportError:
+    from local_llm_telemetry import LocalLLMTelemetry
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_LOCAL_LLM_BASE_URL = "http://127.0.0.1:11434"
@@ -292,6 +297,45 @@ class LocalLLMProvider:
             logger.debug("로컬 Ollama 응답 디코딩 실패 (%s): %s", self.model, exc)
             return None, elapsed, "DECODE_ERROR", None
 
+    def get_monitoring_status(self, *, check_health: bool = False) -> dict[str, Any]:
+        """대시보드 모니터링용 로컬 LLM 설정·가용 상태·일일 사용량 스냅샷을 반환한다."""
+        available = self.is_available() if check_health else bool(self._health_cached_ok)
+        snapshot = LocalLLMTelemetry.get_snapshot()
+        return {
+            **snapshot,
+            "enabled": self.enabled,
+            "model": self.model,
+            "base_url": self.base_url,
+            "num_ctx": self.num_ctx,
+            "keep_alive": self.keep_alive,
+            "timeout_sec": self.timeout,
+            "available": bool(self.enabled and available),
+            "health_checked": bool(check_health or self._health_cached_ok is not None),
+        }
+
+    def _record_telemetry(
+        self,
+        *,
+        task: str,
+        success: bool,
+        latency_sec: float,
+        error_kind: str = "",
+        prompt_chars: int = 0,
+        response_chars: int = 0,
+    ) -> None:
+        try:
+            LocalLLMTelemetry.record_call(
+                model=self.model,
+                success=success,
+                latency_sec=latency_sec,
+                task=task,
+                error_kind=error_kind,
+                prompt_chars=prompt_chars,
+                response_chars=response_chars,
+            )
+        except Exception:
+            pass
+
     def complete_json(
         self,
         prompt: str,
@@ -301,12 +345,14 @@ class LocalLLMProvider:
         timeout: float | None = None,
         temperature: float = 0.1,
         max_tokens: int | None = 512,
+        task: str = "general",
     ) -> LocalLLMResult:
         """JSON 스키마를 강제해 로컬 Ollama에서 구조화된 JSON 객체를 생성한다."""
         req_timeout = float(timeout if timeout is not None else self.timeout)
         fmt: dict[str, Any] | str = schema if isinstance(schema, dict) else "json"
+        safe_prompt = _prepare_prompt(prompt)
         content, elapsed, err_kind, status_code = self._post_chat(
-            prompt,
+            safe_prompt,
             system_instruction=system_instruction,
             fmt=fmt,
             timeout=req_timeout,
@@ -314,17 +360,33 @@ class LocalLLMProvider:
             max_tokens=max_tokens,
         )
         if not content:
+            err = err_kind or "EMPTY_RESPONSE"
+            self._record_telemetry(
+                task=task,
+                success=False,
+                latency_sec=elapsed,
+                error_kind=err,
+                prompt_chars=len(safe_prompt),
+            )
             return LocalLLMResult(
                 value=None,
                 model=self.model,
                 success=False,
                 latency_sec=elapsed,
-                error_kind=err_kind or "EMPTY_RESPONSE",
+                error_kind=err,
                 status_code=status_code,
             )
 
         parsed = _extract_json_object(content)
         if parsed is None or not _validate_required_schema(parsed, schema):
+            self._record_telemetry(
+                task=task,
+                success=False,
+                latency_sec=elapsed,
+                error_kind="SCHEMA_VALIDATION_FAILED",
+                prompt_chars=len(safe_prompt),
+                response_chars=len(content),
+            )
             return LocalLLMResult(
                 value=None,
                 model=self.model,
@@ -334,6 +396,13 @@ class LocalLLMProvider:
                 status_code=status_code,
             )
 
+        self._record_telemetry(
+            task=task,
+            success=True,
+            latency_sec=elapsed,
+            prompt_chars=len(safe_prompt),
+            response_chars=len(content),
+        )
         return LocalLLMResult(
             value=parsed,
             model=self.model,
@@ -351,11 +420,13 @@ class LocalLLMProvider:
         timeout: float | None = None,
         temperature: float = 0.2,
         max_tokens: int | None = 2048,
+        task: str = "general",
     ) -> LocalLLMResult:
         """일일 퀀트 리포트 및 수동 종목 분석 보고서용 한국어 텍스트를 생성한다."""
         req_timeout = float(timeout if timeout is not None else max(self.timeout, 45.0))
+        safe_prompt = _prepare_prompt(prompt)
         content, elapsed, err_kind, status_code = self._post_chat(
-            prompt,
+            safe_prompt,
             system_instruction=system_instruction,
             fmt=None,
             timeout=req_timeout,
@@ -363,17 +434,33 @@ class LocalLLMProvider:
             max_tokens=max_tokens,
         )
         if not content:
+            err = err_kind or "EMPTY_RESPONSE"
+            self._record_telemetry(
+                task=task,
+                success=False,
+                latency_sec=elapsed,
+                error_kind=err,
+                prompt_chars=len(safe_prompt),
+            )
             return LocalLLMResult(
                 value=None,
                 model=self.model,
                 success=False,
                 latency_sec=elapsed,
-                error_kind=err_kind or "EMPTY_RESPONSE",
+                error_kind=err,
                 status_code=status_code,
             )
 
         cleaned = strip_thinking_and_fences(content)
         if not cleaned:
+            self._record_telemetry(
+                task=task,
+                success=False,
+                latency_sec=elapsed,
+                error_kind="EMPTY_AFTER_CLEANUP",
+                prompt_chars=len(safe_prompt),
+                response_chars=len(content),
+            )
             return LocalLLMResult(
                 value=None,
                 model=self.model,
@@ -383,6 +470,13 @@ class LocalLLMProvider:
                 status_code=status_code,
             )
 
+        self._record_telemetry(
+            task=task,
+            success=True,
+            latency_sec=elapsed,
+            prompt_chars=len(safe_prompt),
+            response_chars=len(cleaned),
+        )
         return LocalLLMResult(
             value=cleaned,
             model=self.model,

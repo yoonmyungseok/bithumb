@@ -364,6 +364,7 @@ class DailyQuantReportGenerator:
                 timeout=timeout,
                 temperature=0.2,
                 max_tokens=3072,
+                task="daily_report",
             )
             if res.success and isinstance(res.value, str) and len(res.value.strip()) >= 200:
                 return res.value.strip(), res.model

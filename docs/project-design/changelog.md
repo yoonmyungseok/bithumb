@@ -2,6 +2,16 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-05 대시보드 실거래 안전 카드 컴팩트화 및 로컬 LLM 일일 사용량·모니터링 섹션 추가
+
+- `src/local_llm_telemetry.py`: KST 일자 기준 로컬 Ollama 호출 수, 성공/실패율, 평균/최근/최대 지연시간, 입출력 문자 수, 용도별(`external_briefing`, `daily_report`, `analysis_24h`, `general`)·오류별 집계를 `data/local_llm_usage_daily.json`에 원자적으로 기록·복원하는 `LocalLLMTelemetry` 구현.
+- `src/local_llm_provider.py`, `src/external_macro_briefing.py`, `src/daily_quant_reporter.py`, `src/analysis_24h_generator.py`: `complete_json()`/`complete_text()`에 `task` 인자 및 자동 텔레메트리 기록 연동, `get_monitoring_status()` 스냅샷 메서드 추가.
+- `src/dashboard_server.py`: `UnifiedDashboardServer.get_local_llm_status()` 및 `/api/status`의 `local_llm`·`combined.api_usage.local_llm` 필드 노출(60초 TTL 헬스체크 캐시 사용).
+- `dashboard/index.html`, `dashboard/src/app.js`:
+  - `#safety_panel`(실거래 안전 상태) 상단 3개 상태 박스를 3열(`sm:grid-cols-3`) 1줄 배치로 변경하고 내부 패딩·간격 및 `renderExchangeSafetyDetails()` 여백을 축소해 세로 높이를 절감.
+  - `#local_llm_panel`(로컬 LLM 일일 사용량 및 모니터링) 카드 섹션과 `renderLocalLlmPanel()` 구현(Ollama 온라인/오프라인/비활성 상태, 모델/컨텍스트 정보, 일일 호출/성공률, 응답 지연시간, 용도별 분포·최근 이벤트 안전 렌더링).
+- `tests/test_local_llm_telemetry.py`, `tests/test_dashboard_frontend_korean.py`: 로컬 LLM 텔레메트리 영속화·Provider 연동·대시보드 API 노출 및 프론트엔드 안전 상태 3열 배치·로컬 LLM 패널 렌더링 단위 테스트 추가.
+
 ## 2026-12-05 읽기 전용 로컬 LLM(`qwen3.5:9b`) 외부 거시·김치 프리미엄 브리핑 및 리포팅 폴백 추가
 
 - `src/local_llm_provider.py`: 외부 SDK 없이 Ollama `/api/chat`을 호출하는 읽기 전용 `LocalLLMProvider` 구현(`think: false`, JSON Schema 강제, `<think>`·코드블록 정제, `num_ctx=8192`·`keep_alive=5m` 메모리 보호, 동시 추론 직렬화 락, 헬스체크 캐시).
