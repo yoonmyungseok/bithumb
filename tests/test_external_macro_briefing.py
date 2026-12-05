@@ -21,9 +21,12 @@ if SRC_DIR not in sys.path:
 from external_macro_briefing import (
     EXTERNAL_BRIEFING_LLM_SCHEMA,
     ExternalMacroBriefingService,
+    _REMOTE_CALENDAR_CACHE,
     calculate_kimchi_premium_pct,
     classify_kimchi_premium_status,
     evaluate_macro_calendar,
+    fetch_remote_macro_calendar_events,
+    localize_macro_event_title,
 )
 from local_llm_provider import LocalLLMProvider, LocalLLMResult, strip_thinking_and_fences
 
@@ -131,17 +134,125 @@ class ExternalMacroBriefingTests(unittest.TestCase):
     def test_macro_calendar_event_window_and_countdown(self):
         # 발표 20분 전 -> 변동성 주의 구간 활성
         now_active = datetime(2026, 12, 10, 13, 10, 0, tzinfo=timezone.utc)
-        cal_active = evaluate_macro_calendar(now_utc=now_active, calendar_path=self.calendar_path)
+        cal_active = evaluate_macro_calendar(
+            now_utc=now_active,
+            calendar_path=self.calendar_path,
+            include_remote_feed=False,
+        )
         self.assertTrue(cal_active["available"])
         self.assertTrue(cal_active["event_window_active"])
         self.assertEqual(cal_active["active_event"]["name"], "미국 CPI 발표")
+        self.assertEqual(cal_active["calendar_source"], "local_only")
 
         # 발표 5시간 전 -> 주의 구간 비활성, 24시간 내 임박
         now_before = datetime(2026, 12, 10, 8, 30, 0, tzinfo=timezone.utc)
-        cal_before = evaluate_macro_calendar(now_utc=now_before, calendar_path=self.calendar_path)
+        cal_before = evaluate_macro_calendar(
+            now_utc=now_before,
+            calendar_path=self.calendar_path,
+            include_remote_feed=False,
+        )
         self.assertFalse(cal_before["event_window_active"])
         self.assertTrue(cal_before["upcoming_24h"])
         self.assertEqual(cal_before["hours_to_next_event"], 5.0)
+
+    @patch("external_macro_briefing.requests.get")
+    def test_remote_macro_calendar_sync_filters_caches_and_deduplicates(self, mock_get):
+        _REMOTE_CALENDAR_CACHE.update({"events": [], "source": "", "fetched_at": 0.0})
+        cache_path = os.path.join(self.temp_dir, "remote_cal_cache.json")
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = [
+            # 비USD / Low Impact -> 필터링되어야 함
+            {"title": "Retail Sales y/y", "country": "JPY", "date": "2026-12-10T01:00:00-05:00", "impact": "Low"},
+            {"title": "ECB Press Conference", "country": "EUR", "date": "2026-12-10T08:45:00-05:00", "impact": "High"},
+            # 로컬 캘린더(2026-12-10T13:30:00Z = 08:30-05:00)와 동일 시각 CPI -> 중복 제거 + 원격 우선
+            {"title": "CPI m/m", "country": "USD", "date": "2026-12-10T08:30:00-05:00", "impact": "High", "forecast": "0.3%", "previous": "0.2%"},
+            # 2027년 2월 이후 신규 이벤트 -> 로컬 JSON에 없어도 자동 수집되어야 함
+            {"title": "Federal Funds Rate", "country": "USD", "date": "2027-03-17T14:00:00-04:00", "impact": "High", "forecast": "3.75%", "previous": "4.00%"},
+        ]
+        mock_get.return_value = mock_resp
+
+        events, src = fetch_remote_macro_calendar_events(ttl_sec=21600.0, cache_path=cache_path, force_refresh=True)
+        self.assertEqual(src, "remote_feed")
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["name"], localize_macro_event_title("CPI m/m"))
+        self.assertEqual(events[1]["timestamp_utc"], "2027-03-17T18:00:00Z")
+        self.assertTrue(os.path.exists(cache_path))
+
+        # TTL 이내 재호출 시 메모리 캐시 적중 -> HTTP 재요청 없음
+        events_cached, src_cached = fetch_remote_macro_calendar_events(ttl_sec=21600.0, cache_path=cache_path)
+        self.assertEqual(len(events_cached), 2)
+        self.assertEqual(mock_get.call_count, 1)
+
+        # 병합 및 중복 제거 검증 (2026-12-10 13:30Z CPI는 1건만 남아야 함)
+        cal_merged = evaluate_macro_calendar(
+            now_utc=datetime(2026, 12, 10, 10, 0, 0, tzinfo=timezone.utc),
+            calendar_path=self.calendar_path,
+            include_remote_feed=True,
+            remote_cache_path=cache_path,
+        )
+        self.assertIn("local", cal_merged["calendar_source"])
+        self.assertEqual(len(cal_merged["upcoming_events_24h"]), 1)
+        self.assertEqual(cal_merged["upcoming_events_24h"][0]["forecast"], "0.3%")
+
+        # 로컬 일정(2027년 1월)이 지난 2027년 3월에도 원격 피드 이벤트가 잡히는지 검증
+        cal_2027 = evaluate_macro_calendar(
+            now_utc=datetime(2027, 3, 17, 17, 45, 0, tzinfo=timezone.utc),
+            calendar_path=self.calendar_path,
+            include_remote_feed=True,
+            remote_cache_path=cache_path,
+        )
+        self.assertTrue(cal_2027["event_window_active"])
+        self.assertEqual(cal_2027["active_event"]["name"], "미국 FOMC 기준금리 결정")
+
+    @patch("external_macro_briefing.requests.get")
+    def test_remote_macro_calendar_falls_back_to_disk_cache_on_http_429(self, mock_get):
+        _REMOTE_CALENDAR_CACHE.update({"events": [], "source": "", "fetched_at": 0.0})
+        cache_path = os.path.join(self.temp_dir, "disk_fallback_cache.json")
+        with open(cache_path, "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "fetched_at": 1000.0,  # 만료된 타임스탬프 (7일 이내 조건 테스트용으로 최근 시각 대신 현재-72000 사용)
+                    "events": [
+                        {
+                            "id": "cached_fomc",
+                            "name": "미국 FOMC 기준금리 결정",
+                            "impact": "HIGH",
+                            "timestamp_utc": "2027-03-17T18:00:00Z",
+                            "source": "remote_feed",
+                        }
+                    ],
+                },
+                fp,
+            )
+        # 7일 이내 만료 캐시로 재설정
+        import time as _time
+
+        with open(cache_path, "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "fetched_at": _time.time() - 72000.0,
+                    "events": [
+                        {
+                            "id": "cached_fomc",
+                            "name": "미국 FOMC 기준금리 결정",
+                            "impact": "HIGH",
+                            "timestamp_utc": "2027-03-17T18:00:00Z",
+                            "source": "remote_feed",
+                        }
+                    ],
+                },
+                fp,
+            )
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 429
+        mock_get.return_value = mock_resp
+
+        events, src = fetch_remote_macro_calendar_events(ttl_sec=21600.0, cache_path=cache_path)
+        self.assertEqual(src, "remote_cached")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["id"], "cached_fomc")
 
     def test_briefing_service_uses_local_llm_and_preserves_exchange_isolation(self):
         fake_llm = MagicMock(spec=LocalLLMProvider)

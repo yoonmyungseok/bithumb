@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 KST = timezone(timedelta(hours=9))
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_CALENDAR_PATH = os.path.join(PROJECT_ROOT, "config", "macro_events.json")
+DEFAULT_MACRO_CALENDAR_CACHE_PATH = os.path.join(PROJECT_ROOT, "data", "shared", "macro_calendar_cache.json")
+DEFAULT_MACRO_CALENDAR_FEED_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+DEFAULT_MACRO_CALENDAR_FEED_TTL_SEC = 21600.0  # 6시간 캐시 (하루 최대 4회 조회로 429 방지)
 
 # 대시보드/브리핑용 김치 프리미엄 참고 임계치 (읽기 전용 분류 기준)
 KIMCHI_WARN_PCT = 5.0
@@ -46,10 +49,13 @@ EXTERNAL_BRIEFING_LLM_SCHEMA: dict[str, Any] = {
     },
 }
 
-# 공유 외부 시세(해외 BTC, 환율)는 거래소와 무관한 글로벌 기준값이므로 TTL 캐시로 외부 호출을 최소화한다.
+# 공유 외부 시세(해외 BTC, 환율) 및 주간 거시 캘린더 피드는 거래소와 무관한 글로벌 기준값이므로 TTL 캐시로 외부 호출을 최소화한다.
 _GLOBAL_QUOTE_LOCK = threading.Lock()
 _GLOBAL_BTC_CACHE: dict[str, Any] = {"price": None, "source": "", "ts": 0.0}
 _GLOBAL_FX_CACHE: dict[str, Any] = {"rate": None, "source": "", "ts": 0.0}
+
+_REMOTE_CALENDAR_LOCK = threading.Lock()
+_REMOTE_CALENDAR_CACHE: dict[str, Any] = {"events": [], "source": "", "fetched_at": 0.0}
 
 
 def _safe_positive_float(value: Any) -> float | None:
@@ -107,11 +113,184 @@ def _parse_utc_iso(raw_ts: str) -> datetime | None:
         return None
 
 
+def _is_macro_calendar_feed_enabled() -> bool:
+    raw = os.getenv("MACRO_CALENDAR_FEED_ENABLED", "true").strip().lower()
+    return raw not in {"0", "false", "no", "off", "disable", "disabled"}
+
+
+def localize_macro_event_title(raw_title: str) -> str:
+    """미국 거시경제 지표 영문명을 대시보드 표시용 한국어 명칭으로 변환한다."""
+    title = str(raw_title or "").strip()
+    lower = title.lower()
+    mapping = [
+        ("federal funds rate", "미국 FOMC 기준금리 결정"),
+        ("fomc statement", "미국 FOMC 성명서 발표"),
+        ("fomc press conference", "미국 FOMC 기자회견"),
+        ("fomc meeting minutes", "미국 FOMC 의사록 공개"),
+        ("core cpi", "미국 근원 CPI(소비자물가지수)"),
+        ("cpi", "미국 CPI(소비자물가지수)"),
+        ("non-farm employment change", "미국 비농업 고용지표(NFP)"),
+        ("unemployment rate", "미국 실업률"),
+        ("average hourly earnings", "미국 시간당 평균임금"),
+        ("core pce price index", "미국 근원 PCE 물가지수"),
+        ("pce price index", "미국 PCE 물가지수"),
+        ("core ppi", "미국 근원 PPI(생산자물가지수)"),
+        ("ppi", "미국 PPI(생산자물가지수)"),
+        ("core retail sales", "미국 근원 소매판매"),
+        ("retail sales", "미국 소매판매"),
+        ("ism manufacturing pmi", "미국 ISM 제조업 PMI"),
+        ("ism services pmi", "미국 ISM 서비스업 PMI"),
+        ("gdp", "미국 GDP 성장률"),
+        ("powell speaks", "파월 연준 의장 연설"),
+    ]
+    for keyword, ko_name in mapping:
+        if keyword in lower:
+            return ko_name
+    return f"미국 {title}" if title else "미국 주요 거시 이벤트"
+
+
+def _canonical_event_group(raw_title_or_name: str) -> str:
+    """로컬 캘린더와 원격 피드 간 동일 이벤트 중복 제거를 위한 정규화 키를 생성한다."""
+    lower = str(raw_title_or_name or "").lower()
+    if "fomc" in lower or "federal funds rate" in lower:
+        return "fomc"
+    if "core cpi" in lower or "근원 cpi" in lower:
+        return "core_cpi"
+    if "cpi" in lower:
+        return "cpi"
+    if "non-farm" in lower or "비농업" in lower or "nfp" in lower:
+        return "nfp"
+    if "core pce" in lower or "근원 pce" in lower:
+        return "core_pce"
+    if "pce" in lower:
+        return "pce"
+    if "unemployment" in lower or "실업률" in lower:
+        return "unemployment"
+    if "gdp" in lower:
+        return "gdp"
+    return "".join(ch for ch in lower if ch.isalnum())[:32]
+
+
+def _parse_remote_calendar_items(raw_items: Any) -> list[dict[str, Any]]:
+    """FairEconomy 주간 JSON 배열에서 USD High-Impact 이벤트만 추출·정규화한다."""
+    if not isinstance(raw_items, list):
+        return []
+    parsed: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        country = str(item.get("country", "")).strip().upper()
+        impact = str(item.get("impact", "")).strip().upper()
+        if country != "USD" or impact != "HIGH":
+            continue
+        event_dt = _parse_utc_iso(str(item.get("date", "")))
+        if event_dt is None:
+            continue
+        raw_title = str(item.get("title", "")).strip()
+        forecast = str(item.get("forecast", "") or "").strip()
+        previous = str(item.get("previous", "") or "").strip()
+        parsed.append(
+            {
+                "id": f"remote_{event_dt.strftime('%Y%m%d_%H%M')}_{idx}",
+                "name": localize_macro_event_title(raw_title),
+                "raw_title": raw_title,
+                "impact": "HIGH",
+                "timestamp_utc": event_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "forecast": forecast,
+                "previous": previous,
+                "source": "remote_feed",
+            }
+        )
+    return parsed
+
+
+def fetch_remote_macro_calendar_events(
+    *,
+    ttl_sec: float | None = None,
+    timeout: float = 4.0,
+    cache_path: str | None = None,
+    feed_url: str | None = None,
+    force_refresh: bool = False,
+) -> tuple[list[dict[str, Any]], str]:
+    """무료 주간 경제 캘린더 JSON 피드에서 USD High-Impact 일정을 6시간 캐시로 수집한다."""
+    if not _is_macro_calendar_feed_enabled():
+        return [], "disabled"
+
+    resolved_ttl = (
+        float(ttl_sec)
+        if ttl_sec is not None
+        else max(60.0, float(os.getenv("MACRO_CALENDAR_FEED_TTL_SEC", str(DEFAULT_MACRO_CALENDAR_FEED_TTL_SEC)) or DEFAULT_MACRO_CALENDAR_FEED_TTL_SEC))
+    )
+    resolved_url = (feed_url or os.getenv("MACRO_CALENDAR_FEED_URL") or DEFAULT_MACRO_CALENDAR_FEED_URL).strip()
+    resolved_cache_path = cache_path or DEFAULT_MACRO_CALENDAR_CACHE_PATH
+    now = time.time()
+
+    with _REMOTE_CALENDAR_LOCK:
+        if (
+            not force_refresh
+            and _REMOTE_CALENDAR_CACHE.get("fetched_at", 0.0) > 0.0
+            and (now - float(_REMOTE_CALENDAR_CACHE.get("fetched_at", 0.0))) < resolved_ttl
+        ):
+            return list(_REMOTE_CALENDAR_CACHE.get("events", [])), str(_REMOTE_CALENDAR_CACHE.get("source", "remote_feed"))
+
+    # 디스크 캐시가 유효하면 재시작 직후에도 불필요한 외부 호출(429)을 막는다.
+    disk_cache = load_json_with_backup_recovery(resolved_cache_path, default=None)
+    if (
+        not force_refresh
+        and isinstance(disk_cache, dict)
+        and isinstance(disk_cache.get("events"), list)
+        and (now - float(disk_cache.get("fetched_at", 0.0))) < resolved_ttl
+    ):
+        cached_events = list(disk_cache["events"])
+        with _REMOTE_CALENDAR_LOCK:
+            _REMOTE_CALENDAR_CACHE.update({"events": cached_events, "source": "remote_cached", "fetched_at": float(disk_cache.get("fetched_at", now))})
+        return cached_events, "remote_cached"
+
+    # 원격 주간 JSON 피드 조회
+    try:
+        res = requests.get(
+            resolved_url,
+            timeout=timeout,
+            headers={"User-Agent": "Mozilla/5.0 (QuantBriefingBot/1.0)"},
+        )
+        if res.status_code == 200:
+            events = _parse_remote_calendar_items(res.json())
+            payload = {
+                "fetched_at": now,
+                "feed_url": resolved_url,
+                "events": events,
+            }
+            try:
+                write_json_atomically(resolved_cache_path, payload)
+            except Exception as save_exc:
+                logger.debug("주간 거시 캘린더 디스크 캐시 저장 예외 (무시): %s", save_exc)
+            with _REMOTE_CALENDAR_LOCK:
+                _REMOTE_CALENDAR_CACHE.update({"events": events, "source": "remote_feed", "fetched_at": now})
+            return events, "remote_feed"
+        logger.debug("주간 거시 캘린더 피드 HTTP %s (캐시/로컬 폴백)", res.status_code)
+    except (requests.RequestException, ValueError) as exc:
+        logger.debug("주간 거시 캘린더 피드 조회 실패 (캐시/로컬 폴백): %s", exc)
+
+    # 실패 시 만료됐더라도 7일 이내 디스크/메모리 캐시 재사용 (Fail-Open)
+    if isinstance(disk_cache, dict) and isinstance(disk_cache.get("events"), list):
+        if (now - float(disk_cache.get("fetched_at", 0.0))) < 604800.0:
+            return list(disk_cache["events"]), "remote_cached"
+
+    with _REMOTE_CALENDAR_LOCK:
+        if _REMOTE_CALENDAR_CACHE.get("events") and (now - float(_REMOTE_CALENDAR_CACHE.get("fetched_at", 0.0))) < 604800.0:
+            return list(_REMOTE_CALENDAR_CACHE["events"]), "remote_cached"
+
+    return [], "unavailable"
+
+
 def evaluate_macro_calendar(
     now_utc: datetime | None = None,
     calendar_path: str | None = None,
+    *,
+    include_remote_feed: bool = True,
+    remote_cache_path: str | None = None,
 ) -> dict[str, Any]:
-    """로컬 거시 일정 JSON을 기준으로 변동성 주의 구간 및 다음 주요 이벤트를 계산한다."""
+    """로컬 거시 일정 JSON과 무료 주간 캘린더 피드를 병합해 주의 구간 및 다음 주요 이벤트를 계산한다."""
     now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     path = calendar_path or DEFAULT_CALENDAR_PATH
 
@@ -122,35 +301,68 @@ def evaluate_macro_calendar(
         "next_event": None,
         "hours_to_next_event": None,
         "upcoming_24h": False,
+        "upcoming_events_24h": [],
+        "calendar_source": "none",
         "pre_window_minutes": 30,
         "post_window_minutes": 15,
     }
 
-    if not os.path.exists(path):
+    pre_min = 30
+    post_min = 15
+    local_events: list[dict[str, Any]] = []
+    has_local = False
+
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fp:
+                raw = json.load(fp)
+            if isinstance(raw, dict):
+                has_local = True
+                pre_min = max(5, int(raw.get("pre_window_minutes", 30) or 30))
+                post_min = max(5, int(raw.get("post_window_minutes", 15) or 15))
+                if isinstance(raw.get("events"), list):
+                    for ev in raw["events"]:
+                        if isinstance(ev, dict):
+                            copied = dict(ev)
+                            copied.setdefault("source", "local_calendar")
+                            local_events.append(copied)
+        except (OSError, ValueError) as exc:
+            logger.debug("거시 일정 캘린더 로드 실패 (폴백 유지): %s", exc)
+
+    remote_events: list[dict[str, Any]] = []
+    remote_status = "disabled"
+    if include_remote_feed:
+        remote_events, remote_status = fetch_remote_macro_calendar_events(cache_path=remote_cache_path)
+
+    if not has_local and not remote_events:
         return result
 
-    try:
-        with open(path, "r", encoding="utf-8") as fp:
-            raw = json.load(fp)
-    except (OSError, ValueError) as exc:
-        logger.debug("거시 일정 캘린더 로드 실패 (폴백 유지): %s", exc)
-        return result
-
-    if not isinstance(raw, dict):
-        return result
-
-    pre_min = max(5, int(raw.get("pre_window_minutes", 30) or 30))
-    post_min = max(5, int(raw.get("post_window_minutes", 15) or 15))
     result["available"] = True
     result["pre_window_minutes"] = pre_min
     result["post_window_minutes"] = post_min
+    if remote_events and has_local:
+        result["calendar_source"] = f"{remote_status}+local"
+    elif remote_events:
+        result["calendar_source"] = remote_status
+    else:
+        result["calendar_source"] = "local_only"
 
-    events = raw.get("events") if isinstance(raw.get("events"), list) else []
-    future_candidates: list[tuple[float, dict[str, Any]]] = []
-
-    for item in events:
+    # 원격 피드(예상치/이전치 포함)를 우선 적재한 뒤 로컬 일정으로 빈 구간을 보완한다.
+    merged_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in [*remote_events, *local_events]:
         if not isinstance(item, dict):
             continue
+        event_dt = _parse_utc_iso(str(item.get("timestamp_utc", "")))
+        if event_dt is None:
+            continue
+        ts_minute_key = event_dt.strftime("%Y-%m-%dT%H:%M")
+        group_key = _canonical_event_group(str(item.get("raw_title") or item.get("name") or ""))
+        dedup_key = (ts_minute_key, group_key)
+        if dedup_key not in merged_by_key:
+            merged_by_key[dedup_key] = item
+
+    future_candidates: list[tuple[float, dict[str, Any]]] = []
+    for item in merged_by_key.values():
         event_dt = _parse_utc_iso(str(item.get("timestamp_utc", "")))
         if event_dt is None:
             continue
@@ -165,6 +377,9 @@ def evaluate_macro_calendar(
             "timestamp_utc": event_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "timestamp_kst": kst_str,
             "minutes_until": round(delta_sec / 60.0, 1),
+            "forecast": str(item.get("forecast", "") or ""),
+            "previous": str(item.get("previous", "") or ""),
+            "source": str(item.get("source", "local_calendar")),
         }
 
         # 발표 전 pre_min ~ 발표 후 post_min 구간이면 변동성 주의 구간으로 표시
@@ -182,6 +397,7 @@ def evaluate_macro_calendar(
         result["next_event"] = nearest_event
         result["hours_to_next_event"] = hours_until
         result["upcoming_24h"] = nearest_delta <= 86400.0
+        result["upcoming_events_24h"] = [ev for delta, ev in future_candidates if delta <= 86400.0][:5]
 
     return result
 
