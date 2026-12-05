@@ -24,6 +24,40 @@ class UnifiedDashboardServerTests(unittest.TestCase):
             enabled_exchanges=["bithumb", "upbit"],
         )
 
+    def test_status_observation_preserves_zero_and_distinguishes_fallback(self):
+        """0원 응답을 저장하고 실패·만료·복구를 거래소별로 기록한다."""
+        zero = MagicMock(status_code=200)
+        zero.json.return_value = {"total_equity": 0, "positions": [], "recent_orders": []}
+        wrong_exchange = MagicMock(status_code=200)
+        wrong_exchange.json.return_value = {**zero.json.return_value, "exchange": "upbit", "total_equity": 100}
+        with (
+            patch.object(self.server.http_session, "get", side_effect=[
+                zero, wrong_exchange, TimeoutError(), TimeoutError(), zero,
+            ]),
+            patch("dashboard_server.time.time", side_effect=[1000, 1001, 1020, 1060, 1061]),
+            patch("dashboard_server.time.monotonic", side_effect=[100, 101, 120, 160, 161]),
+            patch.object(self.server, "_build_offline_exchange_status", return_value={"online": False}),
+        ):
+            read = lambda: self.server.fetch_exchange_status(self.server.bithumb_api_url, "bithumb")
+            received = read()
+            self.assertEqual(received["total_equity"], 0)
+            self.assertEqual(received["status_observation"]["source"], "bot_response")
+            cached = read()
+            self.assertTrue(cached["online"])
+            self.assertEqual(cached["total_equity"], 0)
+            self.assertEqual(cached["status_observation"], {
+                "result": "failure", "source": "gateway_cache", "last_success_at": 1000,
+                "attempt_completed_at": 1001,
+            })
+            offline = read()
+            self.assertFalse(offline["online"])
+            self.assertEqual(offline["status_observation"]["source"], "gateway_cache")
+            expired = read()
+            self.assertEqual(expired["status_observation"]["source"], "unavailable")
+            self.assertEqual(expired["status_observation"]["last_success_at"], 1000)
+            self.assertEqual(read()["status_observation"]["last_success_at"], 1061)
+        self.assertNotIn("upbit", self.server._last_known_good)
+
     def test_both_exchanges_online_aggregation(self):
         """빗썸과 업비트가 모두 온라인일 때 자산, 손익, 포지션이 정확히 합산되는지 검증"""
         mock_bithumb_resp = {

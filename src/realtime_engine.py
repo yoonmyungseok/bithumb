@@ -1,5 +1,6 @@
 import datetime
 import logging
+import math
 import threading
 import time
 from typing import Any
@@ -60,6 +61,7 @@ class RealtimeRiskEngine:
         )
         self._lock = threading.Lock()
         self._last_trigger: dict[str, float] = {}
+        self._position_check_at: dict[str, tuple[float, float]] = {}
         self._sl_hit_count: dict[str, int] = {}
         self._sl_first_hit_time: dict[str, float] = {}
         self._cached_balances: dict[str, Any] = {}
@@ -341,6 +343,22 @@ class RealtimeRiskEngine:
             "paid_fee": paid_fee,
         }
 
+    def get_position_check_observation(self, markets: set[str]) -> dict[str, Any]:
+        """화면 대상 중 최근 15초 안에 실시간 손절 검사에 도달한 범위를 반환한다."""
+        now = time.monotonic()
+        with self._lock:
+            # 오래된 관측을 정리하고 대상 목록이나 주문 정보를 API로 노출하지 않는다.
+            self._position_check_at = {
+                market: entry for market, entry in self._position_check_at.items() if now - entry[0] < 15.0
+            }
+            observed = [self._position_check_at[market][1] for market in markets if market in self._position_check_at]
+        return {
+            "position_count": len(markets),
+            "observed_count": len(observed),
+            "last_check_at": max(observed, default=None),
+            "valid_until": min(observed) + 15.0 if observed else None,
+        }
+
     def on_price_tick(self, market: str, current_price: float) -> None:
         """0.1초 실시간 웹소켓 체결가 수신 시 즉시 트레일링 스탑 / 손절 감시 및 자동 청산 (P0-2 동시성 락 적용)"""
         if current_price <= 0 or not market.startswith("KRW-"):
@@ -428,6 +446,12 @@ class RealtimeRiskEngine:
                 hard_stop_pct = 0.045
             hard_stop_price = avg_buy_price * (1.0 - hard_stop_pct)
             is_hard_stop = current_price <= hard_stop_price
+
+            # 유효 시세·잔고·자동 청산 대상 검사를 통과해 손절 조건을 평가한 시각만 기록한다.
+            # 이 관측은 주문 제출이나 체결 여부에 영향을 주지 않는다.
+            if all(math.isfinite(value) for value in (current_price, coin_value, effective_stop_loss, hard_stop_price)):
+                with self._lock:
+                    self._position_check_at[market] = (time.monotonic(), time.time())
 
             # 1. 실시간 손절 검사 (단일 틱 휩소 및 호가 긁힘 순간 털림 방지)
             if (effective_stop_loss > 0 and current_price <= effective_stop_loss) or is_hard_stop:

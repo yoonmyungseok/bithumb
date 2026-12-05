@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import threading
+import time
 import urllib.parse
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -340,7 +341,6 @@ class DashboardWebServer:
                 return
             except OSError as e:
                 if attempt < 4:
-                    import time
                     time.sleep(1.0)
                 else:
                     logger.warning(f"웹 대시보드 포트 {self.port} 바인딩 실패: {e}")
@@ -386,8 +386,10 @@ class DashboardWebServer:
                     if path == "/api/status":
                         data = server_self.get_status_data() if server_self.get_status_data else {}
                         # 봇 타이틀 주입 (프론트엔드 자동 인식용)
-                        if isinstance(data, dict) and "title" not in data:
-                            data["title"] = server_self.title
+                        if isinstance(data, dict):
+                            # 공유 스냅샷에 응답 시각을 덮어쓰지 않는다.
+                            data = {**data, "status_served_at": time.time()}
+                            data.setdefault("title", server_self.title)
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")

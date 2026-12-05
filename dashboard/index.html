@@ -109,6 +109,12 @@
 
     <!-- Main Dashboard View Container -->
     <div id="view-dashboard" class="space-y-4 sm:space-y-6">
+      <div class="rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-slate-200">
+        <div id="dashboard-data-status" role="status">상태 수신 대기</div>
+        <div id="dashboard-source-details" class="whitespace-pre-line text-xs text-slate-400"></div>
+      </div>
+      <!-- 조회 전에는 예시 숫자와 다른 탭에서 표시했던 데이터를 노출하지 않는다. -->
+      <div id="dashboard-snapshot" class="hidden space-y-4 sm:space-y-6">
       <!-- Macro Market Intelligence Card (Groq AI) -->
     <div class="card-glass" id="market_intelligence_card" style="margin-bottom: 15px;">
       <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
@@ -374,7 +380,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <div class="min-w-0">
           <h2 class="text-sm sm:text-base font-bold text-white flex items-center">
-            <span class="mr-1.5">🧠</span>로컬 LLM 일일 사용량 및 모니터링
+            <span class="mr-1.5">🧠</span>공용 로컬 LLM 일일 사용량 및 모니터링
           </h2>
           <p class="text-[11px] text-slate-400 mt-0.5 truncate">
             읽기 전용 Ollama 가용 상태 · 일일 추론 누적 · 지연시간
@@ -781,7 +787,7 @@
             <span class="absolute right-2 top-1 text-slate-500 text-xs">🔍</span>
           </div>
         </div>
-        <p class="text-[11px] text-slate-500 mb-3">최근 24시간 주문 내역입니다. 접수(ACK)는 체결이 아니며, 체결·포지션 반영은 Private WebSocket 또는 REST 대사 확인 뒤에만 확정됩니다.</p>
+        <p class="text-[11px] text-slate-500 mb-3">최근 24시간 주문 내역입니다. 접수 및 Private WebSocket 이벤트는 관측 정보입니다. 체결과 포지션 반영은 REST 주문 대사에서 체결량·잔량·평균 체결가·수수료를 검증한 뒤 확정합니다.</p>
         <div class="table-scroll-order-journal overflow-x-auto rounded-xl border border-slate-800/80" aria-label="실시간 주문 저널 목록">
           <table class="w-full text-left text-xs text-slate-300">
             <thead class="bg-slate-800/80 text-slate-400 uppercase">
@@ -840,7 +846,7 @@
     </div>
 
     <!-- Strategy Policy Guide & Architecture Summary -->
-    <div class="card-glass p-5 text-xs text-slate-400 bg-slate-900/40">
+    <div id="dashboard-policy-guide" class="card-glass p-5 text-xs text-slate-400 bg-slate-900/40">
       <div class="font-bold text-slate-300 mb-2 flex items-center">
         <span class="mr-1.5">💡</span> AI 퀀트 트레이딩 핵심 전략 정책 (Strategy Policy SSOT)
       </div>
@@ -878,6 +884,7 @@
         </div>
       </div>
     </div>
+      </div> <!-- /#dashboard-snapshot -->
     </div> <!-- /#view-dashboard -->
 
     <!-- Daily Quant Report View Container -->
@@ -1669,6 +1676,6 @@
   </div>
 
   <!-- Main JavaScript App -->
-  <script src="/src/app.js"></script>
+  <script type="module" src="/src/app.js"></script>
 </body>
 </html>

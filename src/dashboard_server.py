@@ -176,6 +176,8 @@ class UnifiedDashboardServer:
         self.backtest_runner = BacktestRunner()
         self._last_known_good: dict[str, dict[str, Any]] = {}
         self._last_success_ts: dict[str, float] = {}
+        self._last_success_monotonic: dict[str, float] = {}
+        self._status_collection_lock = threading.Lock()
         self._local_llm_monitor = LocalLLMProvider(health_ttl_sec=60.0) if LocalLLMProvider else None
         self.http_session = requests.Session()
         self.http_session.trust_env = False
@@ -785,38 +787,47 @@ class UnifiedDashboardServer:
         }
 
     def fetch_exchange_status(self, api_url: str, exchange_name: str) -> dict[str, Any]:
-        """개별 거래소 봇의 상태를 5.0초 타임아웃으로 안전 조회 및 Stale-While-Revalidate 지원"""
-        now = time.time()
+        """거래소 상태 수집 결과와 반환한 데이터의 출처를 함께 전달한다."""
         try:
             res = self.http_session.get(f"{api_url}/api/status", timeout=5.0)
             if res.status_code == 200:
                 data = res.json()
-                if isinstance(data, dict) and data.get("total_equity", 0) > 0:
-                    data["online"] = True
-                    data.setdefault("exchange", exchange_name)
+                equity = data.get("total_equity") if isinstance(data, dict) else None
+                # 자산이 0원이어도 정상일 수 있다. 출처와 화면 필수 필드의 형식으로 검증한다.
+                if (
+                    isinstance(equity, (int, float)) and not isinstance(equity, bool) and math.isfinite(equity)
+                    and isinstance(data.get("positions"), list) and isinstance(data.get("recent_orders"), list)
+                    and data.get("exchange", exchange_name) == exchange_name
+                    and data.get("title", f"{exchange_name.capitalize()} Trading Core API")
+                    != ("Upbit Trading Core API" if exchange_name == "bithumb" else "Bithumb Trading Core API")
+                ):
+                    received_at = time.time()
+                    data = {**data, "online": True, "exchange": exchange_name}
                     self._last_known_good[exchange_name] = data
-                    self._last_success_ts[exchange_name] = now
-                    return data
-                elif isinstance(data, dict):
-                    data["online"] = True
-                    data.setdefault("exchange", exchange_name)
-                    return data
-        except Exception as e:
-            logger.debug(f"[{exchange_name}] status fetch error: {e}")
+                    self._last_success_ts[exchange_name] = received_at
+                    self._last_success_monotonic[exchange_name] = time.monotonic()
+                    return {**data, "status_observation": {
+                        "result": "success", "source": "bot_response",
+                        "last_success_at": received_at, "attempt_completed_at": received_at,
+                    }}
+        except Exception as exc:
+            logger.debug("[%s] 상태 조회 실패 (%s)", exchange_name, type(exc).__name__)
 
-        # 일시적 지연 시 직전 정상 캐시 데이터 유지 (화면 깜빡임 및 데이터 증발 방지)
         last_good = self._last_known_good.get(exchange_name)
-        last_ts = self._last_success_ts.get(exchange_name, 0.0)
-        if last_good and (now - last_ts < 60.0):
-            fallback_data = dict(last_good)
-            fallback_data["online"] = (now - last_ts < 20.0)
-            if not fallback_data["online"]:
-                fallback_data["status"] = "UPDATING"
-                fallback_data["bot_state"] = "⏳ 데이터 동기화 중"
-            return fallback_data
-
-        # 오프라인은 신규 매수 가능으로 해석될 여지가 없도록 명시적으로 차단한다.
-        return self._build_offline_exchange_status(exchange_name)
+        last_ts = self._last_success_ts.get(exchange_name)
+        age = time.monotonic() - self._last_success_monotonic.get(exchange_name, -math.inf)
+        if last_good is not None and age < 60.0:
+            data = {**last_good, "online": age < 20.0}
+            if not data["online"]:
+                data.update(status="UPDATING", bot_state="⏳ 데이터 동기화 중")
+            source = "gateway_cache"
+        else:
+            data = self._build_offline_exchange_status(exchange_name)
+            source = "unavailable"
+        return {**data, "status_observation": {
+            "result": "failure", "source": source,
+            "last_success_at": last_ts, "attempt_completed_at": time.time(),
+        }}
 
     def get_aggregated_status(self) -> dict[str, Any]:
         """활성 거래소의 상태를 수집하여 통합 지표 산출"""
@@ -1496,11 +1507,18 @@ class UnifiedDashboardServer:
     def get_cached_status(self) -> dict[str, Any]:
         """메모리에 캐시된 최신 통합 지표를 즉각 반환하며, 캐시가 비어있으면 즉시 조회"""
         with self._cache_lock:
-            cached_comb = self._cached_status.get("combined", {}) if isinstance(self._cached_status, dict) else {}
-            if cached_comb.get("bithumb_online") or cached_comb.get("upbit_online"):
+            if self._cached_status:
                 return self._cached_status
 
-        # 캐시가 아직 없거나 오프라인 상태이면 즉시 수집
+        # 콜드 스타트의 HTTP 요청과 배경 수집이 동시에 거래소 캐시를 갱신하지 않게 한다.
+        with self._status_collection_lock:
+            with self._cache_lock:
+                if self._cached_status:
+                    return self._cached_status
+            return self._collect_and_publish_status()
+
+    def _collect_and_publish_status(self) -> dict[str, Any]:
+        """수집 잠금 안에서 완성 스냅샷만 공개한다."""
         data = self.get_aggregated_status()
         with self._cache_lock:
             self._cached_status = data
@@ -1510,9 +1528,8 @@ class UnifiedDashboardServer:
         """백그라운드에서 1.5초마다 거래소 상태를 폴링하여 캐시 유지"""
         while self._running:
             try:
-                data = self.get_aggregated_status()
-                with self._cache_lock:
-                    self._cached_status = data
+                with self._status_collection_lock:
+                    self._collect_and_publish_status()
             except Exception as e:
                 logger.debug(f"대시보드 캐시 갱신 예외: {e}")
             time.sleep(1.5)
@@ -1598,7 +1615,7 @@ class UnifiedDashboardServer:
 
                     # 1. API Status 반환 (즉각 캐시 응답)
                     if path == "/api/status":
-                        data = server_self.get_cached_status()
+                        data = {**server_self.get_cached_status(), "status_served_at": time.time()}
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")

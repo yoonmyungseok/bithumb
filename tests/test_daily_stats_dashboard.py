@@ -134,9 +134,14 @@ class TestDailyStatsDashboard(unittest.TestCase):
             "feed": {"is_healthy": True, "status": "DATA_AVAILABLE"},
         })
         bot.active_policy = {}
+        bot.get_position_check_observation = MagicMock(return_value={"position_count": 0, "observed_count": 0})
 
         data = bot.get_dashboard_data()
         self.assertIn("daily_stats_history", data)
+        self.assertGreater(data["status_snapshot_generated_at"], 0)
+        bot.get_position_check_observation.assert_called_once_with(set())
+        self.assertEqual(data["position_check_observation"]["observed_count"], 0)
+        self.assertEqual(bot.get_dashboard_data()["status_snapshot_generated_at"], data["status_snapshot_generated_at"])
         history = data["daily_stats_history"]
         self.assertGreaterEqual(len(history), 2)
 

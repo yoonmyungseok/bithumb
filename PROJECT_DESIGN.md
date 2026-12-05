@@ -17,6 +17,8 @@
 
 ## 문서 경계
 
+- 대시보드의 거래소별 수신·생성 시각, 이전 응답, 실시간 손절 검사 표시 기준은 [대시보드 조회 상태](docs/project-design/operations-and-observability.md#대시보드-조회-상태)를 따른다.
+
 - macOS 개별 재시작 스크립트의 백그라운드 실행·워치독 감시·상태 확인과 업비트 Gemini 진입 안전 상태 표시는 [운영 및 관측성](docs/project-design/operations-and-observability.md)을 따른다.
 - DB 연결 수명과 요청 스레드 종료 후 자원 회수는 [운영 및 관측성](docs/project-design/operations-and-observability.md)의 SQLite 연결 관리 절차를 따른다.
 - `docs/agent-rules/`는 작업 규칙의 단일 원본이고, 이 문서 묶음은 실제 구현 구조와 동작 흐름을 설명한다.

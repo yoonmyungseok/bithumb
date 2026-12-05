@@ -14,6 +14,11 @@
     isFetching: false,
     selectedCoin: null,
     lastData: null,
+    lastStatusReceivedAt: null,
+    lastStatusReceivedMono: null,
+    statusDisplaySignature: null,
+    statusRequestFailed: false,
+    alertRequestId: 0,
     countdown: 5,
     countdownTimer: null,
     candidateFilter: '',
@@ -405,7 +410,7 @@
   function formatOrderStatusBadge(status) {
     if (!status) return '<span class="text-slate-500">-</span>';
     const s = String(status).toUpperCase();
-    if (s === 'FILLED' || s === 'DONE') {
+    if (s === 'FILLED') {
       return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 whitespace-nowrap">✅ 체결 완료</span>';
     }
     if (s === 'RECONCILIATION_PENDING') {
@@ -415,9 +420,9 @@
       return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 whitespace-nowrap">✅ 대사 완료</span>';
     }
     if (s === 'PARTIALLY_FILLED') {
-      return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 whitespace-nowrap">🟡 부분 체결</span>';
+      return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 whitespace-nowrap">🟡 부분 체결 관측</span>';
     }
-    if (s === 'OPEN' || s === 'WAIT' || s === 'ACK' || s === 'PENDING' || s === 'SUBMITTED') {
+    if (s === 'OPEN' || s === 'WAIT' || s === 'ACK' || s === 'ACKNOWLEDGED' || s === 'PENDING' || s === 'SUBMITTED') {
       return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-blue-500/20 text-blue-300 border border-blue-500/40 whitespace-nowrap">⏳ 접수/대기</span>';
     }
     if (s === 'CANCELLED' || s === 'CANCELED' || s === 'CANCEL') {
@@ -481,48 +486,203 @@
     return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 whitespace-nowrap">손절매도</span>';
   }
 
-  // Fetch Status Data
+  const exchangeNames = { combined: '통합', bithumb: '빗썸', upbit: '업비트' };
+
+  function isStatusObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  // 독립 봇 응답은 기존 서버 타이틀로 출처를 확인한다. 통합 응답에는 거래소 간 대체를 허용하지 않는다.
+  function getDirectStatusExchange(data) {
+    if (!isStatusObject(data)) return null;
+    if (data.title === 'Bithumb Trading Core API') return 'bithumb';
+    if (data.title === 'Upbit Trading Core API') return 'upbit';
+    return null;
+  }
+
+  function selectDashboardStatus(data, exchange) {
+    if (!isStatusObject(data)) return null;
+    const direct = getDirectStatusExchange(data);
+    const snapshot = direct ? (direct === exchange ? data : null) : data[exchange];
+    if (!isStatusObject(snapshot) || !Array.isArray(snapshot.positions) ||
+        !Array.isArray(snapshot.recent_orders) || !Number.isFinite(snapshot.total_equity)) return null;
+    if (snapshot.exchange && snapshot.exchange !== exchange) return null;
+    return snapshot;
+  }
+
+  // 온라인 플래그는 게이트웨이의 보고값이다. 응답 성공만으로 봇 상태의 신선도를 판정하지 않는다.
+  function isExchangeStatusAvailable(snapshot, direct = false) {
+    return snapshot !== null && (direct || snapshot.online === true) &&
+      !['OFFLINE', 'UPDATING', 'DISABLED'].includes(snapshot.status) &&
+      !(Array.isArray(snapshot.safety?.entry_block_reasons) &&
+        snapshot.safety.entry_block_reasons.includes('대시보드 상태 초기화 대기'));
+  }
+
+  // 응답 기준 시계에 브라우저 단조 시계의 경과를 더해 기기 시각 차이와 백그라운드 정체를 구분한다.
+  function getStatusReferenceTime(data) {
+    if (!Number.isFinite(data?.status_served_at) || state.lastStatusReceivedMono === null) return null;
+    return data.status_served_at + Math.max(0, performance.now() - state.lastStatusReceivedMono) / 1000;
+  }
+
+  function classifyExchangeStatus(snapshot, direct, now, aggregateAt) {
+    const observation = snapshot?.status_observation;
+    const lookupAt = direct ? snapshot?.status_served_at : observation?.last_success_at;
+    const generatedAt = snapshot?.status_snapshot_generated_at;
+    const available = isExchangeStatusAvailable(snapshot, direct);
+    const age = value => Number.isFinite(now) && Number.isFinite(value) ? now - value : null;
+    const lookupAge = age(direct ? generatedAt : lookupAt);
+    const stages = [lookupAge, age(generatedAt)];
+    if (!direct) stages.push(age(aggregateAt));
+    const source = observation?.source;
+
+    // 캐시 표시 수명과 현재 상태 판정 수명을 분리한다. 캐시의 매수 판단은 즉시 보류한다.
+    let quality = 'unknown';
+    if (generatedAt === null || source === 'unavailable' || stages.some(value => value !== null && value >= 60) ||
+        (!available && source !== 'gateway_cache')) {
+      quality = 'unavailable';
+    } else if (source === 'gateway_cache' || stages.some(value => value !== null && value >= 20)) {
+      quality = 'stale';
+    } else if ((direct || (source === 'bot_response' && observation.result === 'success')) &&
+        stages.every(value => value !== null && value >= 0)) {
+      quality = 'fresh';
+    }
+    return { quality, lookupAt, generatedAt, lookupAge, source, result: observation?.result, attemptAt: observation?.attempt_completed_at };
+  }
+
+  function getDashboardContext(data, exchange, now = getStatusReferenceTime(data)) {
+    const direct = getDirectStatusExchange(data);
+    const configured = direct ? [direct] : data?.enabled_exchanges;
+    const active = Array.isArray(configured) && configured.length > 0 &&
+      configured.every(ex => ex === 'bithumb' || ex === 'upbit') ? [...new Set(configured)] : [];
+    const exchanges = exchange === 'combined' ? active : [exchange];
+    const observations = {};
+    const snapshots = Object.fromEntries(exchanges.map(ex => {
+      const snapshot = selectDashboardStatus(data, ex);
+      const status = classifyExchangeStatus(snapshot, direct === ex, now, data?.timestamp);
+      observations[ex] = status;
+      return [ex, status.quality === 'unavailable' ? null : snapshot];
+    }));
+    const available = Object.values(snapshots).filter(Boolean).length;
+    return { snapshots, observations, available, total: exchanges.length, now, aggregateAt: data?.timestamp, direct };
+  }
+
+  function formatStatusTime(value) {
+    return Number.isFinite(value) && value > 0
+      ? new Date(value * 1000).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', hour12: false })
+      : '기록 없음';
+  }
+
+  function formatPositionCheck(observation, now) {
+    if (!Number.isFinite(now) || !Number.isInteger(observation?.position_count) ||
+        !Number.isInteger(observation.observed_count) || observation.position_count < 0 ||
+        observation.observed_count < 0 || observation.observed_count > observation.position_count) return '확인 불가';
+    if (observation.position_count === 0) return '표시 대상 포지션 없음';
+    if (!Number.isFinite(observation.last_check_at) || observation.last_check_at > now ||
+        !Number.isFinite(observation.valid_until) || observation.valid_until <= now ||
+        observation.observed_count === 0) return '최근 검사 확인 불가';
+    return `최근 손절 검사 ${observation.observed_count}/${observation.position_count} · ${formatStatusTime(observation.last_check_at)}`;
+  }
+
+  function getStatusDisplaySignature(context) {
+    return JSON.stringify(Object.entries(context.observations).map(([ex, status]) => [
+      ex, status.quality, status.quality === 'fresh'
+        ? formatPositionCheck(context.snapshots[ex]?.position_check_observation, context.now) : null,
+    ]));
+  }
+
+  function renderStatusOverview(context, showValues) {
+    const conn = document.getElementById('connection-status');
+    const banner = document.getElementById('dashboard-data-status');
+    const values = document.getElementById('dashboard-snapshot');
+    if (values) values.classList.toggle('hidden', !showValues);
+    if (conn) {
+      conn.textContent = state.statusRequestFailed ? '상태 조회 실패' :
+        (state.lastStatusReceivedAt ? '대시보드 응답 수신' : '대시보드 응답 대기');
+      conn.classList.toggle('text-rose-400', state.statusRequestFailed);
+    }
+    if (!banner) return;
+    const scope = exchangeNames[state.activeExchange];
+    const parts = [scope];
+    if (state.statusRequestFailed) {
+      parts.push(showValues ? '조회 실패 · 마지막 화면 정보 · 현재 안전 상태 확인 불가' : '조회 실패 · 표시할 데이터 없음');
+    } else if (!state.lastStatusReceivedAt) {
+      parts.push('상태 수신 대기');
+    } else if (context.total === 0) {
+      parts.push('활성 거래소 구성 확인 불가');
+    } else if (!showValues) {
+      parts.push('선택 화면의 상태 데이터 조회 불가');
+    } else if (context.available < context.total || Object.values(context.observations).some(item => item.quality !== 'fresh')) {
+      parts.push('일부 또는 전체 상태를 확인할 수 없음 · 이전 값이나 누락이 포함될 수 있음');
+    } else {
+      parts.push('최근 상태 확인');
+    }
+    const details = document.getElementById('dashboard-source-details');
+    if (details) {
+      const qualityLabels = { fresh: '최근 상태 확인', stale: '이전 데이터', unavailable: '조회 불가', unknown: '신선도 확인 불가' };
+      const lines = Object.entries(context.observations).filter(() => state.lastStatusReceivedAt).map(([ex, item]) => {
+        const label = state.statusRequestFailed && item.quality === 'fresh' ? '이전 화면 정보' : qualityLabels[item.quality];
+        const failure = item.result === 'failure' ? ` · 최근 조회 실패 ${formatStatusTime(item.attemptAt)}` : '';
+        const path = item.source === 'gateway_cache' ? `${failure} · 캐시 사용` : failure;
+        const received = context.direct ? '' : ` · 마지막 정상 조회 ${formatStatusTime(item.lookupAt)}`;
+        const elapsed = Number.isFinite(item.lookupAge) && item.lookupAge >= 0 ? ` (${Math.floor(item.lookupAge)}초 전)` : '';
+        return context.direct
+          ? `${exchangeNames[ex]} ${label} · 봇 상태 생성 ${formatStatusTime(item.generatedAt)}${elapsed}`
+          : `${exchangeNames[ex]} ${label}${path}${received}${elapsed} · 봇 상태 생성 ${formatStatusTime(item.generatedAt)}`;
+      });
+      if (!context.direct && Number.isFinite(context.aggregateAt)) {
+        lines.push(`게이트웨이 집계 ${formatStatusTime(context.aggregateAt)} (한국 시간)`);
+      } else if (state.lastStatusReceivedAt) {
+        lines.push(`브라우저 응답 수신 ${formatStatusTime(state.lastStatusReceivedAt / 1000)} (한국 시간)`);
+      }
+      details.textContent = lines.join('\n');
+    }
+    const message = parts.join(' · ');
+    if (banner.textContent !== message) banner.textContent = message;
+  }
+
   async function fetchStatus() {
     if (state.isFetching) return;
     state.isFetching = true;
-
-    const connStatusEl = document.getElementById('connection-status');
+    const controller = new AbortController();
+    // 백그라운드 수집 전에 두 내부 API를 순차 조회하는 게이트웨이 경로도 고려한다.
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    const previousData = state.lastData;
+    const previousReceivedAt = state.lastStatusReceivedAt;
+    const previousReceivedMono = state.lastStatusReceivedMono;
     try {
-      const baseUrl = getApiBaseUrl();
-      const res = await fetch(`${baseUrl}/api/status`, {
-        headers: { 'Accept': 'application/json' }
+      const res = await fetch(`${getApiBaseUrl()}/api/status`, {
+        headers: { 'Accept': 'application/json' },
+        signal: controller.signal,
+        cache: 'no-store',
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
       const data = await res.json();
-      syncExchangeVisibility(data);
-      state.lastData = data;
-      renderDashboard(data);
-      // 상태 갱신과 같은 주기로 비정상 로그만 읽어 운영 이상을 빠르게 확인한다.
-      fetchAlertLogs();
-
-      if (connStatusEl) {
-        const isSingle = state.enabledExchanges.length === 1;
-        const connLabel = isSingle && state.enabledExchanges[0] === 'upbit'
-          ? '업비트 게이트웨이 정상 연결됨 (:7979)'
-          : (isSingle && state.enabledExchanges[0] === 'bithumb'
-            ? '빗썸 게이트웨이 정상 연결됨 (:7979)'
-            : '통합 게이트웨이 정상 연결됨 (:7979)');
-        connStatusEl.innerHTML = `
-          <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 pulse-dot mr-2"></span>
-          <span class="text-xs font-medium text-emerald-400">${connLabel}</span>
-        `;
+      if (!isStatusObject(data) || (!getDirectStatusExchange(data) &&
+          !['combined', 'bithumb', 'upbit'].some(ex => Object.hasOwn(data, ex)))) {
+        throw new Error('상태 응답 형식 오류');
       }
+      state.lastData = data;
+      state.lastStatusReceivedAt = Date.now();
+      state.lastStatusReceivedMono = performance.now();
+      state.statusRequestFailed = false;
+      renderDashboard(data);
+      fetchAlertLogs();
       state.countdown = 5;
     } catch (err) {
-      console.warn('대시보드 데이터 수신 실패:', err);
-      if (connStatusEl) {
-        connStatusEl.innerHTML = `
-          <span class="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 mr-2"></span>
-          <span class="text-xs font-medium text-rose-400">연결 끊김 (${err.message})</span>
-        `;
+      // 복구는 새 응답을 화면에 반영한 뒤에만 인정한다.
+      console.warn('대시보드 상태 조회 또는 표시 실패:', err);
+      state.lastData = previousData;
+      state.lastStatusReceivedAt = previousReceivedAt;
+      state.lastStatusReceivedMono = previousReceivedMono;
+      state.statusRequestFailed = true;
+      try {
+        renderDashboard(previousData);
+      } catch (renderError) {
+        renderStatusOverview(getDashboardContext(null, state.activeExchange), false);
+        console.warn('이전 대시보드 정보 표시 실패:', renderError);
       }
     } finally {
+      clearTimeout(timeout);
       state.isFetching = false;
     }
   }
@@ -620,21 +780,24 @@
     const countEl = document.getElementById('alerts_count');
     if (!tbody) return;
 
-    try {
-      // 활성 거래소 탭에 맞춰 로그 범위를 서버에서 제한한다.
-      const exchange = ['combined', 'bithumb', 'upbit'].includes(state.activeExchange)
+    const requestId = ++state.alertRequestId;
+    // 활성 거래소 탭에 맞춰 로그 범위를 서버에서 제한한다.
+    const exchange = ['combined', 'bithumb', 'upbit'].includes(state.activeExchange)
         ? state.activeExchange
-        : 'combined';
+      : 'combined';
+    try {
       const res = await fetch(`${getApiBaseUrl()}/api/alerts?exchange=${encodeURIComponent(exchange)}`, {
         headers: { 'Accept': 'application/json' }
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (requestId !== state.alertRequestId || exchange !== state.activeExchange) return;
       const rawAlerts = Array.isArray(data.alerts) ? data.alerts : [];
       // 최근 24시간 이내 로그만 선별 필터링
       state.cachedAlerts = rawAlerts.filter(a => !a.timestamp || isWithinLast24Hours(a.timestamp));
       applyAlertFiltersAndRender();
     } catch (err) {
+      if (requestId !== state.alertRequestId || exchange !== state.activeExchange) return;
       tbody.replaceChildren();
       const row = document.createElement('tr');
       const cell = document.createElement('td');
@@ -736,33 +899,68 @@
       });
   }
 
+  // 접속 불가와 안전 정보 누락은 봇이 실제 차단 중이라는 관측과 분리한다.
+  function getDashboardSafety(snapshot, context, requestFailed) {
+    const byExchange = Object.fromEntries(Object.entries(context.snapshots).map(([ex, item]) => {
+      if (requestFailed || context.observations[ex]?.quality !== 'fresh') return [ex, {}];
+      const safety = {
+        ...(isStatusObject(item?.safety) ? item.safety : {}),
+        positionCheckLabel: formatPositionCheck(item?.position_check_observation, context.now),
+      };
+      // 같은 거래소의 Gemini 차단 정보도 반영해 안전 카드와 API 카드가 모순되지 않게 한다.
+      if (item.api_usage?.gemini?.entry_safety?.entry_blocked !== true) return [ex, safety];
+      const reasons = Array.isArray(safety.entry_block_reasons) ? safety.entry_block_reasons : [];
+      return [ex, { ...safety, entry_ready: false, entry_block_reasons: [...reasons, 'Gemini 신규 매수 차단'] }];
+    }));
+    const details = Object.values(byExchange);
+    const allReported = details.length > 0 && details.every(item => typeof item.entry_ready === 'boolean');
+    const source = details.length === 1 ? details[0] : snapshot.safety || {};
+    return {
+      ...source,
+      by_exchange: byExchange,
+      entry_ready: allReported ? details.every(item => item.entry_ready === true) : undefined,
+      entry_block_reasons: allReported ? Object.entries(byExchange).flatMap(([ex, item]) => {
+        if (item.entry_ready !== false || !Array.isArray(item.entry_block_reasons)) return [];
+        return item.entry_block_reasons.filter(reason => typeof reason === 'string').map(reason =>
+          details.length === 1 ? reason : `${exchangeNames[ex]}: ${reason}`);
+      }) : [],
+      entry_blocking_markets: allReported ? source.entry_blocking_markets : [],
+      order_status_counts: requestFailed ? undefined : source.order_status_counts,
+    };
+  }
+
+  function formatEntryStatus(ready) {
+    if (ready === true) return { text: '신규 매수 가능', tone: 'ok' };
+    if (ready === false) return { text: '신규 매수 차단', tone: 'bad' };
+    return { text: '신규 매수 상태 확인 불가', tone: 'muted' };
+  }
+
   // 서버가 전달한 안전 상태는 HTML로 삽입하지 않고 DOM 텍스트로만 표시한다.
   function renderSafetyPanel(safety) {
     const data = (safety && typeof safety === 'object') ? safety : {};
-    const isReady = data.entry_ready === true;
+    const entry = formatEntryStatus(data.entry_ready);
     const badge = document.getElementById('entry_ready_badge');
     const summary = document.getElementById('safety_summary');
     const reasonsEl = document.getElementById('entry_block_reasons');
     const countsEl = document.getElementById('order_status_counts');
 
     if (badge) {
-      badge.textContent = isReady ? '🟢 신규 매수 가능' : '🛑 신규 매수 차단';
-      badge.className = isReady
-        ? 'px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-        : 'px-3 py-1 rounded-full text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40';
+      badge.textContent = entry.tone === 'muted' ? entry.text : `응답 기준 · ${entry.text}`;
+      const badgeColors = {
+        ok: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+        bad: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+        muted: 'bg-slate-700 text-slate-200 border-slate-600',
+      };
+      badge.className = `px-3 py-1 rounded-full text-xs font-bold border ${badgeColors[entry.tone]}`;
     }
-    if (summary) {
-      summary.textContent = isReady
-        ? '시세·주문 대사·리스크 조건이 확인되어 신규 매수 분석을 진행할 수 있습니다.'
-        : '기존 보유 포지션 보호는 계속되며, 신규 매수만 안전하게 차단됩니다.';
-    }
+    if (summary) summary.textContent = '포지션 보호는 거래소별 손절 검사 관측을 확인하세요.';
     if (reasonsEl) {
       reasonsEl.replaceChildren();
       const reasons = Array.isArray(data.entry_block_reasons) ? data.entry_block_reasons : [];
-      (reasons.length ? reasons : ['차단 사유 없음']).forEach(reason => {
+      (reasons.length ? reasons : [entry.tone === 'ok' ? '응답에 차단 사유 없음' : '차단 사유 확인 불가']).forEach(reason => {
         const item = document.createElement('li');
         item.textContent = `• ${String(reason)}`;
-        item.className = isReady ? 'text-emerald-300' : 'text-amber-200';
+        item.className = entry.tone === 'ok' ? 'text-emerald-300' : 'text-amber-200';
         reasonsEl.appendChild(item);
       });
     }
@@ -772,7 +970,7 @@
       const text = Object.entries(counts)
         .map(([status, count]) => `${formatOrderStatusDisplayLabel(status)} ${count}건`)
         .join(' · ');
-      countsEl.textContent = text || '최근 주문 없음';
+      countsEl.textContent = text || (isStatusObject(data.order_status_counts) ? '집계된 주문 없음' : '주문 상태 집계 확인 불가');
     }
 
     const nlSlotEl = document.getElementById('new_listing_slot_status');
@@ -784,9 +982,8 @@
       const modeLabel = !enabled
         ? '비활성'
         : (enforcement ? '차단 활성' : '관찰 모드(ENFORCEMENT=false)');
-      nlSlotEl.textContent = enabled
-        ? `신규상장 슬롯 ${used}/${max} · ${modeLabel}`
-        : '신규상장 경로 비활성(NEW_LISTING_ENABLED=false)';
+      nlSlotEl.textContent = typeof data.new_listing_enabled !== 'boolean' ? '슬롯 상태 확인 불가' :
+        enabled ? `신규상장 슬롯 ${used}/${max} · ${modeLabel}` : '신규상장 경로 비활성';
     }
 
     // 통합 탭은 거래소별 안전 원인을 나란히 보여 주되, 개별 탭에서는 현재 거래소 하나만 표시한다.
@@ -810,7 +1007,8 @@
     if (norm === 'READY') {
       return { text: '완료(정상)', tone: 'ok' };
     }
-    return { text: '대사 대기(PENDING)', tone: 'warn' };
+    if (norm === 'PENDING') return { text: '대사 대기', tone: 'warn' };
+    return { text: '확인 불가', tone: 'muted' };
   }
 
   function formatPrivateWsLabel(privateWs) {
@@ -822,6 +1020,7 @@
     if (status === 'RECONNECTING') return { text: `재연결 중${queueSuffix}`, tone: 'warn' };
     if (status === 'DEGRADED') return { text: `일부 연결${queueSuffix}`, tone: 'warn' };
     if (status === 'DISABLED') return { text: '비활성', tone: 'muted' };
+    if (status === 'UNAVAILABLE') return { text: '확인 불가', tone: 'muted' };
     if (status === 'OFFLINE' || status === 'STOPPED') return { text: '오프라인', tone: 'bad' };
     return { text: `미연결(${status})${queueSuffix}`, tone: 'bad' };
   }
@@ -832,6 +1031,7 @@
     if (f.is_healthy === true || status === 'DATA_AVAILABLE') return { text: '정상 수신', tone: 'ok' };
     if (status === 'STALE' || status === 'PROCESSING_DELAY' || status === 'DEGRADED') return { text: `지연(${status})`, tone: 'warn' };
     if (status === 'OFFLINE') return { text: '오프라인', tone: 'bad' };
+    if (status === 'DATA_UNAVAILABLE') return { text: '확인 불가', tone: 'muted' };
     return { text: `비정상(${status})`, tone: 'bad' };
   }
 
@@ -888,7 +1088,7 @@
       return;
     }
     banner.classList.remove('hidden');
-    banner.textContent = `⚠️ 안전 관제 알림 — ${warnings.join(' | ')} (기존 포지션 보호는 정상 유지됨)`;
+    banner.textContent = `응답 기준 안전 관제 알림 · ${warnings.join(' | ')}`;
   }
 
   function renderExchangeSafetyDetails(safety) {
@@ -906,7 +1106,7 @@
 
     Object.entries(details).forEach(([exchange, item]) => {
       const data = (item && typeof item === 'object') ? item : {};
-      const ready = data.entry_ready === true;
+      const entry = formatEntryStatus(data.entry_ready);
       const feed = (data.feed && typeof data.feed === 'object') ? data.feed : {};
       const privateWs = (data.private_ws && typeof data.private_ws === 'object') ? data.private_ws : {};
       const reasons = Array.isArray(data.entry_block_reasons) ? data.entry_block_reasons : [];
@@ -916,17 +1116,14 @@
         : {};
 
       const card = document.createElement('div');
-      card.className = ready
-        ? 'rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-2.5'
-        : 'rounded-xl border border-rose-500/30 bg-rose-500/5 p-2.5';
-
+      card.className = 'rounded-xl border border-slate-700 bg-slate-900/50 p-2.5';
       const title = document.createElement('div');
-      title.className = 'font-semibold text-slate-100 text-xs flex items-center justify-between gap-2';
-      title.textContent = `${labels[exchange] || exchange}: ${ready ? '신규 매수 가능' : '신규 매수 차단'}`;
+      title.className = 'font-semibold text-slate-100 text-xs';
+      title.textContent = labels[exchange] || exchange;
 
       const chips = document.createElement('div');
       chips.className = 'flex flex-wrap gap-1.5 mt-1.5';
-      chips.appendChild(createSafetyChip('신규 BUY', ready ? { text: '허용', tone: 'ok' } : { text: '차단', tone: 'bad' }));
+      chips.appendChild(createSafetyChip('응답 기준', entry));
       chips.appendChild(createSafetyChip('REST 대사', formatReconciliationLabel(
         data.reconciliation_state,
         data.reconciliation_pending_count,
@@ -934,6 +1131,7 @@
       )));
       chips.appendChild(createSafetyChip('Private WS', formatPrivateWsLabel(privateWs)));
       chips.appendChild(createSafetyChip('Public WS', formatPublicWsLabel(feed)));
+      chips.appendChild(createSafetyChip('포지션 보호 관측', { text: data.positionCheckLabel || '확인 불가', tone: 'muted' }));
 
       const body = document.createElement('div');
       body.className = 'text-[11px] mt-1.5 text-slate-300';
@@ -941,8 +1139,8 @@
         body.textContent = reasons.slice(0, 2).join(' · ');
       } else if (recMetrics.last_suspend_reason) {
         body.textContent = `최근 대사 보류 이력: ${String(recMetrics.last_suspend_reason)}`;
-      } else {
-        body.textContent = '모든 안전 게이트 정상';
+      } else if (entry.tone !== 'ok') {
+        body.textContent = '차단 사유 확인 불가';
       }
 
       const topWrap = document.createElement('div');
@@ -956,7 +1154,7 @@
       }
       card.appendChild(topWrap);
 
-      if (!isMultiDetail) {
+      if (!isMultiDetail && Object.keys(data).length > 0) {
         const metricsGrid = document.createElement('div');
         metricsGrid.className = 'grid grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-slate-800/70 text-[11px]';
 
@@ -1596,7 +1794,14 @@
   // 후보의 최종 주문 가능 여부는 엔진이 다시 판정한다. 이 값은 화면 조회 시점의 설명일 뿐이다.
   function getCandidateEntryAvailability(candidate, safety) {
     const cand = (candidate && typeof candidate === 'object') ? candidate : {};
-    const safe = (safety && typeof safety === 'object') ? safety : {};
+    const reportedSafety = safety || {};
+    // 통합 후보는 소속 거래소의 대사 상태로만 판단한다.
+    const byExchange = reportedSafety.by_exchange;
+    const scope = cand.exchange || (byExchange && Object.keys(byExchange).length === 1 ? Object.keys(byExchange)[0] : null);
+    const safe = byExchange ? byExchange[scope] || {} : reportedSafety;
+    if (typeof safe.entry_ready !== 'boolean') {
+      return { label: '진입 상태 확인 불가', detail: '확인된 신규 매수 상태 없음', tone: 'slate' };
+    }
     const candMarket = String(cand.market || '').trim().toUpperCase();
     const blockingMarkets = Array.isArray(safe.entry_blocking_markets)
       ? safe.entry_blocking_markets.map(m => String(m).trim().toUpperCase())
@@ -1613,7 +1818,7 @@
       // 차단 사유가 오직 특정 종목의 체결 대사/확인 불가뿐이고, 이 후보 종목은 해당 마켓이 아니라면 매수 검토 허용
       const onlyOtherMarketReconciling = candMarket
         && reasons.length > 0
-        && reasons.every(r => r.includes('체결 대사 진행 주문') || r.includes('확인 불가 주문'))
+        && reasons.every(r => typeof r === 'string' && (r.includes('체결 대사 진행 주문') || r.includes('확인 불가 주문')))
         && !blockingMarkets.includes(candMarket);
 
       if (!onlyOtherMarketReconciling) {
@@ -1642,14 +1847,17 @@
   // 주문 상태만으로 관측 가능한 흐름을 표시한다. ACK를 체결 확정처럼 보이지 않게 분리한다.
   function getOrderLifecycle(order) {
     const status = String(order && order.status || '').toUpperCase();
-    if (status === 'FILLED' || status === 'DONE') {
+    if (status === 'FILLED') {
       return { label: '요청 → 접수 → 대사 → 체결 확정', detail: '체결 확정 상태', tone: 'emerald' };
     }
     if (status === 'RECONCILIATION_PENDING' || status === 'RECONCILED') {
       return { label: '요청 → 접수 → REST 대사', detail: status === 'RECONCILED' ? '대사 완료, 체결 상태 확인' : '체결 대사 진행 중', tone: 'amber' };
     }
     if (status === 'ACK' || status === 'ACKNOWLEDGED' || status === 'OPEN' || status === 'WAIT' || status === 'PENDING' || status === 'SUBMITTED') {
-      return { label: '요청 → 접수(체결 아님)', detail: 'Private WS 또는 REST 확인 대기', tone: 'blue' };
+      return { label: '요청 → 접수(체결 아님)', detail: 'REST 주문 대사 확인 대기', tone: 'blue' };
+    }
+    if (status === 'PARTIALLY_FILLED') {
+      return { label: '부분 체결 관측', detail: '확정 반영은 REST 주문 대사 기준', tone: 'amber' };
     }
     if (status === 'UNKNOWN') {
       return { label: '상태 확인 필요', detail: 'REST 대사 전에는 체결로 처리하지 않음', tone: 'rose' };
@@ -1661,8 +1869,8 @@
     const executed = Number(order.executed_volume || 0);
     const requested = Number(order.volume || 0);
     const remaining = Number(order.remaining_volume || 0);
-    const quantity = requested > 0 ? `${executed.toFixed(6)} / ${requested.toFixed(6)}` : `${executed.toFixed(6)} 체결`;
-    const remainingText = remaining > 0 ? `잔여 ${remaining.toFixed(6)}` : '잔여 없음';
+    const quantity = requested > 0 ? `보고 수량 ${executed.toFixed(6)} / ${requested.toFixed(6)}` : `보고 수량 ${executed.toFixed(6)}`;
+    const remainingText = remaining > 0 ? `보고 잔량 ${remaining.toFixed(6)}` : '';
     const lifecycle = getOrderLifecycle(order);
     return `<div class="font-mono text-slate-200">${quantity}</div><div class="text-[11px] text-slate-400">${remainingText}</div><div class="text-[10px] mt-1 ${lifecycle.tone === 'rose' ? 'text-rose-300' : (lifecycle.tone === 'amber' ? 'text-amber-300' : 'text-slate-400')}">${lifecycle.label}</div>`;
   }
@@ -1680,10 +1888,8 @@
     return map[raw] || raw || '대기 중';
   }
 
-  function renderMarketIntelligence(data, d) {
-    const mi = (d && d.market_intelligence && Object.keys(d.market_intelligence).length > 0)
-      ? d.market_intelligence
-      : ((data && data.market_intelligence) || (data && data.combined && data.combined.market_intelligence) || {});
+  function renderMarketIntelligence(d) {
+    const mi = d.market_intelligence || {};
 
     const badgeEl = document.getElementById('mi_regime_badge');
     const scoreEl = document.getElementById('mi_risk_score');
@@ -1712,14 +1918,8 @@
   }
 
   // 읽기 전용 외부 거시·김치 프리미엄 브리핑 카드 렌더링 (거래소별 탭 격리 + textContent 안전 렌더링)
-  function renderExternalMacroBriefing(data, d) {
-    const extBrief = (
-      state.activeExchange === 'bithumb'
-        ? (data && data.bithumb && data.bithumb.external_macro_briefing)
-        : (state.activeExchange === 'upbit'
-          ? (data && data.upbit && data.upbit.external_macro_briefing)
-          : ((d && d.external_macro_briefing) || (data && data.combined && data.combined.external_macro_briefing) || (data && data.external_macro_briefing)))
-    ) || {};
+  function renderExternalMacroBriefing(d) {
+    const extBrief = d.external_macro_briefing || {};
 
     const extMoodEl = document.getElementById('ext_mood_badge');
     const extSrcEl = document.getElementById('ext_source_badge');
@@ -1808,7 +2008,10 @@
   }
 
   function syncExchangeVisibility(data) {
-    if (data && Array.isArray(data.enabled_exchanges) && data.enabled_exchanges.length > 0) {
+    const direct = getDirectStatusExchange(data);
+    if (direct) {
+      state.enabledExchanges = [direct];
+    } else if (data && Array.isArray(data.enabled_exchanges) && data.enabled_exchanges.length > 0) {
       state.enabledExchanges = data.enabled_exchanges
         .map(x => String(x || '').trim().toLowerCase())
         .filter(x => x === 'bithumb' || x === 'upbit');
@@ -1818,7 +2021,8 @@
     }
     const isSingle = state.enabledExchanges.length === 1;
     state.defaultExchange = (data && data.default_exchange)
-      ? String(data.default_exchange).toLowerCase()
+      && state.enabledExchanges.includes(data.default_exchange)
+      ? data.default_exchange
       : (isSingle ? state.enabledExchanges[0] : 'combined');
 
     // 단일 거래소 모드에서는 허용되지 않은 탭을 자동으로 기본 거래소로 보정한다.
@@ -1842,10 +2046,12 @@
     const cardUpbitGemini = document.getElementById('api_card_gemini_upbit');
     const showBt = state.enabledExchanges.includes('bithumb');
     const showUp = state.enabledExchanges.includes('upbit');
-    if (cardBithumb) cardBithumb.classList.toggle('hidden', !showBt);
-    if (cardBithumbGemini) cardBithumbGemini.classList.toggle('hidden', !showBt);
-    if (cardUpbit) cardUpbit.classList.toggle('hidden', !showUp);
-    if (cardUpbitGemini) cardUpbitGemini.classList.toggle('hidden', !showUp);
+    const showBtCards = showBt && state.activeExchange !== 'upbit';
+    const showUpCards = showUp && state.activeExchange !== 'bithumb';
+    if (cardBithumb) cardBithumb.classList.toggle('hidden', !showBtCards);
+    if (cardBithumbGemini) cardBithumbGemini.classList.toggle('hidden', !showBtCards);
+    if (cardUpbit) cardUpbit.classList.toggle('hidden', !showUpCards);
+    if (cardUpbitGemini) cardUpbitGemini.classList.toggle('hidden', !showUpCards);
 
     const apiGrid = document.getElementById('api_cards_grid');
     if (apiGrid) {
@@ -1874,32 +2080,23 @@
     }
   }
 
-  // Render Core Dashboard Data
+  // 값이 없는 화면에서는 이전 탭의 카드와 오프라인 대체 숫자를 모두 숨긴다.
   function renderDashboard(data) {
-    if (!data) return;
-    syncExchangeVisibility(data);
+    if (data) syncExchangeVisibility(data);
+    const context = getDashboardContext(data, state.activeExchange);
+    const d = selectDashboardStatus(data, state.activeExchange);
+    const showValues = Boolean(d && context.available > 0);
+    state.statusDisplaySignature = getStatusDisplaySignature(context);
+    renderStatusOverview(context, showValues);
 
-    // 통합 게이트웨이 응답 구조 지원 (combined, bithumb, upbit)
-    let d = data;
-    if (data.combined) {
-      if (state.activeExchange === 'upbit') {
-        d = data.upbit || data.combined;
-      } else if (state.activeExchange === 'bithumb') {
-        d = data.bithumb || data.combined;
-      } else {
-        d = data.combined;
-      }
-    }
+    const titleEl = document.getElementById('bot-header-title');
+    if (titleEl) titleEl.textContent = showValues && d.title ? d.title : 'AI 퀀트 트레이딩 Pro';
+    if (!showValues) return;
+    const safety = getDashboardSafety(d, context, state.statusRequestFailed);
 
     // 0. Macro Market Intelligence Card (Groq AI)
-    renderMarketIntelligence(data, d);
-    renderExternalMacroBriefing(data, d);
-
-    // Header Title
-    const titleEl = document.getElementById('bot-header-title');
-    if (titleEl && d.title) {
-      titleEl.innerText = d.title;
-    }
+    renderMarketIntelligence(d);
+    renderExternalMacroBriefing(d);
 
     // 1. Total Equity (수동 매수 종목 배제한 봇 운용 평가 자산)
     const totalEqEl = document.getElementById('total_equity');
@@ -1972,20 +2169,29 @@
 
     const botStateEl = document.getElementById('bot_state');
     if (botStateEl) {
-      botStateEl.innerText = d.bot_state || '🟢 정상 가동 중';
+      const allFresh = Object.values(context.observations).every(item => item.quality === 'fresh');
+      botStateEl.innerText = state.statusRequestFailed || !allFresh ? '현재 가동 상태 확인 불가' :
+        state.activeExchange === 'combined' ? '활성 거래소 상태 확인' :
+          (d.bot_state ? `응답 기준 ${d.bot_state}` : '가동 상태 정보 없음');
     }
 
-    const safetyWithSlots = Object.assign({}, d.safety || {}, {
+    const safetyWithSlots = Object.assign({}, safety, {
       new_listing_slot_used: d.new_listing_slot_used,
       new_listing_slot_max: d.new_listing_slot_max,
-      new_listing_enabled: d.new_listing_enabled,
+      new_listing_enabled: typeof safety.entry_ready !== 'boolean' ? undefined : d.new_listing_enabled,
       new_listing_enforcement: d.new_listing_enforcement,
       new_listing_markets: d.new_listing_markets,
     });
     renderSafetyPanel(safetyWithSlots);
-    renderPolicyGuide(d.policy);
-    renderApiUsagePanel(d.api_usage, state.activeExchange);
-    renderLocalLlmPanel(data.local_llm || (d.api_usage && d.api_usage.local_llm));
+    const policyAvailable = isStatusObject(d.policy) && Object.keys(d.policy).length > 0;
+    document.getElementById('dashboard-policy-guide')?.classList.toggle('hidden', !policyAvailable);
+    if (policyAvailable) renderPolicyGuide(d.policy);
+    renderApiUsagePanel(d.api_usage || {}, state.activeExchange);
+
+    // 로컬 LLM은 거래소별 실거래 텔레메트리와 별개인 대시보드 공용 서비스다.
+    const localLlm = data.local_llm || d.api_usage?.local_llm;
+    document.getElementById('local_llm_panel')?.classList.toggle('hidden', !isStatusObject(localLlm));
+    if (isStatusObject(localLlm)) renderLocalLlmPanel(localLlm);
 
     // Tab Counts
     const positions = d.positions || [];
@@ -1997,7 +2203,7 @@
 
     // Render Tables
     renderPositionsTable(positions);
-    renderCandidatesTable(candidates, d.safety);
+    renderCandidatesTable(candidates, safety);
     renderDecisionFeed(d.recent_decisions || [], d.decision_summary || {}, state.activeExchange);
     renderDailyHistoryTable(d.daily_stats_history || []);
     renderConfirmedFillReport(d, state.activeExchange);
@@ -3017,7 +3223,7 @@
 
     if (filteredOrders.length === 0) {
       const emptyMsg = q
-        ? `'${state.journalFilter}' 검색 조건에 일치하는 주문 저널 기록이 없습니다.`
+        ? '검색 조건에 일치하는 주문 저널 기록이 없습니다.'
         : '최근 24시간 내 주문 저널 기록이 없습니다.';
       tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-slate-500">${emptyMsg}</td></tr>`;
       return;
@@ -3056,22 +3262,17 @@
   // Search Handlers
   window.onCandidateSearch = function (val) {
     state.candidateFilter = val || '';
-    if (state.lastData) {
-      const d = state.activeExchange === 'upbit'
-        ? (state.lastData.upbit || state.lastData.combined)
-        : (state.activeExchange === 'bithumb' ? (state.lastData.bithumb || state.lastData.combined) : (state.lastData.combined || state.lastData));
-      renderCandidatesTable(d.candidates || [], d.safety);
+    const d = selectDashboardStatus(state.lastData, state.activeExchange);
+    const context = getDashboardContext(state.lastData, state.activeExchange);
+    if (d && context.available > 0) {
+      renderCandidatesTable(d.candidates || [], getDashboardSafety(d, context, state.statusRequestFailed));
     }
   };
 
   window.onOrderSearch = function (val) {
     state.journalFilter = val || '';
-    if (state.lastData) {
-      const d = state.activeExchange === 'upbit'
-        ? (state.lastData.upbit || state.lastData.combined)
-        : (state.activeExchange === 'bithumb' ? (state.lastData.bithumb || state.lastData.combined) : (state.lastData.combined || state.lastData));
-      renderOrderJournalTable(d.recent_orders || []);
-    }
+    const d = selectDashboardStatus(state.lastData, state.activeExchange);
+    if (d) renderOrderJournalTable(d.recent_orders);
   };
 
   // Quick Action Modal & Execution
@@ -3327,9 +3528,7 @@
       const data = await res.json();
       state.configHistory = Array.isArray(data.history) ? data.history : [];
       if (state.lastData) {
-        const d = state.lastData.combined
-          ? (state.activeExchange === 'upbit' ? (state.lastData.upbit || state.lastData.combined) : (state.activeExchange === 'bithumb' ? (state.lastData.bithumb || state.lastData.combined) : state.lastData.combined))
-          : state.lastData;
+        const d = selectDashboardStatus(state.lastData, state.activeExchange);
         if (d && d.daily_stats_history) {
           renderDailyPerformanceChart(d.daily_stats_history);
         }
@@ -3673,11 +3872,16 @@
     if (isSingle && !state.enabledExchanges.includes(targetEx)) {
       targetEx = state.defaultExchange;
     }
+    if (state.activeExchange !== targetEx) {
+      // 늦게 도착한 이전 탭의 로그가 새 탭에 섞이지 않도록 조회 결과를 무효화한다.
+      state.alertRequestId++;
+      state.cachedAlerts = [];
+      applyAlertFiltersAndRender();
+      window.closeChartModal();
+    }
     state.activeExchange = targetEx;
     updateExchangeTabStyles(targetEx);
-    if (state.lastData) {
-      renderDashboard(state.lastData);
-    }
+    renderDashboard(state.lastData);
     fetchStatus();
   };
 
@@ -3756,6 +3960,14 @@
 
     state.countdownTimer = setInterval(() => {
       if (document.hidden) return; // 백그라운드 탭에서는 불필요한 카운트다운 렌더링 생략
+      if (state.lastData) {
+        const context = getDashboardContext(state.lastData, state.activeExchange);
+        if (state.statusDisplaySignature !== getStatusDisplaySignature(context)) {
+          renderDashboard(state.lastData);
+        } else {
+          renderStatusOverview(context, Boolean(selectDashboardStatus(state.lastData, state.activeExchange) && context.available > 0));
+        }
+      }
       state.countdown = Math.max(0, state.countdown - 1);
       const cdEl = document.getElementById('refresh-countdown');
       if (cdEl) cdEl.innerText = `${state.countdown}s`;
@@ -3771,6 +3983,7 @@
         state.countdown = 5;
         const cdEl = document.getElementById('refresh-countdown');
         if (cdEl) cdEl.innerText = '5s';
+        if (state.lastData) renderDashboard(state.lastData);
         fetchStatus();
       }
     });
@@ -4662,9 +4875,8 @@
     function handleResize() {
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
-        if (state.lastData && state.lastData.history) {
-          renderDailyPerformanceChart(state.lastData.history);
-        }
+        const d = selectDashboardStatus(state.lastData, state.activeExchange);
+        if (Array.isArray(d?.daily_stats_history)) renderDailyPerformanceChart(d.daily_stats_history);
       }, 150);
     }
     window.addEventListener('resize', handleResize);

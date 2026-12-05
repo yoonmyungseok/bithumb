@@ -35,6 +35,71 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
                     return self.app_js_content[idx : i + 1]
         raise ValueError(f"Braces not closed for {func_name}")
 
+    def test_status_snapshot_isolation_and_observation(self):
+        """개별 거래소, 누락 응답, 조회 실패와 복구의 안전 상태를 검증한다."""
+        funcs = "\n".join(self._extract_function(name) for name in (
+            "isStatusObject", "getDirectStatusExchange", "selectDashboardStatus",
+            "isExchangeStatusAvailable", "classifyExchangeStatus", "getDashboardContext",
+            "getDashboardSafety", "formatStatusTime", "formatPositionCheck",
+            "getCandidateEntryAvailability", "formatEntryStatus",
+        ))
+        script = f"""
+        const assert = require('node:assert/strict');
+        const exchangeNames = {{ bithumb: '빗썸', upbit: '업비트' }};
+        {funcs}
+        const snapshot = (equity, safety) => ({{
+          online: true, total_equity: equity, positions: [], recent_orders: [], safety,
+          status_snapshot_generated_at: 100,
+          status_observation: {{source: 'bot_response', result: 'success', last_success_at: 101}},
+        }});
+        const ready = {{ entry_ready: true, reconciliation_state: 'READY' }};
+        const blocked = {{ entry_ready: false, reconciliation_state: 'PENDING' }};
+        const data = {{
+          enabled_exchanges: ['bithumb', 'upbit'], timestamp: 102, combined: snapshot(200, ready),
+          bithumb: snapshot(0, ready), upbit: snapshot(200, blocked),
+        }};
+        assert.equal(selectDashboardStatus(data, 'bithumb').total_equity, 0);
+        assert.equal(selectDashboardStatus(data, 'upbit').total_equity, 200);
+        const context = getDashboardContext(data, 'combined', 103);
+        const safe = getDashboardSafety(data.combined, context, false);
+        assert.equal(formatEntryStatus(safe.entry_ready).text, '신규 매수 차단');
+        assert.equal(getCandidateEntryAvailability({{ exchange: 'bithumb', allow_buy: true }}, safe).label,
+          '진입 검토 가능');
+        assert.equal(getCandidateEntryAvailability({{ exchange: 'upbit', allow_buy: true }}, safe).label, '전역 차단');
+        const stale = getDashboardSafety(data.combined, context, true);
+        assert.equal(formatEntryStatus(stale.entry_ready).text, '신규 매수 상태 확인 불가');
+        assert.equal(stale.by_exchange.bithumb.reconciliation_state, undefined);
+        assert.equal(getDashboardSafety(data.combined, context, false).by_exchange.bithumb.entry_ready, true);
+
+        // 직전 응답이 온라인이어도 캐시·정체가 확인되면 최신 안전 상태로 표시하지 않는다.
+        const cache = {{ ...data.bithumb, status_observation: {{ source: 'gateway_cache', result: 'failure', last_success_at: 101 }} }};
+        assert.equal(classifyExchangeStatus(cache, false, 103, 102).quality, 'stale');
+        assert.equal(classifyExchangeStatus(data.bithumb, false, 120, 119).quality, 'stale');
+        assert.equal(classifyExchangeStatus({{ ...data.bithumb, status_snapshot_generated_at: 110 }},
+          false, 123, 102).quality, 'stale');
+        assert.equal(classifyExchangeStatus(cache, false, 161, 160).quality, 'unavailable');
+        assert.equal(classifyExchangeStatus({{...data.bithumb, status_observation: undefined}},
+          false, 103, 102).quality, 'unknown');
+        const protection = {{ position_count: 2, observed_count: 1, last_check_at: 101, valid_until: 116 }};
+        assert.ok(formatPositionCheck(protection, 115).includes('1/2'));
+        assert.equal(formatPositionCheck(protection, 116), '최근 검사 확인 불가');
+        delete data.bithumb;
+        assert.equal(selectDashboardStatus(data, 'bithumb'), null);
+        assert.equal(getDashboardContext(data, 'combined', 103).available, 1);
+        data.bithumb = {{ ...snapshot(0, blocked), online: false, status: 'OFFLINE' }};
+        assert.equal(getDashboardContext(data, 'bithumb', 103).available, 0);
+        data.bithumb = snapshot(0, undefined);
+        assert.equal(getDashboardSafety(data.bithumb, getDashboardContext(data, 'bithumb', 103), false).entry_ready, undefined);
+        data.enabled_exchanges = ['upbit'];
+        assert.equal(getDashboardContext(data, 'combined', 103).total, 1);
+
+        const direct = {{ ...snapshot(0, ready), title: 'Bithumb Trading Core API' }};
+        assert.equal(selectDashboardStatus(direct, 'upbit'), null);
+        assert.equal(getDashboardContext(direct, 'bithumb', 103).available, 1);
+        """
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_format_reason_korean_translations(self):
         """formatReason이 AI_EMERGENCY_EXIT를 비롯한 주요 사유들을 한글로 올바르게 변환하는지 검증"""
         func_code = self._extract_function("formatReason")

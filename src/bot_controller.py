@@ -56,6 +56,7 @@ class BotController:
         get_feed_health: Callable[[], dict[str, Any]] | None = None,
         risk_guard: RiskGuard | None = None,
         get_private_ws_health: Callable[[], dict[str, Any]] | None = None,
+        get_position_check_observation: Callable[[set[str]], dict[str, Any]] | None = None,
     ):
         self.get_exchange = exchange_factory
         self.order_executor = order_executor
@@ -72,11 +73,13 @@ class BotController:
         # 웹소켓 구현에 직접 결합하지 않고, 호출자가 제공한 읽기 전용 상태만 사용한다.
         self.get_feed_health = get_feed_health
         self.get_private_ws_health = get_private_ws_health
+        self.get_position_check_observation = get_position_check_observation
         self.risk_guard = risk_guard
         self.start_time = time.time()
         self._last_dashboard_fetch_ts: float = 0.0
         self._dashboard_cache_lock = threading.Lock()
         self.latest_dashboard_data: dict[str, Any] = {
+            "status_snapshot_generated_at": None,
             "total_equity": 0,
             "krw_available": 0,
             "daily_start_equity": 0,
@@ -434,7 +437,8 @@ class BotController:
     def get_dashboard_data(self) -> dict[str, Any]:
         """웹 대시보드 프론트엔드 실시간 API 데이터 반환 (3.0초 캐싱으로 거래소 Rate Limit 및 지연 방지)"""
         now = time.time()
-        if self._last_dashboard_fetch_ts > 0.0 and (now - self._last_dashboard_fetch_ts < 3.0) and self.latest_dashboard_data.get("total_equity", 0) > 0:
+        # 0원 스냅샷도 유효하다. 캐시 만료와 화면 표시 시각에 서로 다른 시계를 사용한다.
+        if self._last_dashboard_fetch_ts > 0.0 and time.monotonic() - self._last_dashboard_fetch_ts < 3.0:
             return self.latest_dashboard_data
 
         if not self._dashboard_cache_lock.acquire(blocking=True, timeout=0.5):
@@ -673,7 +677,18 @@ class BotController:
             except Exception as dec_exc:
                 logger.debug("대시보드 전략 의사결정 피드 로드 예외: %s", dec_exc)
 
+            position_check = None
+            if self.get_position_check_observation is not None:
+                try:
+                    markets = {position["market"] for position in positions_data if position.get("market")}
+                    position_check = self.get_position_check_observation(markets)
+                except Exception:
+                    # 관측 오류와 상태 스냅샷 갱신 실패를 구분한다.
+                    logger.debug("실시간 손절 검사 관측값 확인 불가")
+            generated_at = time.time()
             self.latest_dashboard_data = {
+                "status_snapshot_generated_at": generated_at,
+                "position_check_observation": position_check,
                 "total_equity": int(bot_equity),
                 "account_total_equity": int(total_equity),
                 "bot_equity": int(bot_equity),
@@ -720,7 +735,7 @@ class BotController:
                     "ai_provider": ai_telemetry,
                 },
             }
-            self._last_dashboard_fetch_ts = time.time()
+            self._last_dashboard_fetch_ts = time.monotonic()
         except Exception as e:
             logger.debug(f"대시보드 데이터 갱신 예외: {e}")
         finally:

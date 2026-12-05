@@ -2,6 +2,7 @@ import os
 import sys
 import types
 import unittest
+from unittest.mock import patch
 
 try:
     import requests  # noqa: F401
@@ -347,6 +348,22 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
         engine.on_price_tick("KRW-XRP", 800.0)
         engine.on_price_tick("KRW-SOL", 200_000.0)
         self.assertEqual(len(balance_calls), 1, "미보유 종목 틱 수신 시 잔고 조회가 발생하지 않아야 함")
+
+        # 잔고 조회를 건너뛴 종목과 손절 조건 평가까지 도달한 종목을 구분한다.
+        tracker.is_breakeven_active = lambda *_a, **_kw: False
+        with (
+            patch("realtime_engine.is_exit_allowed", return_value=True),
+            patch("realtime_engine.time.monotonic", return_value=100),
+            patch("realtime_engine.time.time", return_value=1000),
+        ):
+            engine.on_price_tick("KRW-BTC", 40_000_000.0)
+            observed = engine.get_position_check_observation({"KRW-BTC", "KRW-ETH"})
+            self.assertEqual(observed["observed_count"], 1)
+            self.assertEqual(observed["position_count"], 2)
+            self.assertEqual(observed["last_check_at"], 1000)
+        with patch("realtime_engine.time.monotonic", return_value=115):
+            self.assertEqual(engine.get_position_check_observation({"KRW-BTC"})["observed_count"], 0)
+
 
 
 if __name__ == "__main__":
