@@ -28,10 +28,25 @@ from external_macro_briefing import (
     fetch_remote_macro_calendar_events,
     localize_macro_event_title,
 )
-from local_llm_provider import LocalLLMProvider, LocalLLMResult, strip_thinking_and_fences
+from local_llm_provider import (
+    LocalLLMProvider,
+    LocalLLMResult,
+    LocalLLMTelemetry,
+    strip_thinking_and_fences,
+)
 
 
 class LocalLLMProviderTests(unittest.TestCase):
+    def setUp(self):
+        """테스트 실행 중 실제 일일 텔레메트리 파일이 오염되지 않도록 임시 경로로 격리한다."""
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="test_local_llm_telemetry_")
+        self._telemetry_path = os.path.join(self._tmp_dir.name, "local_llm_usage_daily.json")
+        LocalLLMTelemetry.reset_for_tests(self._telemetry_path)
+
+    def tearDown(self):
+        LocalLLMTelemetry.reset_for_tests()
+        self._tmp_dir.cleanup()
+
     def test_strip_thinking_and_fences_removes_think_blocks_and_markdown(self):
         raw = '<think>내부 추론 내용</think>\n```json\n{"mood": "NEUTRAL", "summary_ko": "요약"}\n```'
         cleaned = strip_thinking_and_fences(raw)

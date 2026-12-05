@@ -203,55 +203,28 @@
       </div>
     </div>
 
-    <!-- 단일 거래소 모드에서는 안전 상태(좌 5)와 API 사용량(우 7)을 나란히 배치한다. -->
+    <!-- 단일 거래소 모드에서는 왼쪽(API 사용량, 50%)과 오른쪽(로컬 LLM + 실거래 안전 상태, 50%)을 나란히 배치한다. -->
     <div id="safety_api_layout" class="space-y-4 sm:space-y-6">
-    <!-- 신규 매수와 기존 포지션 보호를 분리해 보여 주는 실거래 안전 관제 영역 -->
-    <section id="safety_panel" class="card-glass p-4 sm:p-5 border border-slate-700/80" aria-live="polite">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-        <div class="min-w-0">
-          <h2 class="text-base font-bold text-white flex items-center"><span class="mr-2">🛡️</span>실거래 안전 상태</h2>
-          <p id="safety_summary" class="text-[11px] text-slate-400 mt-0.5 truncate">안전 상태를 확인 중입니다.</p>
-        </div>
-        <span id="entry_ready_badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-700 text-slate-300 shrink-0">확인 중</span>
-      </div>
-      <div id="safety_alert_banner" class="hidden mb-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"></div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2.5">
-          <div class="text-[11px] text-slate-400 mb-0.5">신규 매수 차단 사유</div>
-          <ul id="entry_block_reasons" class="space-y-0.5 text-slate-200 max-h-14 overflow-y-auto text-[11px]"><li>상태 수신 대기</li></ul>
-        </div>
-        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2.5">
-          <div class="text-[11px] text-slate-400 mb-0.5">주문 상태 집계</div>
-          <div id="order_status_counts" class="text-slate-200 text-[11px]">상태 수신 대기</div>
-        </div>
-        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2.5">
-          <div class="text-[11px] text-slate-400 mb-0.5">신규상장 운영 슬롯</div>
-          <div id="new_listing_slot_status" class="text-amber-200 text-[11px]">슬롯 상태 수신 대기</div>
-        </div>
-      </div>
-      <!-- 통합 화면에서는 거래소별 원인을 분리해, 한쪽 장애를 다른 거래소 문제로 오인하지 않게 한다. -->
-      <div id="safety_exchange_detail" class="grid grid-cols-1 md:grid-cols-2 gap-2.5 mt-2.5" aria-label="거래소별 안전 상태"></div>
-    </section>
 
     <!-- API 일일 사용량 & 쿼터 모니터링 영역 -->
-    <section id="api_usage_panel" class="card-glass p-5 sm:p-6 border border-slate-700/80">
-      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div>
-          <h2 class="text-base font-bold text-white flex items-center">
-            <span class="mr-2">⚡</span>API 일일 사용량 & 쿼터 모니터링
+    <section id="api_usage_panel" class="card-glass p-4 border border-slate-700/80">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+        <div class="min-w-0">
+          <h2 class="text-sm sm:text-base font-bold text-white flex items-center">
+            <span class="mr-1.5">⚡</span>API 일일 사용량 & 쿼터 모니터링
           </h2>
-          <p class="text-xs text-slate-400 mt-1">
+          <p class="text-[11px] text-slate-400 mt-0.5 truncate">
             거래소별 실제 응답 한도 기준 실시간 REST 및 AI API 누적 호출 현황
           </p>
         </div>
-        <span id="api_usage_date" class="px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+        <span id="api_usage_date" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
           오늘 기준
         </span>
       </div>
 
-      <div id="api_cards_grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 text-xs">
+      <div id="api_cards_grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5 text-xs">
         <!-- 1. 빗썸 Open API 카드 -->
-        <div id="api_card_bithumb" class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between space-y-3">
+        <div id="api_card_bithumb" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-between space-y-2">
           <div class="flex items-center justify-between">
             <span class="font-bold text-amber-400 flex items-center gap-1.5">
               <span>🟡</span>빗썸 Open API
@@ -262,9 +235,9 @@
           </div>
           <div>
             <div class="text-slate-400 text-[11px]">오늘 누적 호출</div>
-            <div id="bithumb_api_calls" class="text-2xl font-bold text-white mt-0.5">0<span class="text-xs font-normal text-slate-400 ml-1">회</span></div>
+            <div id="bithumb_api_calls" class="text-xl font-bold text-white mt-0.5">0<span class="text-xs font-normal text-slate-400 ml-1">회</span></div>
           </div>
-          <div class="space-y-1.5 pt-2 border-t border-slate-800/80 text-slate-300 text-[11px]">
+          <div class="space-y-1 pt-1.5 border-t border-slate-800/80 text-slate-300 text-[11px]">
             <div class="flex justify-between">
               <span class="text-slate-400">조회 / 주문:</span>
               <span id="bithumb_api_methods" class="font-medium">GET 0 / POST 0</span>
@@ -281,7 +254,7 @@
         </div>
 
         <!-- 2. 빗썸 Gemini AI 카드: 업비트 카드와 같은 표시 구조를 사용한다. -->
-        <div id="api_card_gemini_bithumb" class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between space-y-3">
+        <div id="api_card_gemini_bithumb" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-between space-y-2">
           <div class="flex items-center justify-between">
             <span class="font-bold text-purple-400 flex items-center gap-1.5">
               <span>🟣</span><span id="bithumb_ai_provider_title">빗썸 Gemini AI</span>
@@ -295,13 +268,13 @@
               <span class="text-slate-400">일일 유효 사용량 (구글 콘솔 RPD)</span>
               <span id="gemini_bithumb_api_calls_ratio" class="text-slate-300 font-bold">0 / 1,000회</span>
             </div>
-            <div class="w-full bg-slate-800 h-2 rounded-full mt-1.5 overflow-hidden">
-              <div id="gemini_bithumb_quota_bar" class="bg-gradient-to-r from-blue-500 to-indigo-500 h-2 rounded-full transition-all duration-500" style="width: 0%"></div>
+            <div class="w-full bg-slate-800 h-1.5 rounded-full mt-1 overflow-hidden">
+              <div id="gemini_bithumb_quota_bar" class="bg-gradient-to-r from-blue-500 to-indigo-500 h-1.5 rounded-full transition-all duration-500" style="width: 0%"></div>
             </div>
           </div>
           <!-- 실제 모델 ID와 목록 조회를 모두 보여 총 호출 수와 합계가 일치하게 한다. -->
-          <div id="gemini_bithumb_models_list" class="bg-slate-950/60 rounded-lg p-2 space-y-1.5 border border-slate-800/60 text-[10px]"></div>
-          <div class="space-y-1.5 pt-1 text-slate-300 text-[11px]">
+          <div id="gemini_bithumb_models_list" class="bg-slate-950/60 rounded-lg p-1.5 space-y-1 border border-slate-800/60 text-[10px]"></div>
+          <div class="space-y-1 pt-0.5 text-slate-300 text-[11px]">
             <div class="flex justify-between">
               <span class="text-slate-400">⚡ AI 캐시 절감:</span>
               <span id="gemini_bithumb_api_cache" class="font-medium text-emerald-400">0회</span>
@@ -322,7 +295,7 @@
         </div>
 
         <!-- 3. 업비트 Open API 카드 -->
-        <div id="api_card_upbit" class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between space-y-3">
+        <div id="api_card_upbit" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-between space-y-2">
           <div class="flex items-center justify-between">
             <span class="font-bold text-blue-400 flex items-center gap-1.5">
               <span>🔵</span>업비트 Open API
@@ -333,9 +306,9 @@
           </div>
           <div>
             <div class="text-slate-400 text-[11px]">오늘 누적 호출</div>
-            <div id="upbit_api_calls" class="text-2xl font-bold text-white mt-0.5">0<span class="text-xs font-normal text-slate-400 ml-1">회</span></div>
+            <div id="upbit_api_calls" class="text-xl font-bold text-white mt-0.5">0<span class="text-xs font-normal text-slate-400 ml-1">회</span></div>
           </div>
-          <div class="space-y-1.5 pt-2 border-t border-slate-800/80 text-slate-300 text-[11px]">
+          <div class="space-y-1 pt-1.5 border-t border-slate-800/80 text-slate-300 text-[11px]">
             <div class="flex justify-between">
               <span class="text-slate-400">실시간 잔여 쿼터:</span>
               <span id="upbit_api_quota" class="font-medium text-emerald-400">초당: - / 분당: -</span>
@@ -352,7 +325,7 @@
         </div>
 
         <!-- 4. 업비트 Gemini AI 카드 -->
-        <div id="api_card_gemini_upbit" class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between space-y-3">
+        <div id="api_card_gemini_upbit" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-between space-y-2">
           <div class="flex items-center justify-between">
             <span class="font-bold text-purple-400 flex items-center gap-1.5">
               <span>🟣</span><span id="upbit_ai_provider_title">업비트 Gemini AI</span>
@@ -366,13 +339,13 @@
               <span class="text-slate-400">일일 유효 사용량 (구글 콘솔 RPD)</span>
               <span id="gemini_upbit_api_calls_ratio" class="text-slate-300 font-bold">0 / 1,000회</span>
             </div>
-            <div class="w-full bg-slate-800 h-2 rounded-full mt-1.5 overflow-hidden">
-              <div id="gemini_upbit_quota_bar" class="bg-gradient-to-r from-blue-500 to-indigo-500 h-2 rounded-full transition-all duration-500" style="width: 0%"></div>
+            <div class="w-full bg-slate-800 h-1.5 rounded-full mt-1 overflow-hidden">
+              <div id="gemini_upbit_quota_bar" class="bg-gradient-to-r from-blue-500 to-indigo-500 h-1.5 rounded-full transition-all duration-500" style="width: 0%"></div>
             </div>
           </div>
           <!-- 실제 모델 ID와 목록 조회를 모두 보여 총 호출 수와 합계가 일치하게 한다. -->
-          <div id="gemini_upbit_models_list" class="bg-slate-950/60 rounded-lg p-2 space-y-1.5 border border-slate-800/60 text-[10px]"></div>
-          <div class="space-y-1.5 pt-1 text-slate-300 text-[11px]">
+          <div id="gemini_upbit_models_list" class="bg-slate-950/60 rounded-lg p-1.5 space-y-1 border border-slate-800/60 text-[10px]"></div>
+          <div class="space-y-1 pt-0.5 text-slate-300 text-[11px]">
             <div class="flex justify-between">
               <span class="text-slate-400">⚡ AI 캐시 절감:</span>
               <span id="gemini_upbit_api_cache" class="font-medium text-emerald-400">0회</span>
@@ -393,44 +366,61 @@
         </div>
       </div>
     </section>
-    </div>
 
+    <!-- 오른쪽 칼럼: 로컬 LLM 모니터링(상) + 실거래 안전 상태(하) -->
+    <div id="right_llm_safety_col" class="flex flex-col gap-4">
     <!-- 로컬 LLM(Ollama) 일일 사용량 및 모니터링 카드 섹션 -->
-    <section id="local_llm_panel" class="card-glass p-4 sm:p-5 border border-slate-700/80" aria-live="polite">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div>
-          <h2 class="text-base font-bold text-white flex items-center">
-            <span class="mr-2">🧠</span>로컬 LLM 일일 사용량 및 모니터링
+    <section id="local_llm_panel" class="card-glass p-4 border border-slate-700/80" aria-live="polite">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+        <div class="min-w-0">
+          <h2 class="text-sm sm:text-base font-bold text-white flex items-center">
+            <span class="mr-1.5">🧠</span>로컬 LLM 일일 사용량 및 모니터링
           </h2>
-          <p class="text-xs text-slate-400 mt-0.5">
-            읽기 전용 관찰자(Ollama) 실시간 가용 상태 · 일일 추론 누적 · 지연시간 모니터링
+          <p class="text-[11px] text-slate-400 mt-0.5 truncate">
+            읽기 전용 Ollama 가용 상태 · 일일 추론 누적 · 지연시간
           </p>
         </div>
-        <div class="flex items-center gap-2">
-          <span id="local_llm_health_badge" class="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-700 text-slate-300 border border-slate-600">
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span id="local_llm_health_badge" class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-700 text-slate-300 border border-slate-600">
             확인 중
           </span>
-          <span id="local_llm_date" class="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+          <span id="local_llm_date" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">
             오늘 기준
           </span>
         </div>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
-        <!-- 1. 서버 · 모델 상태 -->
-        <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 flex flex-col justify-between space-y-2.5">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-cyan-300 flex items-center gap-1.5"><span>🖥️</span>Ollama 엔진</span>
-            <span id="local_llm_mode_badge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">읽기 전용</span>
+      <div id="local_llm_cards_grid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+        <!-- 1. Ollama 엔진 · 일일 추론 카드 -->
+        <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col space-y-2">
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="font-bold text-cyan-300 flex items-center gap-1.5"><span>🖥️</span>Ollama 엔진 · 추론</span>
+            <div class="flex items-center gap-1 shrink-0">
+              <span id="local_llm_mode_badge" class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">읽기 전용</span>
+              <span id="local_llm_success_rate_badge" class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">0.0% 성공</span>
+            </div>
           </div>
           <div>
-            <div class="text-slate-400 text-[11px]">활성 모델</div>
-            <div id="local_llm_model" class="text-lg font-bold text-white mt-0.5 truncate">-</div>
+            <div class="flex justify-between items-baseline gap-2">
+              <span id="local_llm_model" class="text-sm font-bold text-white truncate">-</span>
+              <span id="local_llm_total_calls" class="text-xl font-bold text-white shrink-0">0<span class="text-xs font-normal text-slate-400 ml-1">회</span></span>
+            </div>
+            <div class="w-full bg-slate-800 h-1.5 rounded-full mt-1.5 overflow-hidden">
+              <div id="local_llm_success_bar" class="bg-gradient-to-r from-emerald-500 to-cyan-500 h-1.5 rounded-full transition-all duration-500" style="width: 0%"></div>
+            </div>
           </div>
-          <div class="space-y-1 pt-2 border-t border-slate-800/80 text-[11px] text-slate-300">
+          <div class="space-y-1 pt-1.5 border-t border-slate-800/80 text-[11px] text-slate-300">
+            <div class="flex justify-between gap-2">
+              <span class="text-slate-400">성공 / 실패:</span>
+              <span id="local_llm_success_fail" class="font-medium">0회 / 0회</span>
+            </div>
+            <div class="flex justify-between gap-2">
+              <span class="text-slate-400">주요 오류:</span>
+              <span id="local_llm_errors_summary" class="font-medium truncate max-w-[140px] text-slate-400">없음</span>
+            </div>
             <div class="flex justify-between gap-2">
               <span class="text-slate-400">엔드포인트:</span>
-              <span id="local_llm_endpoint" class="font-medium truncate max-w-[160px] text-slate-300">-</span>
+              <span id="local_llm_endpoint" class="font-medium truncate max-w-[140px] text-slate-300">-</span>
             </div>
             <div class="flex justify-between gap-2">
               <span class="text-slate-400">컨텍스트 / 유지:</span>
@@ -439,71 +429,68 @@
           </div>
         </div>
 
-        <!-- 2. 일일 호출 · 성공률 -->
-        <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 flex flex-col justify-between space-y-2.5">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-emerald-300 flex items-center gap-1.5"><span>📊</span>일일 추론 호출</span>
-            <span id="local_llm_success_rate_badge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">0.0% 성공</span>
+        <!-- 2. 응답 지연시간 · 용도별 현황 카드 -->
+        <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col space-y-2">
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="font-bold text-indigo-300 flex items-center gap-1.5"><span>⏱️</span>응답 지연 · 용도별</span>
+            <span id="local_llm_timeout_badge" class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">타임아웃 -s</span>
           </div>
-          <div>
-            <div class="flex justify-between items-baseline">
-              <span class="text-slate-400 text-[11px]">오늘 누적 호출</span>
-              <span id="local_llm_total_calls" class="text-xl font-bold text-white">0<span class="text-xs font-normal text-slate-400 ml-1">회</span></span>
+          <div class="flex justify-between items-baseline gap-2">
+            <div>
+              <div class="text-slate-400 text-[11px]">일일 평균 지연</div>
+              <div id="local_llm_avg_latency" class="text-xl font-bold text-white mt-0.5">0.00<span class="text-xs font-normal text-slate-400 ml-1">초</span></div>
             </div>
-            <div class="w-full bg-slate-800 h-1.5 rounded-full mt-1.5 overflow-hidden">
-              <div id="local_llm_success_bar" class="bg-gradient-to-r from-emerald-500 to-cyan-500 h-1.5 rounded-full transition-all duration-500" style="width: 0%"></div>
-            </div>
-          </div>
-          <div class="space-y-1 pt-2 border-t border-slate-800/80 text-[11px] text-slate-300">
-            <div class="flex justify-between gap-2">
-              <span class="text-slate-400">성공 / 실패:</span>
-              <span id="local_llm_success_fail" class="font-medium">0회 / 0회</span>
-            </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-slate-400">주요 오류:</span>
-              <span id="local_llm_errors_summary" class="font-medium truncate max-w-[160px] text-slate-400">없음</span>
+            <div class="text-right">
+              <div class="text-slate-400 text-[10px]">최근 / 최대</div>
+              <div id="local_llm_last_max_latency" class="text-[11px] font-medium tabular-nums text-slate-200 mt-0.5">0.00s / 0.00s</div>
             </div>
           </div>
-        </div>
-
-        <!-- 3. 추론 지연시간 · 처리량 -->
-        <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 flex flex-col justify-between space-y-2.5">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-indigo-300 flex items-center gap-1.5"><span>⏱️</span>응답 지연시간</span>
-            <span id="local_llm_timeout_badge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">타임아웃 -s</span>
+          <div id="local_llm_tasks_list" class="bg-slate-950/60 rounded-lg p-2 space-y-1 border border-slate-800/60 text-[10px]">
+            <div class="flex justify-between text-slate-400"><span>오늘 호출 기록 없음</span><span>-</span></div>
           </div>
-          <div>
-            <div class="text-slate-400 text-[11px]">일일 평균 지연</div>
-            <div id="local_llm_avg_latency" class="text-xl font-bold text-white mt-0.5">0.00<span class="text-xs font-normal text-slate-400 ml-1">초</span></div>
-          </div>
-          <div class="space-y-1 pt-2 border-t border-slate-800/80 text-[11px] text-slate-300">
-            <div class="flex justify-between gap-2">
-              <span class="text-slate-400">최근 / 최대 지연:</span>
-              <span id="local_llm_last_max_latency" class="font-medium tabular-nums">0.00s / 0.00s</span>
-            </div>
+          <div class="space-y-1 pt-1 border-t border-slate-800/80 text-[11px] text-slate-300">
             <div class="flex justify-between gap-2">
               <span class="text-slate-400">누적 입·출력:</span>
               <span id="local_llm_chars_io" class="font-medium tabular-nums text-slate-400">0 / 0자</span>
             </div>
-          </div>
-        </div>
-
-        <!-- 4. 용도별 분포 · 최근 이벤트 -->
-        <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 flex flex-col justify-between space-y-2.5">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-amber-300 flex items-center gap-1.5"><span>🧩</span>용도별 사용 현황</span>
-            <span id="local_llm_last_event_time" class="text-[10px] text-slate-400">-</span>
-          </div>
-          <div id="local_llm_tasks_list" class="bg-slate-950/60 rounded-lg p-2 space-y-1 border border-slate-800/60 text-[11px]">
-            <div class="flex justify-between text-slate-400"><span>오늘 호출 기록 없음</span><span>-</span></div>
-          </div>
-          <div class="pt-1 border-t border-slate-800/80 text-[11px] text-slate-300 flex justify-between gap-2">
-            <span class="text-slate-400 shrink-0">최근 이벤트:</span>
-            <span id="local_llm_last_event" class="font-medium truncate text-slate-300">-</span>
+            <div class="flex justify-between gap-2">
+              <span class="text-slate-400 shrink-0">최근 (<span id="local_llm_last_event_time">-</span>):</span>
+              <span id="local_llm_last_event" class="font-medium truncate text-slate-300">-</span>
+            </div>
           </div>
         </div>
       </div>
     </section>
+
+    <!-- 신규 매수와 기존 포지션 보호를 분리해 보여 주는 실거래 안전 관제 영역 -->
+    <section id="safety_panel" class="card-glass p-4 border border-slate-700/80" aria-live="polite">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-w-0">
+          <h2 class="text-sm sm:text-base font-bold text-white flex items-center shrink-0"><span class="mr-1.5">🛡️</span>실거래 안전 상태</h2>
+          <p id="safety_summary" class="text-[11px] text-slate-400 truncate">안전 상태를 확인 중입니다.</p>
+        </div>
+        <span id="entry_ready_badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-700 text-slate-300 shrink-0">확인 중</span>
+      </div>
+      <div id="safety_alert_banner" class="hidden mb-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200"></div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2">
+          <div class="text-[11px] text-slate-400 mb-0.5">신규 매수 차단 사유</div>
+          <ul id="entry_block_reasons" class="space-y-0.5 text-slate-200 max-h-12 overflow-y-auto text-[11px]"><li>상태 수신 대기</li></ul>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2">
+          <div class="text-[11px] text-slate-400 mb-0.5">주문 상태 집계</div>
+          <div id="order_status_counts" class="text-slate-200 text-[11px]">상태 수신 대기</div>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2">
+          <div class="text-[11px] text-slate-400 mb-0.5">신규상장 운영 슬롯</div>
+          <div id="new_listing_slot_status" class="text-amber-200 text-[11px]">슬롯 상태 수신 대기</div>
+        </div>
+      </div>
+      <!-- 통합 화면에서는 거래소별 원인을 분리해, 한쪽 장애를 다른 거래소 문제로 오인하지 않게 한다. -->
+      <div id="safety_exchange_detail" class="grid grid-cols-1 md:grid-cols-2 gap-2 mt-2" aria-label="거래소별 안전 상태"></div>
+    </section>
+    </div>
+    </div>
 
     <!-- Strategy View Switcher Tabs -->
     <div class="flex items-center justify-between bg-slate-900/60 p-2 rounded-2xl border border-slate-800 shadow-sm gap-2">

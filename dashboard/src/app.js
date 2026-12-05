@@ -916,10 +916,9 @@
         : {};
 
       const card = document.createElement('div');
-      const cardLayoutCls = !isMultiDetail ? ' flex flex-col justify-between h-full' : '';
-      card.className = (ready
+      card.className = ready
         ? 'rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-2.5'
-        : 'rounded-xl border border-rose-500/30 bg-rose-500/5 p-2.5') + cardLayoutCls;
+        : 'rounded-xl border border-rose-500/30 bg-rose-500/5 p-2.5';
 
       const title = document.createElement('div');
       title.className = 'font-semibold text-slate-100 text-xs flex items-center justify-between gap-2';
