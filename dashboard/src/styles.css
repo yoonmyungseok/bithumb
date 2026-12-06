@@ -19,6 +19,31 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* 상단 메뉴와 제목이 화면보다 넓어지지 않도록 플렉스 항목의 최소 너비를 해제한다. */
+.dashboard-brand,
+.dashboard-main-nav {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dashboard-brand-title {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 640px) {
+  /* 모바일에서는 메뉴 전체를 두 줄로 표시해 가로 스크롤 없이 선택할 수 있게 한다. */
+  .dashboard-main-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .dashboard-main-nav button {
+    justify-content: center;
+    min-width: 0;
+  }
+}
+
 /* Glassmorphism Cards */
 .card-glass {
   background-color: var(--bg-card);
