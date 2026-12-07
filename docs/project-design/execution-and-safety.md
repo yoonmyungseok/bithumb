@@ -15,7 +15,7 @@ ACK, `OPEN`, `PARTIALLY_FILLED`, Private WebSocket 이벤트는 체결 확정이
 
 ## 연결·성과
 
-WebSocket은 상태머신, bounded queue, ping timeout, 지수 백오프를 사용한다. 실제 종료 시 재연결·재구독과 REST 주문 대사를 모두 확인하며, 큐 포화와 대사 실패는 신규 BUY를 fail-closed로 전환한다. `confirmed_fill_performance.py`는 확정 체결 필드만 읽어 거래소별 성과를 read-only 재집계한다.
+WebSocket은 상태머신, bounded queue, ping timeout, 지수 백오프(2초 -> 최대 60초)를 사용하며, 연결 수립(`_on_open`) 시 백오프를 2초로 초기화해 장시간 스트리밍 후 단절 시 60초 고착을 방지한다. 실제 종료 시 재연결·재구독과 REST 주문 대사를 모두 확인하며, 큐 포화와 대사 실패는 신규 BUY를 fail-closed로 전환한다. `confirmed_fill_performance.py`는 확정 체결 필드만 읽어 거래소별 성과를 read-only 재집계한다.
 
 ## 빗썸 API 인증 및 서버 시간 오프셋 동기화
 

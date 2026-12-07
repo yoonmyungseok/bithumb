@@ -75,6 +75,7 @@ class BasePublicWebSocketClient:
         self.subscription_error: bool = False
         self.reconnect_count: int = 0
         self.is_connected: bool = False
+        self._retry_delay: int = 2
 
     def get_health_status(self, market: str | None = None, max_stale_seconds: float = 45.0) -> dict[str, Any]:
         """웹소켓 데이터 건강상태 검사 (시장별 개별 상태 판정 지원, P1-2)"""
@@ -276,6 +277,8 @@ class BasePublicWebSocketClient:
     def _on_open(self, ws: Any):
         with self._lock:
             self.is_connected = True
+            # 연결이 정상 수립되면 재연결 백오프를 초기값(2초)으로 되돌려 장시간 정상 스트리밍 후 단절 시 60초 고착을 방지한다.
+            self._retry_delay = 2
         logger.info(f"⚡ [{self.CLIENT_NAME} 연결 성공] 실시간 시세 스트리밍 활성화")
         self._send_subscription()
 
@@ -294,7 +297,8 @@ class BasePublicWebSocketClient:
         logger.info(f"{self.CLIENT_NAME} 연결 종료, 재연결을 대기합니다. (코드: {close_status_code})")
 
     def _run_loop(self):
-        retry_delay = 2
+        with self._lock:
+            self._retry_delay = 2
         while self.is_running:
             try:
                 with self._lock:
@@ -314,9 +318,11 @@ class BasePublicWebSocketClient:
                 logger.warning(f"{self.CLIENT_NAME} 루프 예외: {e}")
 
             if self.is_running:
-                logger.info(f"{self.CLIENT_NAME} {retry_delay}초 후 재연결 시도...")
-                time.sleep(retry_delay)
-                retry_delay = min(retry_delay * 2, 60)
+                with self._lock:
+                    delay = self._retry_delay
+                    self._retry_delay = min(self._retry_delay * 2, 60)
+                logger.info(f"{self.CLIENT_NAME} {delay}초 후 재연결 시도...")
+                time.sleep(delay)
             else:
                 break
 

@@ -176,6 +176,83 @@ class TestAnalysis24hGenerator(unittest.TestCase):
         self.assertTrue(any("HOLO_24h_20261029_UPBIT.md" in p for p in saved_files))
         self.assertTrue(any("RSR_24h_20261029_UPBIT.md" in p for p in saved_files))
 
+    def test_upbit_scope_does_not_initialize_bithumb_resources(self):
+        """exchange_scope='upbit' 생성 시 BithumbAPI, 빗썸 OrderJournal, 빗썸 GroqProvider가 초기화되지 않아야 한다."""
+        from src.sheets.manual_position_collector import ManualPositionCollector
+
+        with (
+            patch("src.sheets.manual_position_collector.UpbitAPI") as mock_upbit_api,
+            patch("src.sheets.manual_position_collector.BithumbAPI") as mock_bithumb_api,
+            patch("src.sheets.manual_position_collector.OrderJournal") as mock_journal,
+            patch("dotenv.dotenv_values", return_value={
+                "UPBIT_ACCESS_KEY": "upbit-k",
+                "UPBIT_SECRET_KEY": "upbit-s",
+                "BITHUMB_ACCESS_KEY": "bithumb-k",
+                "BITHUMB_SECRET_KEY": "bithumb-s",
+            }),
+            patch("src.analysis_24h_generator.GroqProvider") as mock_groq,
+        ):
+            collector = ManualPositionCollector(exchange_scope="upbit")
+            self.assertIsNotNone(collector.upbit_api)
+            self.assertIsNone(collector.bithumb_api)
+            self.assertIsNotNone(collector.upbit_journal)
+            self.assertIsNone(collector.bithumb_journal)
+            mock_upbit_api.assert_called_once()
+            mock_bithumb_api.assert_not_called()
+            mock_journal.assert_called_once()
+            self.assertEqual(mock_journal.call_args.kwargs.get("exchange_scope"), "upbit")
+
+            mock_upbit_api.reset_mock()
+            mock_bithumb_api.reset_mock()
+            mock_journal.reset_mock()
+
+            gen = Analysis24hGenerator(exchange_scope="upbit", output_dir=self.temp_dir)
+            self.assertIsNotNone(gen.upbit_groq)
+            self.assertIsNone(gen.bithumb_groq)
+            mock_bithumb_api.assert_not_called()
+            mock_groq.assert_called_once_with(exchange_scope="upbit")
+            self.assertEqual(mock_journal.call_args.kwargs.get("exchange_scope"), "upbit")
+
+    def test_bithumb_and_all_scopes_preserve_expected_initialization(self):
+        """exchange_scope='bithumb'은 업비트를 제외하고, 기본 'all'은 두 거래소를 모두 초기화한다."""
+        from src.sheets.manual_position_collector import ManualPositionCollector
+
+        with (
+            patch("src.sheets.manual_position_collector.UpbitAPI") as mock_upbit_api,
+            patch("src.sheets.manual_position_collector.BithumbAPI") as mock_bithumb_api,
+            patch("src.sheets.manual_position_collector.OrderJournal") as mock_journal,
+            patch("dotenv.dotenv_values", return_value={
+                "UPBIT_ACCESS_KEY": "upbit-k",
+                "UPBIT_SECRET_KEY": "upbit-s",
+                "BITHUMB_ACCESS_KEY": "bithumb-k",
+                "BITHUMB_SECRET_KEY": "bithumb-s",
+            }),
+            patch("src.analysis_24h_generator.GroqProvider") as mock_groq,
+        ):
+            gen_bithumb = Analysis24hGenerator(exchange_scope="bithumb", output_dir=self.temp_dir)
+            self.assertIsNone(gen_bithumb.upbit_groq)
+            self.assertIsNotNone(gen_bithumb.bithumb_groq)
+            self.assertIsNone(gen_bithumb.collector.upbit_api)
+            self.assertIsNotNone(gen_bithumb.collector.bithumb_api)
+            self.assertIsNone(gen_bithumb.collector.upbit_journal)
+            self.assertIsNotNone(gen_bithumb.collector.bithumb_journal)
+            mock_upbit_api.assert_not_called()
+            mock_bithumb_api.assert_called_once()
+            mock_groq.assert_called_once_with(exchange_scope="bithumb")
+
+            mock_upbit_api.reset_mock()
+            mock_bithumb_api.reset_mock()
+            mock_journal.reset_mock()
+            mock_groq.reset_mock()
+
+            collector_all = ManualPositionCollector()
+            self.assertEqual(collector_all.exchange_scope, "all")
+            self.assertIsNotNone(collector_all.upbit_api)
+            self.assertIsNotNone(collector_all.bithumb_api)
+            self.assertIsNotNone(collector_all.upbit_journal)
+            self.assertIsNotNone(collector_all.bithumb_journal)
+            self.assertEqual(mock_journal.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

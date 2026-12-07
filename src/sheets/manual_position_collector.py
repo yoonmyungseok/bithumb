@@ -25,44 +25,55 @@ class ManualPositionCollector:
     def __init__(
         self,
         min_eval_krw: float = 1000.0,  # 1,000원 미만 극소액 먼지 코인은 제외
+        exchange_scope: str = "all",
     ):
         self.min_eval_krw = min_eval_krw
+        self.exchange_scope = str(exchange_scope or "all").strip().lower()
+        if self.exchange_scope not in ("all", "upbit", "bithumb"):
+            self.exchange_scope = "all"
+        use_upbit = self.exchange_scope in ("all", "upbit")
+        use_bithumb = self.exchange_scope in ("all", "bithumb")
+
         self.project_root = os.path.dirname(SRC_DIR)
         self.data_dir_bithumb = os.path.join(self.project_root, "data")
         self.data_dir_upbit = os.path.join(self.project_root, "data", "upbit")
 
-        # 거래소 API 클라이언트 초기화 (격리 유지)
+        # 거래소 API 클라이언트 및 주문 저널 초기화 (exchange_scope에 해당하는 거래소만 초기화해 격리 유지)
         self.upbit_api: UpbitAPI | None = None
         self.bithumb_api: BithumbAPI | None = None
+        self.upbit_journal: OrderJournal | None = None
+        self.bithumb_journal: OrderJournal | None = None
 
         from dotenv import dotenv_values
         common_env = dotenv_values(os.path.join(self.project_root, ".env"))
-        upbit_env = dotenv_values(os.path.join(self.project_root, ".env.upbit"))
-        bithumb_env = dotenv_values(os.path.join(self.project_root, ".env.bithumb"))
 
-        upbit_access = upbit_env.get("UPBIT_ACCESS_KEY") or common_env.get("UPBIT_ACCESS_KEY") or os.getenv("UPBIT_ACCESS_KEY", "")
-        upbit_secret = upbit_env.get("UPBIT_SECRET_KEY") or common_env.get("UPBIT_SECRET_KEY") or os.getenv("UPBIT_SECRET_KEY", "")
+        if use_upbit:
+            upbit_env = dotenv_values(os.path.join(self.project_root, ".env.upbit"))
+            upbit_access = upbit_env.get("UPBIT_ACCESS_KEY") or common_env.get("UPBIT_ACCESS_KEY") or os.getenv("UPBIT_ACCESS_KEY", "")
+            upbit_secret = upbit_env.get("UPBIT_SECRET_KEY") or common_env.get("UPBIT_SECRET_KEY") or os.getenv("UPBIT_SECRET_KEY", "")
 
-        if upbit_access and upbit_secret:
-            try:
-                self.upbit_api = UpbitAPI(access_key=upbit_access, secret_key=upbit_secret)
-                logger.info("[ManualPositionCollector] 업비트 API 클라이언트 연결 성공")
-            except Exception as e:
-                logger.warning(f"[ManualPositionCollector] 업비트 API 초기화 실패: {e}")
+            if upbit_access and upbit_secret:
+                try:
+                    self.upbit_api = UpbitAPI(access_key=upbit_access, secret_key=upbit_secret)
+                    logger.info("[ManualPositionCollector] 업비트 API 클라이언트 연결 성공")
+                except Exception as e:
+                    logger.warning(f"[ManualPositionCollector] 업비트 API 초기화 실패: {e}")
 
-        bithumb_access = bithumb_env.get("BITHUMB_ACCESS_KEY") or common_env.get("BITHUMB_ACCESS_KEY") or os.getenv("BITHUMB_ACCESS_KEY", "")
-        bithumb_secret = bithumb_env.get("BITHUMB_SECRET_KEY") or common_env.get("BITHUMB_SECRET_KEY") or os.getenv("BITHUMB_SECRET_KEY", "")
+            self.upbit_journal = OrderJournal(data_dir=self.data_dir_upbit, exchange_scope="upbit")
 
-        if bithumb_access and bithumb_secret:
-            try:
-                self.bithumb_api = BithumbAPI(access_key=bithumb_access, secret_key=bithumb_secret)
-                logger.info("[ManualPositionCollector] 빗썸 API 클라이언트 연결 성공")
-            except Exception as e:
-                logger.warning(f"[ManualPositionCollector] 빗썸 API 초기화 실패: {e}")
+        if use_bithumb:
+            bithumb_env = dotenv_values(os.path.join(self.project_root, ".env.bithumb"))
+            bithumb_access = bithumb_env.get("BITHUMB_ACCESS_KEY") or common_env.get("BITHUMB_ACCESS_KEY") or os.getenv("BITHUMB_ACCESS_KEY", "")
+            bithumb_secret = bithumb_env.get("BITHUMB_SECRET_KEY") or common_env.get("BITHUMB_SECRET_KEY") or os.getenv("BITHUMB_SECRET_KEY", "")
 
-        # 주문 저널 초기화 (봇 활성 포지션 감지용)
-        self.upbit_journal = OrderJournal(data_dir=self.data_dir_upbit, exchange_scope="upbit")
-        self.bithumb_journal = OrderJournal(data_dir=self.data_dir_bithumb, exchange_scope="bithumb")
+            if bithumb_access and bithumb_secret:
+                try:
+                    self.bithumb_api = BithumbAPI(access_key=bithumb_access, secret_key=bithumb_secret)
+                    logger.info("[ManualPositionCollector] 빗썸 API 클라이언트 연결 성공")
+                except Exception as e:
+                    logger.warning(f"[ManualPositionCollector] 빗썸 API 초기화 실패: {e}")
+
+            self.bithumb_journal = OrderJournal(data_dir=self.data_dir_bithumb, exchange_scope="bithumb")
 
     def collect_upbit_manual_positions(self) -> list[dict[str, Any]]:
         """업비트 수동 매수 포지션 수집."""
@@ -89,7 +100,7 @@ class ManualPositionCollector:
 
             market = f"KRW-{curr_upper}"
             # 봇이 관리 중인 포지션인지 저널로 확인 (봇 포지션이면 제외)
-            if self.upbit_journal.has_active_bot_position(market):
+            if self.upbit_journal and self.upbit_journal.has_active_bot_position(market):
                 logger.debug(f"[Upbit] {market}은 봇 관리 포지션이므로 수동 목록에서 제외합니다.")
                 continue
 
@@ -157,7 +168,7 @@ class ManualPositionCollector:
 
             market = f"KRW-{curr_upper}"
             # 봇이 관리 중인 포지션인지 저널로 확인 (봇 포지션이면 제외)
-            if self.bithumb_journal.has_active_bot_position(market):
+            if self.bithumb_journal and self.bithumb_journal.has_active_bot_position(market):
                 logger.debug(f"[Bithumb] {market}은 봇 관리 포지션이므로 수동 목록에서 제외합니다.")
                 continue
 

@@ -401,7 +401,10 @@ class BithumbGeminiProviderTests(unittest.TestCase):
 
         provider = BithumbGeminiProvider("bithumb-only-key")
         self.assertEqual(provider.models_for("trading"), ["gemini-3.5-flash-lite", "gemini-4-hydrogen"])
-        self.assertEqual(provider.models_for("macro")[0], "gemini-4-hydrogen")
+        # macro는 503·타임아웃 빈발 모델(gemini-4-hydrogen)을 후순위로 배치해 3.8-flash가 최우선 시도된다.
+        macro_discovered = provider.models_for("macro")
+        self.assertEqual(macro_discovered[0], "gemini-3.8-flash")
+        self.assertIn("gemini-4-hydrogen", macro_discovered)
         self.assertEqual(provider.models_for("briefing")[0], "gemini-4-hydrogen")
 
         result = provider.complete_json(

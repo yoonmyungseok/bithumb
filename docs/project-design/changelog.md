@@ -2,6 +2,19 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-07 업비트 운영 로그 결함 3건 수정 (WebSocket 백오프 초기화·Gemini `macro_regime` 폴백·24h 보고서 거래소 격리)
+
+- **Public WebSocket 재연결 백오프 초기화 (`src/base_websocket.py`)**:
+  - `BasePublicWebSocketClient`의 `retry_delay`를 인스턴스 상태(`self._retry_delay = 2`)로 승격하고, 연결 수립(`_on_open`) 시 `2초`로 리셋하도록 수정해 장시간 정상 스트리밍 후 단절 시 `60초` 대기에 영구 고착되던 버그를 제거했다. 연결 직후 연속 실패 시에는 기존 지수 백오프(`2s -> 4s -> ... -> 60s`)를 유지한다.
+- **Gemini `macro_regime` 폴백 시간 예산 및 모델 우선순위 조정 (`src/gemini_analyzer.py`, `src/ai_provider.py`)**:
+  - `_sync_diagnose_macro_regime()`의 단일 모델 호출 `timeout`을 `15.0`초에서 `8.0`초로 단축하고, `BaseGeminiProvider.complete_json()`의 `macro_regime` 전체 폴백 예산을 `max(timeout * 3.5, 28.0)`(=28초)으로 조정해 상위 2개 모델이 연속 타임아웃·503에 걸려도 3~4순위 정상 모델까지 폴백 도달하도록 개선했다.
+  - `BaseGeminiProvider.MACRO_FALLBACK_MODELS`와 `GeminiAnalyzer.MACRO_FALLBACK_MODELS`에서 503·타임아웃이 빈발하는 `gemini-4-hydrogen`을 후순위로 배치하고 `gemini-3.8-flash` 및 Flash-Lite 계열이 먼저 시도되도록 조정했다(`TRADING_MODELS`의 신규 BUY fail-closed 정책 및 거래소 격리 쿨다운은 유지).
+- **업비트 `Analysis24hGenerator` 거래소 격리 (`src/sheets/manual_position_collector.py`, `src/analysis_24h_generator.py`)**:
+  - `ManualPositionCollector.__init__`에 `exchange_scope: str = "all"` 인자를 추가(기본 `"all"` 하위 호환)해 지정된 거래소의 API 클라이언트와 `OrderJournal`만 초기화하도록 분리했다.
+  - `Analysis24hGenerator.__init__`에서 `ManualPositionCollector(..., exchange_scope=self.exchange_scope)`를 전달하고, `GroqProvider`도 `self.exchange_scope`에 해당하는 거래소만 초기화해 업비트 봇 실행 시 빗썸 저널(`PENDING` 경고)·키가 혼합 초기화되던 문제를 제거했다.
+- **단위 테스트 (`tests/test_base_websocket_backoff.py`, `tests/test_macro_regime_timeout_safety.py`, `tests/test_analysis_24h_generator.py`, `tests/test_bithumb_gemini_provider.py`)**:
+  - Public WebSocket 연결 성공 후 백오프 2초 초기화 및 연속 실패 시 60초 상한 지수 증가, `macro_regime` 2회 연속 장애 후 3순위 모델 도달, `exchange_scope`별 API·저널·GroqProvider 격리 초기화 검증 테스트를 추가·갱신했다.
+
 ## 2026-12-07 전 영역 안전성·AI 텔레메트리·웹 보안·DB 최적화·위생 개선
 
 - **트레이딩 코어·주문 안전성 (`src/trading_runtime.py`, `src/realtime_engine.py`, `src/risk_manager.py`, `src/order_safety/`, `src/runtime/`)**:

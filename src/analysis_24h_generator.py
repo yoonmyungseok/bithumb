@@ -51,13 +51,20 @@ class Analysis24hGenerator:
         self.output_dir = os.path.abspath(output_dir or os.path.join(PROJECT_ROOT, "24h"))
         os.makedirs(self.output_dir, exist_ok=True)
 
-        self.collector = ManualPositionCollector(min_eval_krw=min_eval_krw)
+        self.collector = ManualPositionCollector(
+            min_eval_krw=min_eval_krw,
+            exchange_scope=self.exchange_scope,
+        )
 
-        # 거래소별 Groq Provider 분리 초기화 (격리 보장)
-        self.upbit_groq = GroqProvider(exchange_scope="upbit")
-        self.bithumb_groq = GroqProvider(exchange_scope="bithumb")
+        # 거래소별 Groq Provider 분리 초기화 (exchange_scope에 해당하는 거래소만 초기화해 격리 보장)
+        self.upbit_groq: GroqProvider | None = (
+            GroqProvider(exchange_scope="upbit") if self.exchange_scope in ("all", "upbit") else None
+        )
+        self.bithumb_groq: GroqProvider | None = (
+            GroqProvider(exchange_scope="bithumb") if self.exchange_scope in ("all", "bithumb") else None
+        )
 
-    def _get_groq_provider(self, exchange: str) -> GroqProvider:
+    def _get_groq_provider(self, exchange: str) -> GroqProvider | None:
         """거래소에 맞는 격리된 Groq Provider 반환."""
         if str(exchange).upper() == "UPBIT":
             return self.upbit_groq
@@ -362,6 +369,9 @@ class Analysis24hGenerator:
         def _try_groq() -> bool:
             nonlocal raw_content, used_source, used_model, used_latency
             provider = self._get_groq_provider(exchange)
+            if provider is None:
+                logger.warning(f"[{exchange}] {currency} 대상 거래소의 Groq Provider가 초기화되지 않았습니다.")
+                return False
             logger.info(f"[{exchange}] {currency} Groq API 분석 요청 시작...")
             result = provider.complete_text(
                 prompt=user_prompt,

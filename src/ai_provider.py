@@ -832,8 +832,8 @@ class BaseGeminiProvider:
         "gemini-4-hydrogen",
     ]
     TRADING_MODEL = TRADING_MODELS[0]
+    # 거시 레짐은 503·타임아웃 빈발 모델(gemini-4-hydrogen)을 후순위로 내려 3.8-flash 계열과 Flash-Lite 폴백 도달률을 높인다.
     MACRO_FALLBACK_MODELS = [
-        "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.7-flash",
         "gemini-3.6-flash",
@@ -841,6 +841,7 @@ class BaseGeminiProvider:
         "gemini-3-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-4-hydrogen",
     ]
     BRIEFING_FALLBACK_MODELS = [
         "gemini-4-hydrogen",
@@ -1212,7 +1213,9 @@ class BaseGeminiProvider:
         last_result = ProviderResult(None, models[0], "configuration")
         is_emergency = "holding" in context or "emergency" in context
         failed_models: list[str] = []
-        deadline = time.monotonic() + max(float(timeout) * 2.0, 22.0)
+        # macro_regime은 단일 타임아웃(8초) 대비 28초 예산을 확보해 3~4순위 폴백 모델까지 도달을 보장한다.
+        budget_seconds = max(float(timeout) * 3.5, 28.0) if context == "macro_regime" else max(float(timeout) * 2.0, 22.0)
+        deadline = time.monotonic() + budget_seconds
         for model in models:
             if time.monotonic() >= deadline and failed_models:
                 logger.warning("[%s] Gemini 폴백 시간 예산 초과로 잔여 모델 시도 중단 (%s)", self.exchange, context)
@@ -1335,7 +1338,9 @@ class BaseGeminiProvider:
         last_error_code = ""
 
         system_instruction = self.BRIEFING_SYSTEM_INSTRUCTION if "briefing" in context else self.SYSTEM_INSTRUCTION
-        deadline = time.monotonic() + max(float(timeout) * 2.0, 22.0)
+        # macro_regime은 단일 타임아웃(8초) 대비 28초 예산을 확보해 3~4순위 폴백 모델까지 도달을 보장한다.
+        budget_seconds = max(float(timeout) * 3.5, 28.0) if context == "macro_regime" else max(float(timeout) * 2.0, 22.0)
+        deadline = time.monotonic() + budget_seconds
         attempted_count = 0
 
         for model in models:

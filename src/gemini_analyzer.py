@@ -123,9 +123,8 @@ class GeminiAnalyzer:
         "gemini-3.1-flash-lite",
     ]
 
-    # 거시 레짐(Macro Regime) 정밀 진단 전용 Fallback 모델 (Hydrogen/일반 Flash 최우선 ➜ 쿼터 소진/장애 시 Flash-Lite 순차 폴백)
+    # 거시 레짐(Macro Regime) 정밀 진단 전용 Fallback 모델 (안정 응답 Flash 우선 ➜ Flash-Lite 순차 폴백, 503·타임아웃 빈발 모델 후순위)
     MACRO_FALLBACK_MODELS: ClassVar[list[str]] = [
-        "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.7-flash",
         "gemini-3.6-flash",
@@ -133,6 +132,7 @@ class GeminiAnalyzer:
         "gemini-3-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-4-hydrogen",
     ]
 
     # 동적 감지된 모델 캐시 및 TTL (6시간)
@@ -1942,7 +1942,8 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
             parsed = self._call_gemini_json(
                 prompt,
                 candidate_models=macro_models,
-                timeout=15.0,
+                # 단일 모델 타임아웃을 8초로 제한해 28초 폴백 예산 내 3~4순위 모델까지 도달하도록 보장한다.
+                timeout=8.0,
                 schema=MACRO_JSON_SCHEMA,
                 context="macro_regime",
                 schema_name=f"{getattr(self.provider, 'exchange', 'bithumb')}_macro_result",

@@ -150,6 +150,62 @@ class MacroRegimeTimeoutSafetyTests(unittest.TestCase):
         # 순차 폴백 목록에 flash-lite가 포함되어 타임아웃 연쇄 발생을 방지
         self.assertTrue(any("flash-lite" in m for m in candidates))
 
+    @patch("ai_provider.requests.post")
+    def test_macro_regime_reaches_third_model_within_budget_after_two_failures(self, mock_post):
+        """상위 2개 모델이 타임아웃과 503으로 연속 실패해도 폴백 시간 예산 내에 3순위 모델에 도달해 정상 JSON 응답을 반환한다."""
+        import requests
+
+        resp_503 = MagicMock(status_code=503, text="Service Unavailable")
+        resp_503.json.return_value = {"error": {"code": 503, "message": "Service Unavailable", "status": "UNAVAILABLE"}}
+
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "text": '{"regime": "NORMAL", "risk_score": 38, "recommended_cash_ratio": 0.3, "summary": "3순위 폴백 정상 응답", "action_guideline": "표준 매매 유지"}'
+                    }]
+                }
+            }]
+        }
+
+        # 1순위 타임아웃, 2순위 503, 3순위 정상 응답
+        mock_post.side_effect = [
+            requests.exceptions.Timeout("first model timeout"),
+            resp_503,
+            ok_resp,
+        ]
+
+        # time.monotonic을 가짜로 진행시켜 1순위가 8초, 2순위가 2초를 소비해도 28초 예산 내 3순위에 도달함을 검증
+        monotonic_values = iter([100.0, 100.0, 108.0, 108.0, 108.0, 110.0, 110.0, 110.0, 111.0])
+        with patch("ai_provider.time.monotonic", side_effect=lambda: next(monotonic_values, 112.0)):
+            provider = GeminiProvider("upbit-test-key")
+            result = provider.complete_json(
+                "거시 진단 프롬프트",
+                ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
+                MACRO_JSON_SCHEMA,
+                context="macro_regime",
+                timeout=8.0,
+                max_tokens=500,
+            )
+
+        self.assertIsNotNone(result.value)
+        self.assertEqual(result.model, "gemini-3.6-flash")
+        self.assertEqual(result.value["regime"], "NORMAL")
+        self.assertEqual(mock_post.call_count, 3)
+
+    def test_macro_fallback_models_deprioritize_hydrogen(self):
+        """MACRO_FALLBACK_MODELS에서 장애 빈발 모델(gemini-4-hydrogen)은 안정 Flash 및 Flash-Lite보다 후순위에 배치된다."""
+        from ai_provider import BaseGeminiProvider
+        self.assertLess(
+            BaseGeminiProvider.MACRO_FALLBACK_MODELS.index("gemini-3.8-flash"),
+            BaseGeminiProvider.MACRO_FALLBACK_MODELS.index("gemini-4-hydrogen"),
+        )
+        self.assertLess(
+            GeminiAnalyzer.MACRO_FALLBACK_MODELS.index("gemini-3.8-flash"),
+            GeminiAnalyzer.MACRO_FALLBACK_MODELS.index("gemini-4-hydrogen"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
