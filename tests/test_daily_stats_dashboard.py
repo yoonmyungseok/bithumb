@@ -154,7 +154,8 @@ class TestDailyStatsDashboard(unittest.TestCase):
 
     def test_unified_dashboard_aggregation(self):
         """UnifiedDashboardServer가 빗썸과 업비트의 일별 통계를 combined에 정확히 합산하는지 검증."""
-        server = UnifiedDashboardServer()
+        # 실행 환경의 활성 거래소 설정과 무관하게 두 거래소 합계를 검증한다.
+        server = UnifiedDashboardServer(enabled_exchanges=["bithumb", "upbit"])
 
         bithumb_sample = {
             "online": True,

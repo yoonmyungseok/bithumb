@@ -35,6 +35,103 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
                     return self.app_js_content[idx : i + 1]
         raise ValueError(f"Braces not closed for {func_name}")
 
+    def test_strategy_analytics_rejects_wrong_exchange_and_failed_response(self):
+        """전략 진단은 잘못된 거래소나 조회 실패의 결과를 화면에 노출하지 않는다."""
+        func = "async " + self._extract_function("fetchStrategyAnalytics")
+        script = f"""
+        const assert = require('node:assert/strict');
+        const state = {{ activeExchange: 'upbit', defaultExchange: 'upbit', isAnalyticsLoading: false }};
+        const exchangeNames = {{ upbit: '업비트', bithumb: '빗썸' }};
+        const status = {{ textContent: '' }};
+        const makeSection = () => {{ const section = {{ hidden: false }}; section.classList = {{ add() {{ section.hidden = true; }}, toggle(_, value) {{ section.hidden = value; }} }}; return section; }};
+        const funnelSection = makeSection();
+        const kpiSection = makeSection();
+        const document = {{ getElementById: () => status, querySelectorAll: selector => selector.includes('analytics-funnel') ? [funnelSection] : selector.includes('analytics-kpi') ? [kpiSection] : [funnelSection, kpiSection] }};
+        const getApiBaseUrl = () => '';
+        const formatStatusTime = () => '시각';
+        let renders = [];
+        const renderStrategyAnalytics = (f, k) => renders.push([f, k]);
+        let exchange = 'upbit';
+        let ok = true;
+        let failKpi = false;
+        const fetch = async url => ({{ ok: ok && !(failKpi && url.includes('/kpi?')), json: async () => ({{ exchange, success: true, generated_at: 1 }}) }});
+        {func}
+        (async () => {{
+          await fetchStrategyAnalytics(14);
+          assert.equal(funnelSection.hidden, false);
+          assert.equal(kpiSection.hidden, false);
+          assert.match(status.textContent, /업비트.*최근 14일/);
+          failKpi = true;
+          await fetchStrategyAnalytics(14);
+          assert.equal(funnelSection.hidden, false);
+          assert.equal(kpiSection.hidden, true);
+          assert.match(status.textContent, /KPI 조회 실패/);
+          failKpi = false;
+          exchange = 'bithumb';
+          await fetchStrategyAnalytics(14);
+          assert.equal(funnelSection.hidden, true);
+          assert.equal(kpiSection.hidden, true);
+          assert.match(status.textContent, /확인 불가/);
+          ok = false;
+          await fetchStrategyAnalytics(14);
+          assert.equal(funnelSection.hidden, true);
+          assert.deepEqual(renders.at(-1), [{{}}, {{}}]);
+        }})().catch(err => {{ console.error(err); process.exit(1); }});
+        """
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_order_journal_shows_exchange_and_observation_boundary(self):
+        """통합 주문의 출처와 미확정·누락 수량을 구분해 표시한다."""
+        funcs = "\n".join(self._extract_function(name) for name in (
+            "escapeHtml", "formatExchangeScopeLabel", "formatOrderStatusBadge",
+            "getOrderLifecycle", "renderOrderProgress", "renderOrderJournalTable",
+        ))
+        script = f"""
+        const assert = require('node:assert/strict');
+        const state = {{ activeExchange: 'combined', journalFilter: '' }};
+        const tbody = {{ innerHTML: '' }};
+        const document = {{ getElementById: () => tbody }};
+        const isWithinLast24Hours = () => true;
+        const formatOrderTime = () => '시각';
+        const formatPrice = () => '0';
+        const formatKrw = () => '0';
+        {funcs}
+        renderOrderJournalTable([
+          {{ exchange: 'bithumb', market: 'KRW-BTC', side: 'bid', status: 'ACKNOWLEDGED', timestamp: 'now' }},
+          {{ exchange: 'upbit', market: 'KRW-BTC', side: 'ask', status: 'PARTIALLY_FILLED', executed_volume: 0.5, timestamp: 'now' }},
+          {{ market: 'KRW-BTC', status: '<img>', timestamp: 'now' }}
+        ]);
+        assert.match(tbody.innerHTML, /빗썸/);
+        assert.match(tbody.innerHTML, /업비트/);
+        assert.match(tbody.innerHTML, /거래소 확인 불가/);
+        assert.match(tbody.innerHTML, /방향 확인 불가/);
+        assert.match(tbody.innerHTML, /보고 체결량 확인 불가/);
+        assert.match(tbody.innerHTML, /부분 체결 관측/);
+        assert.match(tbody.innerHTML, /REST 주문 대사 기준/);
+        assert.ok(!tbody.innerHTML.includes('<img>'));
+        """
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_action_result_distinguishes_each_exchange_and_unknown(self):
+        """최상위 성공 응답과 개별 거래소 실패·누락을 구분한다."""
+        func = self._extract_function("formatActionResult")
+        script = f"""
+        const assert = require('node:assert/strict');
+        {func}
+        const result = {{ success: true, results: {{ bithumb: {{ success: true }}, upbit: {{ success: false }} }} }};
+        const mixed = formatActionResult(result, 'all', ['bithumb', 'upbit'], true);
+        assert.match(mixed, /빗썸: 명령 응답 수신/);
+        assert.match(mixed, /업비트: 오류 응답/);
+        assert.match(mixed, /REST 대사/);
+        assert.match(formatActionResult({{ results: {{}} }}, 'upbit', ['upbit'], true), /응답 확인 불가/);
+        assert.match(formatActionResult({{ success: true }}, 'upbit', ['upbit'], false), /오류 응답/);
+        assert.match(formatActionResult({{ success: true }}, 'upbit', ['upbit'], true), /명령 응답 수신/);
+        """
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_status_snapshot_isolation_and_observation(self):
         """개별 거래소, 누락 응답, 조회 실패와 복구의 안전 상태를 검증한다."""
         funcs = "\n".join(self._extract_function(name) for name in (
@@ -284,7 +381,8 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         self.assertEqual(results["urgent"]["label"], "즉시 확인")
         self.assertEqual(results["observe"]["label"], "관찰")
         self.assertIn("체결 아님", results["ack"]["label"])
-        self.assertIn("체결 확정", results["filled"]["label"])
+        self.assertIn("상태 보고", results["filled"]["label"])
+        self.assertIn("REST 대사 확인", results["filled"]["detail"])
         self.assertEqual(results["blocked"]["label"], "전역 차단")
         self.assertEqual(results["market_blocked"]["label"], "체결 대사 대기")
         self.assertEqual(results["other_market_eligible"]["label"], "진입 검토 가능")
@@ -496,6 +594,7 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         func_render_priority = self._extract_function("renderPositionOperationalPriority")
         func_get_priority = self._extract_function("getPositionOperationalPriority")
         func_format_hold_sec = self._extract_function("formatHoldSeconds")
+        func_escape_html = self._extract_function("escapeHtml")
         func_render_pos = self._extract_function("renderPositionsTable")
 
         js_code = f"""
@@ -516,6 +615,7 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         {func_render_risk}
         {func_render_priority}
         {func_get_priority}
+        {func_escape_html}
         {func_render_pos}
 
         const positions = [
@@ -693,7 +793,7 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         self.assertIn("sm:grid-cols-3", html)
         self.assertIn('id="local_llm_panel"', html)
         self.assertLess(html.index('id="api_usage_panel"'), html.index('id="local_llm_panel"'))
-        self.assertLess(html.index('id="local_llm_panel"'), html.index('id="safety_panel"'))
+        self.assertLess(html.index('id="safety_panel"'), html.index('id="api_usage_panel"'))
         self.assertIn('id="local_llm_health_badge"', html)
         self.assertIn('id="local_llm_total_calls"', html)
         self.assertIn('id="local_llm_avg_latency"', html)

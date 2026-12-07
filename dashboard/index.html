@@ -88,19 +88,19 @@
 
         <!-- Quick Remote Actions -->
         <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <button onclick="window.openConfigModal()" title="공통 설정" class="px-3 sm:px-3.5 py-2 min-h-[38px] bg-indigo-600 hover:bg-indigo-700 font-bold rounded-xl text-xs sm:text-sm text-white shadow-lg shadow-indigo-600/30 transition active:scale-95 flex items-center justify-center gap-1.5">
+          <button onclick="window.openConfigModal()" title="공통 설정" aria-label="공통 설정" class="px-3 sm:px-3.5 py-2 min-h-[38px] bg-indigo-600 hover:bg-indigo-700 font-bold rounded-xl text-xs sm:text-sm text-white shadow-lg shadow-indigo-600/30 transition active:scale-95 flex items-center justify-center gap-1.5">
             <span>⚙️</span>
             <span class="hidden sm:inline">공통 설정</span>
           </button>
-          <button onclick="window.triggerAction('panic')" title="긴급 전량 매도" class="px-3 sm:px-3.5 py-2 min-h-[38px] bg-rose-600 hover:bg-rose-700 font-bold rounded-xl text-xs sm:text-sm text-white shadow-lg shadow-rose-600/30 transition active:scale-95 flex items-center justify-center gap-1.5 ring-1 ring-rose-400/30">
+          <button onclick="window.triggerAction('panic')" title="긴급 전량 매도" aria-label="긴급 전량 매도" class="px-3 sm:px-3.5 py-2 min-h-[38px] bg-rose-600 hover:bg-rose-700 font-bold rounded-xl text-xs sm:text-sm text-white shadow-lg shadow-rose-600/30 transition active:scale-95 flex items-center justify-center gap-1.5 ring-1 ring-rose-400/30">
             <span>🚨</span>
             <span class="hidden sm:inline">긴급 전량 매도</span>
           </button>
-          <button onclick="window.triggerAction('pause')" title="신규 매수만 중지 (기존 포지션 손절·익절 보호 유지)" class="px-3 sm:px-3.5 py-2 min-h-[38px] bg-amber-600 hover:bg-amber-700 font-bold rounded-xl text-xs sm:text-sm text-white shadow-lg shadow-amber-600/30 transition active:scale-95 flex items-center justify-center gap-1.5">
+          <button onclick="window.triggerAction('pause')" title="신규 매수만 중지 (기존 포지션 손절·익절 보호 유지)" aria-label="신규 매수 중지" class="px-3 sm:px-3.5 py-2 min-h-[38px] bg-amber-600 hover:bg-amber-700 font-bold rounded-xl text-xs sm:text-sm text-white shadow-lg shadow-amber-600/30 transition active:scale-95 flex items-center justify-center gap-1.5">
             <span>⏸️</span>
             <span class="hidden sm:inline">신규매수 중지</span>
           </button>
-          <button onclick="window.triggerAction('resume')" title="재개" class="px-3 sm:px-3.5 py-2 min-h-[38px] bg-emerald-600 hover:bg-emerald-700 font-bold rounded-xl text-xs sm:text-sm text-white shadow-lg shadow-emerald-600/30 transition active:scale-95 flex items-center justify-center gap-1.5">
+          <button onclick="window.triggerAction('resume')" title="재개" aria-label="신규 매수 재개" class="px-3 sm:px-3.5 py-2 min-h-[38px] bg-emerald-600 hover:bg-emerald-700 font-bold rounded-xl text-xs sm:text-sm text-white shadow-lg shadow-emerald-600/30 transition active:scale-95 flex items-center justify-center gap-1.5">
             <span>▶️</span>
             <span class="hidden sm:inline">재개</span>
           </button>
@@ -116,6 +116,35 @@
       </div>
       <!-- 조회 전에는 예시 숫자와 다른 탭에서 표시했던 데이터를 노출하지 않는다. -->
       <div id="dashboard-snapshot" class="hidden space-y-4 sm:space-y-6">
+    <!-- 신규 매수와 기존 포지션 보호를 분리해 보여 주는 실거래 안전 관제 영역 -->
+    <section id="safety_panel" class="card-glass p-4 border border-slate-700/80" aria-live="polite">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-w-0">
+          <h2 class="text-sm sm:text-base font-bold text-white flex items-center shrink-0"><span class="mr-1.5">🛡️</span>실거래 안전 상태</h2>
+          <p id="safety_summary" class="text-[11px] text-slate-400 truncate">안전 상태를 확인 중입니다.</p>
+        </div>
+        <span id="entry_ready_badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-700 text-slate-300 shrink-0">확인 중</span>
+      </div>
+      <div id="safety_alert_banner" class="hidden mb-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200"></div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2">
+          <div class="text-[11px] text-slate-400 mb-0.5">신규 매수 차단 사유</div>
+          <ul id="entry_block_reasons" class="space-y-0.5 text-slate-200 max-h-12 overflow-y-auto text-[11px]"><li>상태 수신 대기</li></ul>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2">
+          <div class="text-[11px] text-slate-400 mb-0.5">주문 상태 집계</div>
+          <div id="order_status_counts" class="text-slate-200 text-[11px]">상태 수신 대기</div>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2">
+          <div class="text-[11px] text-slate-400 mb-0.5">신규상장 운영 슬롯</div>
+          <div id="new_listing_slot_status" class="text-amber-200 text-[11px]">슬롯 상태 수신 대기</div>
+        </div>
+      </div>
+      <p class="text-[11px] text-slate-400 mt-2">손절 검사 관측은 매도 주문이나 체결을 보장하지 않습니다.</p>
+      <!-- 통합 화면에서는 거래소별 원인을 분리해, 한쪽 장애를 다른 거래소 문제로 오인하지 않게 한다. -->
+      <div id="safety_exchange_detail" class="grid grid-cols-1 md:grid-cols-2 gap-2 mt-2" aria-label="거래소별 안전 상태"></div>
+    </section>
+
       <!-- Macro Market Intelligence Card (Groq AI) -->
     <div class="card-glass" id="market_intelligence_card" style="margin-bottom: 15px;">
       <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
@@ -156,10 +185,11 @@
       <!-- Card 1: Total Equity -->
       <div class="card-glass p-5">
         <div class="text-xs text-slate-400 uppercase font-semibold tracking-wider flex justify-between items-center">
-          <span>총 평가 자산</span>
+          <span>봇 운용 평가 자산</span>
           <span class="text-blue-400 text-sm">💰</span>
         </div>
         <div id="total_equity" class="text-2xl font-bold text-white mt-1">- 원</div>
+        <p id="equity_scope_warning" class="hidden text-xs text-amber-300 mt-2" role="status"></p>
         <div class="text-xs text-emerald-400 mt-2 flex items-center justify-between">
           <span>가용 원화</span>
           <span id="krw_avail" class="font-medium">- 원</span>
@@ -173,10 +203,11 @@
       <!-- Card 2: Daily PnL -->
       <div class="card-glass p-5">
         <div class="text-xs text-slate-400 uppercase font-semibold tracking-wider flex justify-between items-center">
-          <span>금일 자산 변동 (평가손익)</span>
+          <span>금일 자산 변동</span>
           <span class="text-indigo-400 text-sm">📊</span>
         </div>
         <div id="daily_pnl" class="text-2xl font-bold text-white mt-1">- 원 (0.00%)</div>
+        <p class="text-[11px] text-slate-400 mt-1">봇 평가 자산 − 일일 기준 자산. 평가 변동과 기준 자산 보정의 영향을 받으며 실현 손익과 다릅니다.</p>
         <div class="text-xs text-slate-400 mt-2 flex items-center justify-between">
           <span>기준 자산</span>
           <span id="start_equity" class="font-medium">- 원</span>
@@ -210,7 +241,7 @@
       </div>
     </div>
 
-    <!-- 단일 거래소 모드에서는 왼쪽(API 사용량, 50%)과 오른쪽(로컬 LLM + 실거래 안전 상태, 50%)을 나란히 배치한다. -->
+    <!-- 단일 거래소 모드에서는 API 사용량과 로컬 LLM 상태를 나란히 배치한다. -->
     <div id="safety_api_layout" class="space-y-4 sm:space-y-6">
 
     <!-- API 일일 사용량 & 쿼터 모니터링 영역 -->
@@ -374,7 +405,7 @@
       </div>
     </section>
 
-    <!-- 오른쪽 칼럼: 로컬 LLM 모니터링(상) + 실거래 안전 상태(하) -->
+    <!-- 오른쪽 칼럼: 공용 로컬 LLM 모니터링 -->
     <div id="right_llm_safety_col" class="flex flex-col gap-4">
     <!-- 로컬 LLM(Ollama) 일일 사용량 및 모니터링 카드 섹션 -->
     <section id="local_llm_panel" class="card-glass p-4 border border-slate-700/80" aria-live="polite">
@@ -469,33 +500,6 @@
       </div>
     </section>
 
-    <!-- 신규 매수와 기존 포지션 보호를 분리해 보여 주는 실거래 안전 관제 영역 -->
-    <section id="safety_panel" class="card-glass p-4 border border-slate-700/80" aria-live="polite">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-w-0">
-          <h2 class="text-sm sm:text-base font-bold text-white flex items-center shrink-0"><span class="mr-1.5">🛡️</span>실거래 안전 상태</h2>
-          <p id="safety_summary" class="text-[11px] text-slate-400 truncate">안전 상태를 확인 중입니다.</p>
-        </div>
-        <span id="entry_ready_badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-700 text-slate-300 shrink-0">확인 중</span>
-      </div>
-      <div id="safety_alert_banner" class="hidden mb-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200"></div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2">
-          <div class="text-[11px] text-slate-400 mb-0.5">신규 매수 차단 사유</div>
-          <ul id="entry_block_reasons" class="space-y-0.5 text-slate-200 max-h-12 overflow-y-auto text-[11px]"><li>상태 수신 대기</li></ul>
-        </div>
-        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2">
-          <div class="text-[11px] text-slate-400 mb-0.5">주문 상태 집계</div>
-          <div id="order_status_counts" class="text-slate-200 text-[11px]">상태 수신 대기</div>
-        </div>
-        <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-2">
-          <div class="text-[11px] text-slate-400 mb-0.5">신규상장 운영 슬롯</div>
-          <div id="new_listing_slot_status" class="text-amber-200 text-[11px]">슬롯 상태 수신 대기</div>
-        </div>
-      </div>
-      <!-- 통합 화면에서는 거래소별 원인을 분리해, 한쪽 장애를 다른 거래소 문제로 오인하지 않게 한다. -->
-      <div id="safety_exchange_detail" class="grid grid-cols-1 md:grid-cols-2 gap-2 mt-2" aria-label="거래소별 안전 상태"></div>
-    </section>
     </div>
     </div>
 
@@ -550,6 +554,7 @@
             <span class="mr-2">📊</span> 현재 보유 포지션 및 실시간 AI 퀀트 전략
           </h2>
           <p class="text-xs text-slate-400 mt-0.5">보유 중인 코인의 목표가, 손절가, 3단계 익절 락인 및 가속 트레일링 현황</p>
+          <p class="text-xs text-amber-300 mt-1">상단 안전 패널의 손절 검사는 전체 관측 수입니다. 종목별 검사 여부나 매도 체결은 이 목록만으로 확인할 수 없습니다.</p>
         </div>
         <div class="text-xs text-slate-400">
           💡 종목명을 클릭하면 <strong class="text-blue-400">실시간 TradingView 차트</strong>가 팝업됩니다.
@@ -671,7 +676,7 @@
           <h2 class="text-base sm:text-lg font-bold text-white flex items-center">
             <span class="mr-2">📅</span> 일일 자산 변동 및 성과 이력 (Daily Performance History)
           </h2>
-          <p class="text-xs text-slate-400 mt-0.5">DB에 영구 기록된 일자별 기준 자산, 실현 손익, 수익률 및 당일 승률 추이</p>
+          <p class="text-xs text-slate-400 mt-0.5">일일 통계 DB와 현재 봇 상태 기준 · 최근 14일 · 확정 체결 저널 기반 성과와 집계 범위가 다를 수 있습니다.</p>
         </div>
         <div class="text-xs text-slate-400 mt-2 sm:mt-0">
           <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[11px]">최근 14일 기록</span>
@@ -788,7 +793,7 @@
             <span class="absolute right-2 top-1 text-slate-500 text-xs">🔍</span>
           </div>
         </div>
-        <p class="text-[11px] text-slate-500 mb-3">최근 24시간 주문 내역입니다. 접수 및 Private WebSocket 이벤트는 관측 정보입니다. 체결과 포지션 반영은 REST 주문 대사에서 체결량·잔량·평균 체결가·수수료를 검증한 뒤 확정합니다.</p>
+        <p class="text-[11px] text-slate-400 mb-3">거래소별 최근 주문 최대 10건 중 최근 24시간 기록만 표시하므로 전체 내역이 아닙니다. 접수·미체결·부분 체결 및 Private WebSocket 이벤트는 관측 정보입니다. 체결과 포지션 반영은 REST 주문 대사에서 체결량·잔량·평균 체결가·수수료를 검증한 뒤 확정합니다.</p>
         <div class="table-scroll-order-journal overflow-x-auto rounded-xl border border-slate-800/80" aria-label="실시간 주문 저널 목록">
           <table class="w-full text-left text-xs text-slate-300">
             <thead class="bg-slate-800/80 text-slate-400 uppercase">
@@ -1125,6 +1130,8 @@
 
     <!-- Strategy Analytics View Container (진입 필터 병목 퍼널 & 장기 KPI) -->
     <div id="view-analytics" class="space-y-4 sm:space-y-6 hidden">
+      <div id="analytics-status" role="status" class="rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-slate-300">전략 진단 조회 대기</div>
+      <p class="text-xs text-slate-400">빈 결과는 기록 부재와 원천 조회 실패를 구분할 수 없습니다. 거래소별 기록과 DB 상태를 확인하세요.</p>
       <div class="card-glass p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2 sm:gap-3">
           <button onclick="window.switchView('dashboard')" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white transition inline-flex items-center gap-1.5 shadow-sm border border-slate-700">
@@ -1150,12 +1157,12 @@
       </div>
 
       <!-- Row 1: 진입 필터 병목 퍼널 + 세부 차단 사유 TOP 10 -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+      <div class="analytics-result analytics-funnel hidden grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
         <div class="card-glass p-5 space-y-4">
           <div class="flex items-center justify-between">
             <div>
               <h2 class="text-base font-bold text-white flex items-center gap-2"><span>🔍</span>진입 필터 병목 퍼널</h2>
-              <p class="text-xs text-slate-400 mt-0.5">후보 스캔부터 최종 매수 승인까지 단계별 통과율</p>
+              <p class="text-xs text-slate-400 mt-0.5">기록된 사유를 분류한 추정치이며 매수 승인·제출은 체결이 아닙니다.</p>
             </div>
             <span id="analytics_funnel_badge" class="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-800 text-slate-300">-</span>
           </div>
@@ -1176,11 +1183,11 @@
       </div>
 
       <!-- Row 2: 장기 거래 KPI 요약 + 청산 사유별 성과 매트릭스 -->
-      <div class="card-glass p-5 space-y-4">
+      <div class="analytics-result analytics-kpi hidden card-glass p-5 space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="text-base font-bold text-white flex items-center gap-2"><span>🎯</span>청산 사유별 장기 KPI 매트릭스</h2>
-            <p class="text-xs text-slate-400 mt-0.5">어느 청산 경로에서 수익이 나고 손실이 새는지 추적합니다</p>
+            <p class="text-xs text-slate-400 mt-0.5">거래 메모리 기반 집계 · 선택 기간 · 확정 체결 저널 기반 성과와 차이가 날 수 있습니다.</p>
           </div>
           <div id="analytics_kpi_summary" class="flex flex-wrap gap-2 text-xs"></div>
         </div>
@@ -1204,7 +1211,7 @@
       </div>
 
       <!-- Row 3: 시장 레짐 / 보유시간 / KST 시간대별 KPI -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+      <div class="analytics-result analytics-kpi hidden grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
         <div class="card-glass p-5 space-y-3">
           <h3 class="text-sm font-bold text-white">🌐 시장 레짐별 성과</h3>
           <div id="analytics_regime_list" class="space-y-2 text-xs"></div>
@@ -1261,15 +1268,15 @@
         <label class="text-xs text-slate-400 block font-medium">대상 거래소 선택</label>
         <div id="modal-action-exchange-grid" class="grid grid-cols-3 gap-2 text-xs">
           <label id="modal_action_label_all" class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
-            <input type="radio" name="modal_action_exchange" value="all" checked class="accent-blue-500">
+            <input type="radio" name="modal_action_exchange" value="all" checked onchange="window.updateActionTarget()" class="accent-blue-500">
             <span class="text-slate-200 font-semibold">전체</span>
           </label>
           <label id="modal_action_label_bithumb" class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
-            <input type="radio" name="modal_action_exchange" value="bithumb" class="accent-amber-500">
+            <input type="radio" name="modal_action_exchange" value="bithumb" onchange="window.updateActionTarget()" class="accent-amber-500">
             <span class="text-amber-300 font-semibold">빗썸만</span>
           </label>
           <label id="modal_action_label_upbit" class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
-            <input type="radio" name="modal_action_exchange" value="upbit" class="accent-blue-400">
+            <input type="radio" name="modal_action_exchange" value="upbit" onchange="window.updateActionTarget()" class="accent-blue-400">
             <span class="text-blue-300 font-semibold">업비트만</span>
           </label>
         </div>
@@ -1279,6 +1286,7 @@
         <input type="text" id="modal_confirm_input" placeholder="전량매도" class="w-full bg-slate-950 border border-rose-500/50 rounded-lg px-3 py-2 text-xs text-rose-200 placeholder-slate-600 focus:outline-none focus:border-rose-500">
       </div>
       <div class="flex justify-end gap-2 pt-2">
+        <p id="modal-action-target-summary" class="text-xs text-amber-300 font-semibold mr-auto self-center" role="status">선택한 대상: 확인 불가</p>
         <button onclick="window.closeActionModal()" class="px-4 py-2.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 transition min-h-[38px]">취소</button>
         <button id="modal-action-btn" onclick="window.confirmAndExecuteAction()" class="px-4 py-2.5 rounded-xl text-xs font-bold text-white transition bg-rose-600 hover:bg-rose-700 min-h-[38px]">실행</button>
       </div>

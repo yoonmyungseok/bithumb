@@ -413,7 +413,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     if (!status) return '<span class="text-slate-500">-</span>';
     const s = String(status).toUpperCase();
     if (s === 'FILLED') {
-      return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 whitespace-nowrap">✅ 체결 완료</span>';
+      return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 whitespace-nowrap">체결 완료 상태 보고</span>';
     }
     if (s === 'RECONCILIATION_PENDING') {
       return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 whitespace-nowrap">🔄 체결 대사중</span>';
@@ -439,7 +439,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     if (s === 'UNKNOWN') {
       return '<span class="px-2 py-0.5 rounded text-xs font-medium bg-purple-500/20 text-purple-300 border border-purple-500/40 whitespace-nowrap">❓ 확인 필요</span>';
     }
-    return `<span class="px-2 py-0.5 rounded text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 whitespace-nowrap">${status}</span>`;
+    return `<span class="px-2 py-0.5 rounded text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 whitespace-nowrap">${escapeHtml(status)}</span>`;
   }
 
   // 2. 거래 구분 뱃지 (긴 문장이 들어와도 간결하고 깔끔하게 분류)
@@ -640,6 +640,14 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     }
     const message = parts.join(' · ');
     if (banner.textContent !== message) banner.textContent = message;
+    const equityWarning = document.getElementById('equity_scope_warning');
+    if (equityWarning) {
+      const incomplete = state.activeExchange === 'combined' && (state.statusRequestFailed ||
+        context.total === 0 || context.available < context.total ||
+        Object.values(context.observations).some(item => item.quality !== 'fresh'));
+      equityWarning.classList.toggle('hidden', !incomplete);
+      equityWarning.textContent = incomplete ? '일부 거래소의 이전 값이나 누락이 포함될 수 있습니다. 거래소별 상태를 확인하세요.' : '';
+    }
   }
 
   async function fetchStatus() {
@@ -1850,7 +1858,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
   function getOrderLifecycle(order) {
     const status = String(order && order.status || '').toUpperCase();
     if (status === 'FILLED') {
-      return { label: '요청 → 접수 → 대사 → 체결 확정', detail: '체결 확정 상태', tone: 'emerald' };
+      return { label: '체결 완료 상태 보고', detail: '확정 체결 내역과 REST 대사 확인', tone: 'emerald' };
     }
     if (status === 'RECONCILIATION_PENDING' || status === 'RECONCILED') {
       return { label: '요청 → 접수 → REST 대사', detail: status === 'RECONCILED' ? '대사 완료, 체결 상태 확인' : '체결 대사 진행 중', tone: 'amber' };
@@ -1868,13 +1876,15 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
   }
 
   function renderOrderProgress(order) {
-    const executed = Number(order.executed_volume || 0);
-    const requested = Number(order.volume || 0);
-    const remaining = Number(order.remaining_volume || 0);
-    const quantity = requested > 0 ? `보고 수량 ${executed.toFixed(6)} / ${requested.toFixed(6)}` : `보고 수량 ${executed.toFixed(6)}`;
-    const remainingText = remaining > 0 ? `보고 잔량 ${remaining.toFixed(6)}` : '';
+    // 누락된 수량은 0으로 대체하지 않고 확인 불가로 표시한다.
+    const numberOrNull = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) || Number(value) < 0 ? null : Number(value);
+    const executed = numberOrNull(order.executed_volume);
+    const requested = numberOrNull(order.volume);
+    const remaining = numberOrNull(order.remaining_volume);
+    const quantity = `보고 체결량 ${executed === null ? '확인 불가' : executed.toFixed(6)}${requested !== null && requested > 0 ? ` / 요청 ${requested.toFixed(6)}` : ''}`;
+    const remainingText = remaining === null ? '보고 잔량 확인 불가' : `보고 잔량 ${remaining.toFixed(6)}`;
     const lifecycle = getOrderLifecycle(order);
-    return `<div class="font-mono text-slate-200">${quantity}</div><div class="text-[11px] text-slate-400">${remainingText}</div><div class="text-[10px] mt-1 ${lifecycle.tone === 'rose' ? 'text-rose-300' : (lifecycle.tone === 'amber' ? 'text-amber-300' : 'text-slate-400')}">${lifecycle.label}</div>`;
+    return `<div class="font-mono text-slate-200">${quantity}</div><div class="text-[11px] text-slate-400">${remainingText}</div><div class="text-[10px] mt-1 ${lifecycle.tone === 'rose' ? 'text-rose-300' : (lifecycle.tone === 'amber' ? 'text-amber-300' : 'text-slate-400')}">${lifecycle.label} · ${lifecycle.detail}</div>`;
   }
 
   // Render Macro Market Intelligence (Groq AI)
@@ -3232,15 +3242,18 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     }
 
     tbody.innerHTML = filteredOrders.map(o => {
-      const isBuy = (o.side || '').toLowerCase() === 'bid' || (o.side || '').toLowerCase() === 'buy';
+      const side = String(o.side || '').toLowerCase();
+      const isBuy = side === 'bid' || side === 'buy';
+      const isSell = side === 'ask' || side === 'sell';
+      const exchange = state.activeExchange === 'combined' ? formatExchangeScopeLabel(o.exchange) || '거래소 확인 불가' : '';
 
       return `
         <tr class="hover:bg-slate-800/30 border-b border-slate-800/60">
           <td class="p-2.5 whitespace-nowrap text-slate-300 font-mono text-xs">${formatOrderTime(o.timestamp)}</td>
-          <td class="p-2.5 whitespace-nowrap font-medium text-slate-200">${escapeHtml(o.korean_name || o.market)}</td>
+          <td class="p-2.5 whitespace-nowrap font-medium text-slate-200">${escapeHtml(o.korean_name || o.market || '-')} ${exchange ? `<span class="text-[11px] text-slate-400">(${escapeHtml(exchange)})</span>` : ''}</td>
           <td class="p-2.5 whitespace-nowrap">
-            <span class="px-2 py-0.5 rounded text-xs font-bold ${isBuy ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'}">
-              ${isBuy ? '매수' : '매도'}
+            <span class="px-2 py-0.5 rounded text-xs font-bold ${isBuy ? 'bg-emerald-500/20 text-emerald-300' : (isSell ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-700 text-slate-300')}">
+              ${isBuy ? '매수' : (isSell ? '매도' : '방향 확인 불가')}
             </span>
           </td>
           <td class="p-2.5 whitespace-nowrap">
@@ -3282,8 +3295,8 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     panic: {
       icon: '🚨',
       title: '긴급 전량 매도 (Panic Sell)',
-      subtitle: '보유 코인을 시장가로 전량 매도하고 봇을 일시정지합니다.',
-      body: '<p class="text-rose-400 font-bold">⚠️ 모든 보유 포지션을 즉시 시장가로 청산합니다.</p><p>급격한 시장 폭락에 대응하기 위한 비상 탈출 명령입니다. 체결 후 신규 매수는 일시정지됩니다.</p>',
+      subtitle: '선택한 거래소에 긴급 매도 명령을 전달합니다.',
+      body: '<p class="text-rose-400 font-bold">⚠️ 긴급 매도 명령은 실제 주문을 발생시킬 수 있습니다.</p><p>명령 전달만으로 매도나 체결이 완료되었다고 판단할 수 없습니다. 거래소별 주문과 REST 대사를 확인하세요.</p>',
       requireKeyword: true,
       btnClass: 'bg-rose-600 hover:bg-rose-700'
     },
@@ -3291,7 +3304,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
       icon: '⏸️',
       title: '트레이딩 일시정지',
       subtitle: '신규 매수 진입을 중단하고 관망 모드로 전환합니다.',
-      body: '<p>신규 매수 스캔 및 자동 주문이 중단됩니다.</p><p class="text-amber-300">※ 기존 보유 포지션의 손절/익절 및 리스크 관리는 정상 유지됩니다.</p>',
+      body: '<p>신규 매수 중지 명령을 전달합니다.</p><p class="text-amber-300">기존 포지션 보호 경로는 유지하도록 설계되어 있습니다. 실제 보호 관측을 따로 확인하세요.</p>',
       requireKeyword: false,
       btnClass: 'bg-amber-600 hover:bg-amber-700'
     },
@@ -3303,6 +3316,29 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
       requireKeyword: false,
       btnClass: 'bg-emerald-600 hover:bg-emerald-700'
     }
+  };
+
+  // 게이트웨이의 최상위 성공값은 개별 거래소 결과의 성공을 뜻하지 않는다.
+  function formatActionResult(result, target, enabled, httpOk) {
+    const targets = target === 'all' ? enabled.filter(ex => ex === 'bithumb' || ex === 'upbit') : [target];
+    const results = result && typeof result.results === 'object' && result.results !== null ? result.results : null;
+    const lines = targets.map(ex => {
+      const item = results ? results[ex] : (targets.length === 1 ? result : null);
+      const label = ex === 'bithumb' ? '빗썸' : (ex === 'upbit' ? '업비트' : '대상 확인 불가');
+      const status = !httpOk || item?.success === false ? '오류 응답 · 실제 상태 확인 필요' :
+        item?.success === true ? '명령 응답 수신 · 실제 상태 확인 필요' : '응답 확인 불가';
+      return `${label}: ${status}`;
+    });
+    if (!lines.length) lines.push('대상 거래소 확인 불가');
+    return `${lines.join('\n')}\n명령 응답은 매도 체결이나 보호 정상의 증거가 아닙니다. 거래소별 상태와 REST 대사를 확인하세요.`;
+  }
+
+  window.updateActionTarget = function () {
+    const selected = Array.from(document.getElementsByName('modal_action_exchange')).find(r => r.checked);
+    const label = selected?.value === 'all' ? '전체 활성 거래소' :
+      (selected?.value === 'bithumb' ? '빗썸' : (selected?.value === 'upbit' ? '업비트' : '확인 불가'));
+    const summary = document.getElementById('modal-action-target-summary');
+    if (summary) summary.textContent = `선택한 대상: ${label}`;
   };
 
   window.triggerAction = function (actionName) {
@@ -3339,6 +3375,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     radios.forEach(r => {
       r.checked = (r.value === defaultTarget);
     });
+    window.updateActionTarget();
 
     const inputWrap = document.getElementById('modal-confirm-input-wrap');
     const inputEl = document.getElementById('modal_confirm_input');
@@ -3399,10 +3436,11 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
         return;
       }
       const result = await res.json();
-      alert(`[결과] ${result.message || '명령이 성공적으로 전달되었습니다.'}`);
+      alert(formatActionResult(result, targetEx, state.enabledExchanges, res.ok));
       fetchStatus();
     } catch (err) {
-      alert(`[오류] 명령 실행 실패: ${err.message}`);
+      alert('명령 응답을 확인하지 못했습니다. 실제 실행 여부를 단정하지 말고 거래소별 상태와 REST 대사를 확인하세요.');
+      fetchStatus();
     }
   };
 
@@ -4618,17 +4656,35 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     const ex = state.activeExchange === 'combined'
       ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
       : state.activeExchange;
+    const requestedScope = state.activeExchange;
+    const statusEl = document.getElementById('analytics-status');
+    const resultSections = document.querySelectorAll('#view-analytics > .analytics-result');
+    resultSections.forEach(section => section.classList.add('hidden'));
+    // 이전 거래소의 결과가 새 조회 결과처럼 남지 않도록 먼저 초기화한다.
+    renderStrategyAnalytics({}, {});
+    if (statusEl) statusEl.textContent = `${exchangeNames[ex]} · 전략 진단 조회 중`;
 
     try {
       const baseUrl = getApiBaseUrl();
-      const [funnelRes, kpiRes] = await Promise.all([
-        fetch(`${baseUrl}/api/analytics/funnel?exchange=${encodeURIComponent(ex)}&days=${dVal}`),
-        fetch(`${baseUrl}/api/analytics/kpi?exchange=${encodeURIComponent(ex)}&days=${dVal}`),
-      ]);
-      const funnelData = funnelRes.ok ? await funnelRes.json() : {};
-      const kpiData = kpiRes.ok ? await kpiRes.json() : {};
-      renderStrategyAnalytics(funnelData, kpiData);
+      // 한 집계의 실패가 다른 집계의 정상 결과를 가리지 않도록 각각 검증한다.
+      const loadAnalytics = async endpoint => {
+        const response = await fetch(`${baseUrl}/api/analytics/${endpoint}?exchange=${encodeURIComponent(ex)}&days=${dVal}`);
+        if (!response.ok) throw new Error('전략 진단 응답 오류');
+        const data = await response.json();
+        if (data.exchange !== ex || data.success !== true) throw new Error('전략 진단 출처 확인 실패');
+        return data;
+      };
+      const [funnel, kpi] = await Promise.allSettled([loadAnalytics('funnel'), loadAnalytics('kpi')]);
+      if (state.activeExchange !== requestedScope) throw new Error('조회 중 거래소 변경');
+      const funnelData = funnel.status === 'fulfilled' ? funnel.value : null;
+      const kpiData = kpi.status === 'fulfilled' ? kpi.value : null;
+      renderStrategyAnalytics(funnelData || {}, kpiData || {});
+      document.querySelectorAll('#view-analytics > .analytics-funnel').forEach(section => section.classList.toggle('hidden', !funnelData));
+      document.querySelectorAll('#view-analytics > .analytics-kpi').forEach(section => section.classList.toggle('hidden', !kpiData));
+      if (statusEl) statusEl.textContent = `${exchangeNames[ex]} · ${dVal === 0 ? '전체 기간' : `최근 ${dVal}일`} · 퍼널 ${funnelData ? `생성 ${formatStatusTime(funnelData.generated_at)}` : '조회 실패 또는 출처 확인 불가'} · KPI ${kpiData ? `생성 ${formatStatusTime(kpiData.generated_at)}` : '조회 실패 또는 출처 확인 불가'} · 기록 기반 추정`;
     } catch (err) {
+      renderStrategyAnalytics({}, {});
+      if (statusEl) statusEl.textContent = `${exchangeNames[ex]} · 전략 진단 조회 실패 또는 출처 확인 불가`;
       console.warn('전략 분석 데이터 조회 실패:', err);
     } finally {
       state.isAnalyticsLoading = false;
@@ -4642,7 +4698,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     if (!Array.isArray(items) || items.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'text-slate-500 text-center py-4';
-      empty.textContent = '집계된 거래 데이터가 없습니다.';
+      empty.textContent = '기록이 없거나 원천을 확인할 수 없습니다.';
       el.appendChild(empty);
       return;
     }
@@ -4674,7 +4730,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     if (funnelBadge) {
       const total = Number((funnelData && funnelData.total_scans) || 0);
       const buys = Number((funnelData && funnelData.buy_executed) || 0);
-      funnelBadge.textContent = `스캔 ${total.toLocaleString()}건 → 매수 ${buys.toLocaleString()}건`;
+      funnelBadge.textContent = `기록 ${total.toLocaleString()}건 → 매수 승인·제출 ${buys.toLocaleString()}건`;
     }
 
     const stagesEl = document.getElementById('analytics_funnel_stages');
@@ -4684,7 +4740,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
       if (stages.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'text-slate-500 text-center py-4';
-        empty.textContent = '해당 기간의 의사결정 스캔 로그가 없습니다.';
+        empty.textContent = '기록이 없거나 원천을 확인할 수 없습니다.';
         stagesEl.appendChild(empty);
       } else {
         stages.forEach(st => {
@@ -4739,7 +4795,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
       if (reasons.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'text-slate-500 text-center py-4';
-        empty.textContent = '집계된 차단 사유가 없습니다.';
+        empty.textContent = '집계된 사유가 없거나 원천을 확인할 수 없습니다.';
         reasonsEl.appendChild(empty);
       } else {
         reasons.forEach((item, idx) => {
