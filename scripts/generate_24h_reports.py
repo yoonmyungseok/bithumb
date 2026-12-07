@@ -21,10 +21,8 @@ if PROJECT_ROOT not in sys.path:
 
 from dotenv import load_dotenv
 
-# 공통 및 거래소별 환경변수 로드
+# 공통 환경만 로드한다(거래소 전용 .env.upbit/.env.bithumb 혼합 로드 금지).
 load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
-load_dotenv(os.path.join(PROJECT_ROOT, ".env.upbit"))
-load_dotenv(os.path.join(PROJECT_ROOT, ".env.bithumb"))
 
 from src.analysis_24h_generator import Analysis24hGenerator
 

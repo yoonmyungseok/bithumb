@@ -7,6 +7,7 @@ High-Performance SQLite Persistence Layer for AI Quant Trading Bot
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import os
@@ -15,7 +16,6 @@ import sys
 import tempfile
 import threading
 import time
-import gc
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -53,9 +53,11 @@ class DatabaseManager:
     def __init__(self, db_path: str | None = None):
         self.db_path = os.path.abspath(os.path.normpath(db_path or get_default_db_path()))
         self._local = threading.local()
+        self._write_lock = threading.RLock()
         self._conns_lock = threading.Lock()
         self._all_conns: set[sqlite3.Connection] = set()
         self._conn_owners: dict[sqlite3.Connection, threading.Thread] = {}
+        self._last_conn_gc_ts = 0.0
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._init_db()
 
@@ -103,9 +105,11 @@ class DatabaseManager:
 
     def _get_connection(self) -> sqlite3.Connection:
         """Create or reuse a configured SQLite connection with row factory and WAL mode."""
-        # SQLite 연결의 with 문은 트랜잭션만 종료하며 연결 자체를 닫지 않는다.
-        # 새 연결 생성뿐 아니라 기존 연결 재사용 전에도 종료된 스레드의 자원을 회수한다.
-        self._close_finished_thread_connections()
+        # 종료된 요청 스레드의 연결 회수는 30초 주기로 쓰로틀링해 매 쿼리 오버헤드를 줄인다.
+        now_mono = time.monotonic()
+        if (now_mono - self._last_conn_gc_ts) >= 30.0:
+            self._last_conn_gc_ts = now_mono
+            self._close_finished_thread_connections()
         conn = getattr(self._local, "conn", None)
         if conn is not None:
             try:
@@ -170,7 +174,7 @@ class DatabaseManager:
 
     def _init_db(self) -> None:
         """Initialize database schema and indexes."""
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._write_lock, self._get_connection() as conn:
             cursor = conn.cursor()
 
             # 1. Trade Memory (Completed trades and factor analysis)
@@ -192,11 +196,18 @@ class DatabaseManager:
                     btc_trend TEXT DEFAULT '',
                     factor_scores TEXT DEFAULT '{}',
                     raw_data TEXT DEFAULT '{}',
+                    trade_id TEXT DEFAULT '',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            tm_cols = {row[1] for row in cursor.execute("PRAGMA table_info(trade_memory);").fetchall()}
+            if "trade_id" not in tm_cols:
+                cursor.execute("ALTER TABLE trade_memory ADD COLUMN trade_id TEXT DEFAULT '';")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_tm_ex_mkt ON trade_memory(exchange, market);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_tm_exit_time ON trade_memory(exit_time);")
+            cursor.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_tm_ex_tid ON trade_memory(exchange, trade_id) WHERE trade_id != '';"
+            )
 
             # 2. Order Journal (Orders & Execution history)
             cursor.execute("""
@@ -221,7 +232,8 @@ class DatabaseManager:
                 );
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_ex_mkt ON orders(exchange, market);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_client_id ON orders(client_order_id);")
+            cursor.execute("DROP INDEX IF EXISTS idx_orders_client_id;")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_uuid ON orders(order_uuid);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_state ON orders(state);")
 
             # 3. Daily Stats (PnL, win rate, kill switch state)
@@ -329,10 +341,13 @@ class DatabaseManager:
         raw_data = json.dumps(trade, ensure_ascii=False)
         tid = str(trade.get("trade_id", "")).strip()
 
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._write_lock, self._get_connection() as conn:
             cursor = conn.cursor()
             if tid:
-                cursor.execute("SELECT id FROM trade_memory WHERE raw_data LIKE ? LIMIT 1", (f'%"{tid}"%',))
+                cursor.execute(
+                    "SELECT id FROM trade_memory WHERE exchange = ? AND trade_id = ? LIMIT 1",
+                    (ex, tid),
+                )
                 if cursor.fetchone():
                     logger.debug("SQLite trade_memory에 이미 존재하는 trade_id(%s) 건너뜀", tid)
                     return 0
@@ -340,12 +355,12 @@ class DatabaseManager:
                 INSERT INTO trade_memory (
                     exchange, market, entry_time, exit_time, entry_price, exit_price,
                     pnl_krw, pnl_pct, hold_duration_min, exit_reason, strategy_tags,
-                    market_regime, btc_trend, factor_scores, raw_data
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    market_regime, btc_trend, factor_scores, raw_data, trade_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """, (
                 ex, market, entry_time, exit_time, entry_price, exit_price,
                 pnl_krw, pnl_pct, hold_duration_min, exit_reason, strategy_tags,
-                market_regime, btc_trend, factor_scores, raw_data
+                market_regime, btc_trend, factor_scores, raw_data, tid
             ))
             conn.commit()
             return cursor.lastrowid or 0
@@ -363,7 +378,7 @@ class DatabaseManager:
         query += " ORDER BY id DESC LIMIT ?"
         params.append(limit)
 
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._get_connection() as conn:
             cursor = conn.cursor()
             rows = cursor.execute(query, params).fetchall()
             results = []
@@ -400,7 +415,7 @@ class DatabaseManager:
             params.append(exchange.strip().lower())
         where_sql = " AND ".join(where_clauses)
 
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._write_lock, self._get_connection() as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS trade_memory_archive (
@@ -481,7 +496,7 @@ class DatabaseManager:
         now_str = time.strftime("%Y-%m-%d %H:%M:%S")
         created_at = str(order.get("created_at", now_str))
 
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._write_lock, self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO orders (
@@ -520,7 +535,7 @@ class DatabaseManager:
         kill_switch_latched_date = str(stats.get("kill_switch_latched_date", ""))
         history_json = json.dumps(stats.get("history", []), ensure_ascii=False)
 
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._write_lock, self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO daily_stats (
@@ -556,7 +571,7 @@ class DatabaseManager:
         query += " ORDER BY date DESC LIMIT ?"
         params.append(limit)
 
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._get_connection() as conn:
             cursor = conn.cursor()
             rows = cursor.execute(query, params).fetchall()
             results: list[dict[str, Any]] = []
@@ -587,10 +602,17 @@ class DatabaseManager:
         entry_times = state_dict.get("entry_times", {})
         all_markets = set(list(peaks.keys()) + list(partial_tp.keys()) + list(entry_times.keys()))
 
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._write_lock, self._get_connection() as conn:
             cursor = conn.cursor()
-            # Clear previous entries for this exchange
-            cursor.execute("DELETE FROM positions WHERE exchange = ?", (ex,))
+            normalized_markets = [mkt.upper() for mkt in all_markets]
+            if normalized_markets:
+                placeholders = ",".join("?" for _ in normalized_markets)
+                cursor.execute(
+                    f"DELETE FROM positions WHERE exchange = ? AND market NOT IN ({placeholders})",
+                    (ex, *normalized_markets),
+                )
+            else:
+                cursor.execute("DELETE FROM positions WHERE exchange = ?", (ex,))
             for mkt in all_markets:
                 m_upper = mkt.upper()
                 peak_val = float(peaks.get(mkt, 0.0))
@@ -598,7 +620,12 @@ class DatabaseManager:
                 et_val = float(entry_times.get(mkt, 0.0))
                 cursor.execute("""
                     INSERT INTO positions (exchange, market, peak_price, partial_tp_done, entry_time)
-                    VALUES (?, ?, ?, ?, ?);
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(exchange, market) DO UPDATE SET
+                        peak_price = excluded.peak_price,
+                        partial_tp_done = excluded.partial_tp_done,
+                        entry_time = excluded.entry_time,
+                        updated_at = CURRENT_TIMESTAMP;
                 """, (ex, m_upper, peak_val, pt_val, et_val))
             conn.commit()
 
@@ -618,7 +645,7 @@ class DatabaseManager:
         decision_ts: float | None = None,
     ) -> None:
         """한 사이클의 매수·관망·차단 근거를 거래소별 SQLite에 감사용으로 저장한다."""
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._write_lock, self._get_connection() as conn:
             conn.execute(
                 """
                 INSERT INTO strategy_decisions (
@@ -643,7 +670,7 @@ class DatabaseManager:
         """같은 연속손실 회복 구간에서 반등 전용 주문을 하나로 제한한다."""
         if since_ts <= 0.0:
             return False
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._get_connection() as conn:
             row = conn.execute(
                 """
                 SELECT 1 FROM strategy_decisions
@@ -657,7 +684,7 @@ class DatabaseManager:
 
     def purge_strategy_decisions(self, exchange: str, older_than_ts: float) -> int:
         """주문·체결 원장은 보존하고, 기한이 지난 판단 이력만 정리한다."""
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._write_lock, self._get_connection() as conn:
             cursor = conn.execute(
                 "DELETE FROM strategy_decisions WHERE exchange = ? AND decision_ts < ?",
                 (exchange.strip().lower(), float(older_than_ts)),
@@ -665,9 +692,22 @@ class DatabaseManager:
             conn.commit()
             return int(cursor.rowcount)
 
+    def reclaim_space(self, incremental_pages: int = 2000) -> dict[str, Any]:
+        """WAL 체크포인트 및 incremental_vacuum/VACUUM으로 미사용 freelist 용량을 회수한다."""
+        with self._write_lock, self._get_connection() as conn:
+            auto_vac = int(conn.execute("PRAGMA auto_vacuum;").fetchone()[0])
+            free_before = int(conn.execute("PRAGMA freelist_count;").fetchone()[0])
+            if auto_vac == 2:
+                conn.execute(f"PRAGMA incremental_vacuum({max(1, int(incremental_pages))});")
+            elif free_before > 5000:
+                conn.execute("VACUUM;")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            free_after = int(conn.execute("PRAGMA freelist_count;").fetchone()[0])
+            return {"free_before": free_before, "free_after": free_after, "auto_vacuum": auto_vac}
+
     def get_orderbook_slippage_decisions(self, exchange: str, since_ts: float) -> list[dict[str, Any]]:
         """호가 슬리피지 관찰/차단 감사 이력을 조회한다."""
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._get_connection() as conn:
             rows = conn.execute(
                 """
                 SELECT decision_ts, market, action, block_reasons_json, payload_json
@@ -713,7 +753,7 @@ class DatabaseManager:
         where_extra = f"AND policy_mode NOT IN ({placeholders})" if exclude_policy_modes else ""
         params: list[Any] = [norm_exchange, *exclude_policy_modes, safe_limit]
 
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._get_connection() as conn:
             rows = conn.execute(
                 f"""
                 SELECT decision_ts, cycle_id, market, action, policy_mode, block_reasons_json, payload_json
@@ -762,7 +802,7 @@ class DatabaseManager:
         where_extra = f"AND policy_mode NOT IN ({placeholders})" if exclude_policy_modes else ""
         params: list[Any] = [norm_exchange, float(since_ts), *exclude_policy_modes]
 
-        with _DB_LOCK, self._get_connection() as conn:
+        with self._get_connection() as conn:
             rows = conn.execute(
                 f"""
                 SELECT action, policy_mode, COUNT(*) AS cnt
@@ -811,16 +851,6 @@ class DatabaseManager:
         }
 
 
-def reset_db_manager_cache() -> None:
-    """테스트 tearDown 등에서 경로별 싱글톤과 WAL 잠금을 해제한다."""
-    with _DB_LOCK:
-        managers = list(_DB_MANAGER_BY_PATH.values())
-        _DB_MANAGER_BY_PATH.clear()
-    for manager in managers:
-        manager.dispose()
-    gc.collect()
-
-
 def dispose_all_db_managers() -> None:
     """캐시된 모든 DatabaseManager의 연결 및 WAL 체크포인트를 정리한다."""
     with _DB_LOCK:
@@ -834,8 +864,9 @@ def dispose_all_db_managers() -> None:
 
 
 def reset_db_manager_cache() -> None:
-    """테스트 및 프로세스 종료 정리용: 캐시된 모든 DatabaseManager를 해제한다."""
+    """테스트 tearDown 및 프로세스 종료 정리용: 캐시된 모든 DatabaseManager를 해제한다."""
     dispose_all_db_managers()
+    gc.collect()
 
 
 def get_db_manager(db_path: str | None = None) -> DatabaseManager:

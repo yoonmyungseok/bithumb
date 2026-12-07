@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import shutil
+
 from ai_provider import AIProviderTelemetry, BaseGeminiProvider, GeminiProvider
 from gemini_telemetry import GeminiTelemetry
 from upbit_ai import build_upbit_analyzer, get_upbit_ai_config_block_reason, get_upbit_ai_entry_block_reason

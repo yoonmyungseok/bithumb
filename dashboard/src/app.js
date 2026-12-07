@@ -1,4 +1,6 @@
 // AI Quant Trading Pro - Single Page Application Engine
+import { sanitizeHtml } from '/src/utils/sanitize.js';
+
 (function () {
   'use strict';
 
@@ -2266,9 +2268,9 @@
         return `
           <tr class="hover:bg-slate-800/40 transition-colors border-b border-slate-800/80">
             <td class="p-3 whitespace-nowrap">
-              <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400" onclick="window.showChartModal('${pos.market}', '${pos.exchange || state.activeExchange}')">
-                <span>${pos.korean_name || pos.market}</span>
-                <span class="text-xs text-slate-400 font-normal">(${pos.market})</span>
+              <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400" onclick="window.showChartModal('${escapeHtml(pos.market)}', '${escapeHtml(pos.exchange || state.activeExchange)}')">
+                <span>${escapeHtml(pos.korean_name || pos.market)}</span>
+                <span class="text-xs text-slate-400 font-normal">(${escapeHtml(pos.market)})</span>
                 ${pos.strategy_mode ? `<span class="text-xs text-amber-300">${formatStrategyModeLabel(pos.strategy_mode)}</span>` : '<span class="text-xs text-blue-400">📈</span>'}
               </div>
             </td>
@@ -2569,10 +2571,10 @@
           return `
             <tr class="hover:bg-slate-800/40 transition-colors border-b border-slate-800/80">
               <td class="p-3 whitespace-nowrap">
-                <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400" onclick="window.showChartModal('${cand.market}', '${cand.exchange || state.activeExchange}')">
+                <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400" onclick="window.showChartModal('${escapeHtml(cand.market)}', '${escapeHtml(cand.exchange || state.activeExchange)}')">
                   <span class="text-slate-500 text-xs font-mono">#${idx + 1}</span>
-                  <span>${cand.korean_name || cand.market}</span>
-                  <span class="text-xs text-slate-400 font-normal">(${cand.market})</span>
+                  <span>${escapeHtml(cand.korean_name || cand.market)}</span>
+                  <span class="text-xs text-slate-400 font-normal">(${escapeHtml(cand.market)})</span>
                   ${candidateTypeBadge}
                 </div>
               </td>
@@ -3128,12 +3130,12 @@
     if (cmpEl) {
       if (report.combined_note) {
         cmpEl.classList.remove('hidden');
-        cmpEl.innerHTML = `<p class="text-amber-200/90">${report.combined_note}</p>`;
+        cmpEl.innerHTML = `<p class="text-amber-200/90">${escapeHtml(report.combined_note)}</p>`;
       } else if (cmp && cmp.kst_date) {
         cmpEl.classList.remove('hidden');
-        const expl = (cmp.explanations || []).map(e => `<li>${e}</li>`).join('');
+        const expl = (cmp.explanations || []).map(e => `<li>${escapeHtml(e)}</li>`).join('');
         cmpEl.innerHTML = `
-          <p class="font-semibold text-slate-300 mb-1">일일 통계 대비 (${cmp.kst_date} KST)</p>
+          <p class="font-semibold text-slate-300 mb-1">일일 통계 대비 (${escapeHtml(cmp.kst_date)} KST)</p>
           <p>일일 통계 실현: <b>${formatKrw(cmp.daily_stats_realized_pnl_krw)}</b> ·
              확정 체결 순손익: <b>${formatKrw(cmp.confirmed_fill_net_pnl_krw)}</b> ·
              차이 <b class="${Number(cmp.delta_pnl_krw) >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${formatKrw(cmp.delta_pnl_krw)}</b></p>
@@ -3164,8 +3166,8 @@
       const exitReasonDisplay = formatReason(leg.exit_reason || '');
       return `
         <tr class="hover:bg-slate-800/40 border-b border-slate-800/80">
-          <td class="p-2.5 font-mono whitespace-nowrap">${leg.kst_trading_date || '-'}</td>
-          <td class="p-2.5 whitespace-nowrap">${exTag}${leg.market || '-'}</td>
+          <td class="p-2.5 font-mono whitespace-nowrap">${escapeHtml(leg.kst_trading_date || '-')}</td>
+          <td class="p-2.5 whitespace-nowrap">${exTag}${escapeHtml(leg.market || '-')}</td>
           <td class="p-2.5 whitespace-nowrap text-slate-400">${regimeType}</td>
           <td class="p-2.5 whitespace-nowrap font-mono text-[11px]">${priceRange}</td>
           <td class="p-2.5 whitespace-nowrap ${netCls}">${net >= 0 ? '+' : ''}${formatKrw(net)}</td>
@@ -3200,7 +3202,7 @@
       return `
         <tr class="hover:bg-slate-800/30 border-b border-slate-800/60">
           <td class="p-2.5 whitespace-nowrap text-slate-400 font-mono text-xs">${formatOrderTime(t.timestamp)}</td>
-          <td class="p-2.5 whitespace-nowrap font-medium text-slate-200">${t.korean_name || t.market}</td>
+          <td class="p-2.5 whitespace-nowrap font-medium text-slate-200">${escapeHtml(t.korean_name || t.market)}</td>
           <td class="p-2.5 whitespace-nowrap text-center">${sideBadge}</td>
           <td class="p-2.5 whitespace-nowrap font-bold ${pnlCls}">${pnlKrw !== 0 ? (pnlKrw > 0 ? '+' : '') + formatKrw(pnlKrw) : '-'}</td>
           <td class="p-2.5 text-xs text-slate-300 min-w-[180px] break-words">${reasonDisplay}</td>
@@ -3235,7 +3237,7 @@
       return `
         <tr class="hover:bg-slate-800/30 border-b border-slate-800/60">
           <td class="p-2.5 whitespace-nowrap text-slate-300 font-mono text-xs">${formatOrderTime(o.timestamp)}</td>
-          <td class="p-2.5 whitespace-nowrap font-medium text-slate-200">${o.korean_name || o.market}</td>
+          <td class="p-2.5 whitespace-nowrap font-medium text-slate-200">${escapeHtml(o.korean_name || o.market)}</td>
           <td class="p-2.5 whitespace-nowrap">
             <span class="px-2 py-0.5 rounded text-xs font-bold ${isBuy ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'}">
               ${isBuy ? '매수' : '매도'}
@@ -4146,12 +4148,12 @@
     if (!md) return '';
     if (window.marked && typeof window.marked.parse === 'function') {
       try {
-        return window.marked.parse(md);
+        return sanitizeHtml(window.marked.parse(md));
       } catch (e) {
         console.warn('Marked.js 파싱 실패, 내장 렌더러로 전환:', e);
       }
     }
-    return renderMarkdownFallback(md);
+    return sanitizeHtml(renderMarkdownFallback(md));
   }
 
   function switchView(viewName, targetParam) {

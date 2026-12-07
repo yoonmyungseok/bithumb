@@ -9,6 +9,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Marked Markdown Parser CDN -->
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
   <link rel="stylesheet" href="/src/styles.css" />
 </head>
 <body class="p-3 sm:p-6 min-h-screen bg-[#0b0e14] text-slate-100">
@@ -268,16 +269,37 @@
         return html;
       }
 
+      function sanitizeRenderedHtml(rawHtml) {
+        if (!rawHtml) return '';
+        if (window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
+          return window.DOMPurify.sanitize(String(rawHtml), { USE_PROFILES: { html: true } });
+        }
+        const doc = new DOMParser().parseFromString(String(rawHtml), 'text/html');
+        ['script', 'iframe', 'object', 'embed', 'style', 'link', 'meta', 'base', 'form'].forEach(tag => {
+          doc.querySelectorAll(tag).forEach(el => el.remove());
+        });
+        doc.querySelectorAll('*').forEach(el => {
+          for (const attr of Array.from(el.attributes)) {
+            const name = attr.name.toLowerCase();
+            const val = String(attr.value || '').trim().toLowerCase();
+            if (name.startsWith('on') || ((name === 'href' || name === 'src') && (val.startsWith('javascript:') || val.startsWith('vbscript:')))) {
+              el.removeAttribute(attr.name);
+            }
+          }
+        });
+        return doc.body ? doc.body.innerHTML : '';
+      }
+
       function renderMarkdown(md) {
         if (!md) return '';
         if (window.marked && typeof window.marked.parse === 'function') {
           try {
-            return window.marked.parse(md);
+            return sanitizeRenderedHtml(window.marked.parse(md));
           } catch (e) {
             console.warn('Marked.js 파싱 실패, 내장 렌더러 전환:', e);
           }
         }
-        return renderMarkdownFallback(md);
+        return sanitizeRenderedHtml(renderMarkdownFallback(md));
       }
 
       async function fetchReportList(selectDate) {

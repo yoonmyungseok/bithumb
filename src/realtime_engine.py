@@ -5,8 +5,6 @@ import threading
 import time
 from typing import Any
 
-from position_guard import is_exit_allowed
-from strategy_engine import StrategyPolicy, is_major_market
 from order_safety import (
     CooldownManager,
     OrderFillProcessor,
@@ -15,7 +13,9 @@ from order_safety import (
     SafeOrderExecutor,
     calculate_partial_take_profit_volume,
 )
+from position_guard import is_exit_allowed
 from risk_manager import DailyRiskManager, TrailingStopTracker, get_kst_now_str
+from strategy_engine import StrategyPolicy, is_major_market
 from telegram_alert import TelegramAlert
 from trade_memory import TradeMemoryManager
 
@@ -39,6 +39,7 @@ class RealtimeRiskEngine:
         telegram: TelegramAlert,
         min_order_krw: float = 5000.0,
         latest_strategies: dict[str, dict[str, Any]] | None = None,
+        fill_processor: OrderFillProcessor | None = None,
     ):
         self.get_exchange = exchange_factory
         self.order_executor = order_executor
@@ -50,7 +51,8 @@ class RealtimeRiskEngine:
         self.telegram = telegram
         self.min_order_krw = min_order_krw
         self.latest_strategies = latest_strategies if latest_strategies is not None else {}
-        self.fill_processor = OrderFillProcessor(
+        # 공용 fill_processor를 주입받아 risk_off_loss_reentry_guard 등 체결 후속 가드를 일관 적용한다.
+        self.fill_processor = fill_processor or OrderFillProcessor(
             order_journal=self.order_journal,
             risk_manager=self.risk_manager,
             trade_memory=self.trade_memory,
@@ -135,6 +137,34 @@ class RealtimeRiskEngine:
             return "bithumb"
         return "upbit"
 
+    def _reconcile_canceled_order(self, exchange: Any, order_uuid: str) -> None:
+        """취소 요청 직후 즉시 CANCELED로 단정하지 않고 REST 단건 대사로 직전 부분체결 여부를 확정한다."""
+        self.order_journal.mark_by_uuid(order_uuid, OrderStatus.RECONCILIATION_PENDING)
+        get_order = getattr(exchange, "get_order", None)
+        reconcile_fn = getattr(self.order_journal, "reconcile_client_order", None)
+        if not callable(get_order) or not callable(reconcile_fn):
+            return
+        client_order_id = ""
+        orders = getattr(self.order_journal, "orders", None)
+        if isinstance(orders, list):
+            for entry in reversed(orders):
+                if isinstance(entry, dict) and (
+                    entry.get("exchange_uuid") == order_uuid or entry.get("exchange_order_id") == order_uuid
+                ):
+                    client_order_id = str(entry.get("client_order_id", "") or "")
+                    if client_order_id:
+                        break
+        if client_order_id:
+            try:
+                reconcile_fn(
+                    client_order_id,
+                    get_order,
+                    getattr(exchange, "get_order_by_identifier", None),
+                    fill_processor=self.fill_processor,
+                )
+            except Exception as exc:
+                logger.warning("취소 주문 단건 REST 대사 실패(%s): %s", order_uuid, exc)
+
     def cancel_bot_open_orders(self, market: str | None = None) -> int:
         """봇이 발행한 미체결 주문만 선별 취소하여 외부/수동 주문 보호"""
         canceled = 0
@@ -145,7 +175,7 @@ class RealtimeRiskEngine:
                 o_id = order.get("uuid") or order.get("order_id", "")
                 if o_id and self.order_journal.is_managed_order(o_id):
                     bithumb.cancel_order(o_id)
-                    self.order_journal.mark_by_uuid(o_id, "CANCELED")
+                    self._reconcile_canceled_order(bithumb, o_id)
                     canceled += 1
         except Exception as e:
             logger.warning(f"미체결 주문 취소 중 오류 ({market}): {e}")
@@ -168,15 +198,26 @@ class RealtimeRiskEngine:
                 created_at_str = order.get("created_at", "")
 
                 try:
-                    dt = datetime.datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
+                    dt = datetime.datetime.fromisoformat(str(created_at_str).replace("Z", "+00:00"))
                     order_age = now_ts - dt.timestamp()
                 except (ValueError, TypeError):
-                    order_age = 1000
+                    # 파싱 실패 시 즉시 1000초로 취급해 신규 주문을 오취소하지 않도록 저널 생성시각 폴백 후 0으로 안전 처리
+                    order_age = 0.0
+                    orders = getattr(self.order_journal, "orders", None)
+                    if isinstance(orders, list):
+                        for entry in reversed(orders):
+                            if isinstance(entry, dict) and (
+                                entry.get("exchange_uuid") == order_uuid or entry.get("exchange_order_id") == order_uuid
+                            ):
+                                created_ts = entry.get("created_at_ts")
+                                if isinstance(created_ts, (int, float)) and created_ts > 0:
+                                    order_age = now_ts - float(created_ts)
+                                break
 
                 if order_age >= max_age_seconds:
                     logger.info(f"🧹 [장기 미체결 봇 주문 청소] {market} {side} 주문 (경과: {order_age/60:.1f}분) 취소 진행")
                     bithumb.cancel_order(order_uuid)
-                    self.order_journal.mark_by_uuid(order_uuid, "CANCELED")
+                    self._reconcile_canceled_order(bithumb, order_uuid)
                     canceled_count += 1
 
         except Exception as e:
@@ -227,17 +268,18 @@ class RealtimeRiskEngine:
                             f"🎛️ [스마트 호가 재정정] {market} 봇 지정가({order_price:,.2f}원) ➜ 최신 체결가({new_price:,.2f}원)로 자동 정정"
                         )
                         bithumb.cancel_order(order_uuid)
-                        self.order_journal.mark_by_uuid(order_uuid, "CANCELED")
+                        self._reconcile_canceled_order(bithumb, order_uuid)
                         self.order_executor.submit(
                             bithumb,
                             market=market,
                             side="bid",
-                        price=new_price,
-                        volume=order_vol,
-                        ord_type="limit",
-                        # 재호가도 제출 직전 최신가 확인 경계를 통과하게 한다.
-                        expected_price=new_price,
-                    )
+                            price=new_price,
+                            volume=order_vol,
+                            ord_type="limit",
+                            # 재호가도 제출 직전 최신가 확인 경계를 통과하게 한다.
+                            expected_price=new_price,
+                            exchange_name=self._resolve_exchange_name(bithumb),
+                        )
                         requoted_count += 1
         except Exception as e:
             logger.warning(f"스마트 호가 재정정 중 오류: {e}")

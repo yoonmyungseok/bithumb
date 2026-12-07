@@ -304,8 +304,8 @@ class TradingBotBootstrap:
 
                 if needs_retry and retry_count < 2:
                     next_retry_count = retry_count + 1
-                    # 1회 실패 후 30분, 2회 실패 후 60분 간격
-                    delay = 30 if next_retry_count == 1 else 60
+                    # 반환된 retry_delay_minutes가 있으면 우선 사용하고 기본 30분/60분으로 폴백
+                    delay = retry_delay_minutes if retry_delay_minutes > 0 else (30 if next_retry_count == 1 else 60)
                     retry_time = datetime.now() + timedelta(minutes=delay)
                     self.ctx.logger.warning(
                         "⚠️ [일일 퀀트 보고서] AI 생성 미완료(폴백 템플릿 발행됨) -> %d분 뒤(%s) 재시도 스케줄 등록 (시도 %d/2)",
@@ -471,9 +471,17 @@ def execute_daily_morning_report_shared(
     """빗썸/업비트 공통 매일 아침 09:00 KST 일일 결산 모닝 리포트를 생성 및 전송한다."""
     from risk_manager import (
         _fetch_held_prices as _default_held_prices,
+    )
+    from risk_manager import (
         calculate_total_equity as _default_calc_equity,
+    )
+    from risk_manager import (
         get_fear_and_greed_index as _default_fng,
+    )
+    from risk_manager import (
         get_held_markets as _default_held_markets,
+    )
+    from risk_manager import (
         get_kst_now_str as _default_kst_now,
     )
 

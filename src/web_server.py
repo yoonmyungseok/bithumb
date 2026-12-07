@@ -1,5 +1,5 @@
-import json
 import hmac
+import json
 import logging
 import mimetypes
 import os
@@ -11,6 +11,8 @@ import urllib.parse
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+
+from web_common import read_json_body, resolve_cors_origin, resolve_safe_path
 
 logger = logging.getLogger(__name__)
 
@@ -163,10 +165,9 @@ class DashboardWebServer:
             else:
                 return {"success": False, "message": "유효하지 않은 보고서 파일명 또는 날짜 형식입니다."}
 
-        # 디렉터리 트래버설 공격 방어: 상위 경로 탈출 검증
-        norm_target = os.path.abspath(os.path.join(self.reports_dir, target_file))
-        norm_reports = os.path.abspath(self.reports_dir)
-        if not norm_target.startswith(norm_reports) or not os.path.isfile(norm_target):
+        # 디렉터리 트래버설 및 형제 디렉터리 우회 방어
+        norm_target = resolve_safe_path(self.reports_dir, target_file)
+        if not norm_target or not os.path.isfile(norm_target):
             return {"success": False, "message": f"보고서 파일을 찾을 수 없습니다: {target_file}"}
 
         try:
@@ -293,9 +294,8 @@ class DashboardWebServer:
                 else:
                     return {"success": False, "message": f"유효하지 않은 24h 보고서 파일명 또는 종목명입니다: {cleaned}"}
 
-        norm_target = os.path.abspath(os.path.join(self.analysis_24h_dir, target_file))
-        norm_dir = os.path.abspath(self.analysis_24h_dir)
-        if not norm_target.startswith(norm_dir) or not os.path.isfile(norm_target):
+        norm_target = resolve_safe_path(self.analysis_24h_dir, target_file)
+        if not norm_target or not os.path.isfile(norm_target):
             return {"success": False, "message": f"24h 보고서 파일을 찾을 수 없습니다: {target_file}"}
 
         try:
@@ -362,12 +362,18 @@ class DashboardWebServer:
             def log_message(self, format_str, *args):
                 pass
 
+            def _send_cors_headers(self):
+                allowed_origin = resolve_cors_origin(self.headers.get("Origin"))
+                if allowed_origin:
+                    self.send_header("Access-Control-Allow-Origin", allowed_origin)
+                    self.send_header("Vary", "Origin")
+
             def do_OPTIONS(self):
                 """CORS Preflight 요청 처리"""
                 self.close_connection = True
                 try:
                     self.send_response(204)
-                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self._send_cors_headers()
                     self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                     self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, X-Dashboard-Action-Token")
                     self.send_header("Access-Control-Max-Age", "86400")
@@ -393,7 +399,7 @@ class DashboardWebServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -406,7 +412,7 @@ class DashboardWebServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -419,7 +425,7 @@ class DashboardWebServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -434,7 +440,7 @@ class DashboardWebServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200 if data.get("success") else 404)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -455,7 +461,7 @@ class DashboardWebServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(status_code)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -469,7 +475,7 @@ class DashboardWebServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200 if data.get("success") else 404)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -479,15 +485,11 @@ class DashboardWebServer:
                     # 2. 정적 SPA 파일 서빙 (dashboard/ 디렉터리가 존재하는 경우)
                     if server_self.static_dir:
                         rel_path = path.lstrip("/")
-                        if not rel_path or rel_path == "index.html":
-                            target_file = os.path.join(server_self.static_dir, "index.html")
-                        else:
-                            target_file = os.path.join(server_self.static_dir, rel_path)
+                        rel_target = "index.html" if (not rel_path or rel_path == "index.html") else rel_path
 
-                        # 디렉터리 트래버설 공격 방어
-                        norm_target = os.path.abspath(target_file)
-                        norm_static = os.path.abspath(server_self.static_dir)
-                        if norm_target.startswith(norm_static) and os.path.isfile(norm_target):
+                        # 디렉터리 트래버설 및 형제 디렉터리 우회 방어
+                        norm_target = resolve_safe_path(server_self.static_dir, rel_target)
+                        if norm_target and os.path.isfile(norm_target):
                             mime_type, _ = mimetypes.guess_type(norm_target)
                             if not mime_type:
                                 if norm_target.endswith(".js"):
@@ -506,7 +508,7 @@ class DashboardWebServer:
 
                             self.send_response(200)
                             self.send_header("Content-Type", mime_type)
-                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self._send_cors_headers()
                             self.send_header("Content-Length", str(len(body)))
                             self.send_header("Connection", "close")
                             self.end_headers()
@@ -518,7 +520,7 @@ class DashboardWebServer:
                         msg = json.dumps({"status": "ok", "service": server_self.title, "mode": "api_only"}, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(msg)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -528,7 +530,7 @@ class DashboardWebServer:
                     body = server_self._render_html().encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self._send_cors_headers()
                     self.send_header("Content-Length", str(len(body)))
                     self.send_header("Connection", "close")
                     self.end_headers()
@@ -546,7 +548,7 @@ class DashboardWebServer:
                             body = json.dumps({"success": False, "message": "원격 제어 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
-                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self._send_cors_headers()
                             self.send_header("Content-Length", str(len(body)))
                             self.send_header("Connection", "close")
                             self.end_headers()
@@ -559,7 +561,7 @@ class DashboardWebServer:
                         body = json.dumps({"success": True, "message": reply}, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -572,19 +574,24 @@ class DashboardWebServer:
                             body = json.dumps({"success": False, "message": "원격 제어 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
-                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self._send_cors_headers()
                             self.send_header("Content-Length", str(len(body)))
                             self.send_header("Connection", "close")
                             self.end_headers()
                             self.wfile.write(body)
                             return
 
-                        content_len = int(self.headers.get("Content-Length", 0))
-                        raw_body = self.rfile.read(content_len).decode("utf-8", errors="ignore") if content_len > 0 else "{}"
-                        try:
-                            json_body = json.loads(raw_body)
-                        except Exception:
-                            json_body = {}
+                        ok_body, json_body, body_err = read_json_body(self.rfile, self.headers)
+                        if not ok_body:
+                            body = json.dumps({"success": False, "message": "요청 본문이 너무 크거나 JSON 형식이 올바르지 않습니다."}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(body_err)
+                            self.send_header("Content-Type", "application/json; charset=utf-8")
+                            self._send_cors_headers()
+                            self.send_header("Content-Length", str(len(body)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
 
                         if server_self.config_updater:
                             res = server_self.config_updater(json_body)
@@ -595,7 +602,7 @@ class DashboardWebServer:
                         body = json.dumps(res, ensure_ascii=False).encode("utf-8")
                         self.send_response(status_code)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -603,7 +610,7 @@ class DashboardWebServer:
                         return
 
                     self.send_response(404)
-                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self._send_cors_headers()
                     self.end_headers()
                 except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, ConnectionError):
                     pass

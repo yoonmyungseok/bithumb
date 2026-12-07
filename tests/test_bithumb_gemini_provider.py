@@ -70,8 +70,10 @@ class BithumbGeminiProviderTests(unittest.TestCase):
                                         context="KRW-TEST", timeout=1.0, max_tokens=300)
 
         self.assertIsInstance(result.value, dict)
-        self.assertIn("bithumb-only-key", mock_get.call_args.args[0])
-        self.assertIn("bithumb-only-key", mock_post.call_args.args[0])
+        self.assertEqual(mock_get.call_args.kwargs["headers"].get("x-goog-api-key"), "bithumb-only-key")
+        self.assertEqual(mock_post.call_args.kwargs["headers"].get("x-goog-api-key"), "bithumb-only-key")
+        self.assertNotIn("?key=", mock_get.call_args.args[0])
+        self.assertNotIn("?key=", mock_post.call_args.args[0])
         self.assertNotIn("shared-key-must-not-be-used", str(mock_get.call_args))
         self.assertNotIn("upbit-key-must-not-be-used", str(mock_post.call_args))
         self.assertIn("flash-lite", mock_post.call_args.args[0])

@@ -224,8 +224,8 @@ class LocalLLMProvider:
                     for item in (models or [])
                     if isinstance(item, dict)
                 }
-                # 태그 생략(예: qwen3.5:9b vs qwen3.5:9b-...) 호환 허용
-                ok = (self.model in names) or any(n.startswith(self.model) for n in names) or (not names and res.ok)
+                # 태그 생략(예: qwen3.5:9b vs qwen3.5:9b-...) 호환 허용 (설치된 모델이 없으면 False)
+                ok = bool(names) and ((self.model in names) or any(n.startswith(self.model) for n in names))
         except Exception as exc:
             logger.debug("로컬 Ollama 헬스체크 실패 (폴백 유지): %s", exc)
             ok = False
@@ -275,6 +275,8 @@ class LocalLLMProvider:
         url = f"{self.base_url}/api/chat"
         try:
             with _INFERENCE_SERIAL_LOCK:
+                # 락 대기 시간을 제외하고 실제 추론 소요 시간만 측정한다.
+                started_at = time.monotonic()
                 res = requests.post(url, json=payload, timeout=timeout)
             elapsed = round(time.monotonic() - started_at, 3)
             if res.status_code != 200:

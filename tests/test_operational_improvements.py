@@ -5,10 +5,9 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
-from bithumb_api import BithumbAPI
 from market_screener import MarketScreener
 from risk_manager import TrailingStopTracker
-from strategy_engine import StrategyPolicy, entry_signal, is_major_market
+from strategy_engine import entry_signal, is_major_market
 from upbit_api import UpbitAPI
 
 

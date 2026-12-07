@@ -15,8 +15,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from google.oauth2.service_account import Credentials
 import google.auth.transport.requests
+from google.oauth2.service_account import Credentials
 
 logger = logging.getLogger(__name__)
 

@@ -3,18 +3,17 @@ Unit tests for macro_regime timeout safety, thinking budget control, and entry g
 """
 
 import os
+import shutil
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-import shutil
-import tempfile
-
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from ai_provider import AIProviderTelemetry, GeminiProvider, BithumbGeminiProvider
-from gemini_analyzer import GeminiAnalyzer, MACRO_JSON_SCHEMA
+from ai_provider import AIProviderTelemetry, BithumbGeminiProvider, GeminiProvider
+from gemini_analyzer import MACRO_JSON_SCHEMA, GeminiAnalyzer
 from gemini_telemetry import GeminiTelemetry
 
 

@@ -12,7 +12,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from backtest import synthesize_1h_candles
 from order_safety import OrderFillProcessor, OrderJournal, OrderStatus, SafeOrderExecutor
-from strategy_engine import OrderbookFlowTracker, calculate_composite_alpha_score, entry_signal, select_completed_candles
+from strategy_engine import (
+    OrderbookFlowTracker,
+    calculate_composite_alpha_score,
+    entry_signal,
+    select_completed_candles,
+)
 from trade_memory import TradeMemoryManager
 
 

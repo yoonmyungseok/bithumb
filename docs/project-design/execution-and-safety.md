@@ -7,7 +7,8 @@ ACK, `OPEN`, `PARTIALLY_FILLED`, Private WebSocket 이벤트는 체결 확정이
 ## 신규 BUY 안전 게이트 및 계좌 단위 대사 차단
 
 `evaluate_pre_buy_submit_gate()`는 주문 직전에 최신가, 시세 WebSocket 상태, 대사 대기, 미해결 주문, 쿨다운, 호가 영향 조건을 재확인한다. 조회 실패, 0 이하 가격, `RECONCILIATION_PENDING`, 모순 상태, 호가 잔량 부족, 과도한 슬리피지는 신규 BUY를 차단한다. 또한 알트코인 최소 주문 예산 하한선(`MIN_ALT_ALLOC_PCT`)을 통해 수수료 대비 유효 마진을 보장하고 극소액 푼돈 주문을 방지한다.
-- **빠른 단건 대사:** ACK 및 Private WebSocket `trade`/`done`/`cancel` 알림 뒤 비동기 REST 조회를 예약한다. 취소 통지도 부분 체결 가능성이 있으므로 최종 REST 대사 전에는 종료 처리하지 않는다.
+- **빠른 단건 대사:** 매수·매도 ACK 및 Private WebSocket `trade`/`done`/`cancel` 알림 뒤 단일 워커(`AckReconcileScheduler`)로 비동기 REST 조회를 예약한다. `RealtimeRiskEngine`·주기 정리의 취소 요청 역시 직전 부분 체결 유실을 막기 위해 `RECONCILIATION_PENDING` 전이 후 최종 REST 대사로만 종료 상태를 확정한다.
+- **저널 영속화 및 미체결 매칭 경계:** `OrderJournal.record_intent()`는 `_save()` 실패 시 예외를 발생시켜 주문을 차단하고, `reconcile_open_orders()`는 기존 UUID 제외·수량·가격 교차 검증 후 유일 매칭일 때만 연결한다. `OrderFillProcessor`는 저널 락 외부에서 텔레그램 I/O를 실행하며, `DatabaseManager`는 인스턴스별 `_write_lock`으로 쓰기만 직렬화해 WAL 동시 읽기를 유지한다.
 - **계좌 단위 진입 차단:** 한 종목이라도 대사 대기·UNKNOWN 등 미확정 상태가 있으면 같은 거래소의 모든 신규 BUY를 차단한다. 거래소 간 대사 상태는 분리한다.
 - 봇 관리 포지션은 저널의 REST 대사 처리 수량을 매수·매도 순서대로 누적해 판단한다. 해당 필드가 없는 과거 기록은 체결 근거로 추정하지 않으므로 배포 전 별도 확인이 필요하다.
 - 기존 포지션의 보호 청산은 계속 수행한다.

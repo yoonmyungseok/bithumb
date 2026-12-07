@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from risk_manager import TrailingStopTracker
 from market_screener import MarketScreener
+from risk_manager import TrailingStopTracker
 from strategy_engine import (
     StrategyPolicy,
     classify_listing_maturity,
@@ -223,6 +223,7 @@ class NewListingRuntimeExitTests(unittest.TestCase):
 
     def test_new_listing_time_stop_triggers_at_sixty_minutes(self):
         import types
+
         from trading_runtime import MarketExitInputs, TradingCycleEngine
 
         submitted = []
@@ -291,6 +292,7 @@ class NewListingRuntimeExitTests(unittest.TestCase):
 
     def test_new_listing_early_exit_triggers_in_flat_pnl_band(self):
         import types
+
         from trading_runtime import MarketExitInputs, TradingCycleEngine
 
         submitted = []

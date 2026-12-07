@@ -227,7 +227,10 @@ class OrderJournal:
                 "entry_strategy_snapshot": dict(entry_strategy_snapshot or {}),
                 "exchange": exchange or "",
             })
-            self._save()
+            if not self._save():
+                # 저널 영속화 실패 시 주문 제출이 진행되지 않도록 fail-closed 예외를 발생시킨다.
+                self.orders.pop()
+                raise RuntimeError(f"주문 저널 영속화 실패로 주문 의도 기록을 중단합니다: {client_order_id}")
         return client_order_id
 
     def mark(self, client_order_id: str, status: str, **fields: Any) -> None:
@@ -396,6 +399,49 @@ class OrderJournal:
                     remaining = max(0.0, remaining - volume)
         return remaining > 1e-12
 
+    @staticmethod
+    def _parse_and_validate_remote_order(
+        local: dict[str, Any],
+        remote: dict[str, Any],
+        state_map: dict[str, str],
+    ) -> tuple[bool, dict[str, Any]]:
+        """거래소 REST 주문 응답을 파싱하고 체결 수량·잔량·평균가 모순 여부를 검증한다."""
+        raw_state = str(remote.get("state") or remote.get("status") or "").lower()
+        state = state_map.get(raw_state, local.get("status"))
+        exec_vol = float(remote.get("executed_volume", 0.0) or 0.0)
+        rem_vol = float(remote.get("remaining_volume", 0.0) or 0.0)
+        paid_fee = float(remote.get("paid_fee", 0.0) or 0.0)
+        trades = remote.get("trades", [])
+        avg_p = 0.0
+        if trades:
+            total_funds = sum(float(t.get("price", 0.0)) * float(t.get("volume", 0.0)) for t in trades)
+            total_v = sum(float(t.get("volume", 0.0)) for t in trades)
+            avg_p = (total_funds / total_v) if total_v > 0 else 0.0
+        elif exec_vol > 0 and float(remote.get("price", 0.0) or 0.0) > 0:
+            avg_p = float(remote.get("price", 0.0))
+        elif float(local.get("price", 0.0) or 0.0) > 0:
+            avg_p = float(local.get("price", 0.0))
+
+        requested = float(local.get("requested_volume", 0.0) or 0.0)
+        tolerance = max(1e-8, requested * 1e-6)
+        invalid_fill = (
+            exec_vol < 0
+            or rem_vol < 0
+            or (requested > 0 and exec_vol > requested + tolerance)
+            or (requested > 0 and exec_vol + rem_vol > requested + tolerance)
+            or (exec_vol > 0 and avg_p <= 0)
+            or (raw_state == "done" and rem_vol > tolerance)
+        )
+        return not invalid_fill, {
+            "raw_state": raw_state,
+            "state": state,
+            "exec_vol": exec_vol,
+            "rem_vol": rem_vol,
+            "paid_fee": paid_fee,
+            "trades": trades,
+            "avg_p": avg_p,
+        }
+
     def reconcile_exchange_statuses(
         self,
         get_order: Any,
@@ -444,33 +490,15 @@ class OrderJournal:
             if not isinstance(remote, dict):
                 continue
 
-            raw_state = str(remote.get("state") or remote.get("status") or "").lower()
-            state = state_map.get(raw_state, local.get("status"))
-            exec_vol = float(remote.get("executed_volume", 0.0) or 0.0)
-            rem_vol = float(remote.get("remaining_volume", 0.0) or 0.0)
-            paid_fee = float(remote.get("paid_fee", 0.0) or 0.0)
-            trades = remote.get("trades", [])
-            avg_p = 0.0
-            if trades:
-                total_funds = sum(float(t.get("price", 0.0)) * float(t.get("volume", 0.0)) for t in trades)
-                total_v = sum(float(t.get("volume", 0.0)) for t in trades)
-                avg_p = (total_funds / total_v) if total_v > 0 else 0.0
-            elif exec_vol > 0 and float(remote.get("price", 0.0) or 0.0) > 0:
-                avg_p = float(remote.get("price", 0.0))
-            elif float(local.get("price", 0.0) or 0.0) > 0:
-                avg_p = float(local.get("price", 0.0))
-
-            # 거래소 응답의 수량·가격이 모순되면 손익을 산출하지 않고 재대사를 요구한다.
-            requested = float(local.get("requested_volume", 0.0) or 0.0)
-            tolerance = max(1e-8, requested * 1e-6)
-            invalid_fill = (
-                exec_vol < 0 or rem_vol < 0
-                or (requested > 0 and exec_vol > requested + tolerance)
-                or (requested > 0 and exec_vol + rem_vol > requested + tolerance)
-                or (exec_vol > 0 and avg_p <= 0)
-                or (raw_state == "done" and rem_vol > tolerance)
-            )
-            if invalid_fill:
+            valid_fill, parsed = self._parse_and_validate_remote_order(local, remote, state_map)
+            raw_state = parsed["raw_state"]
+            state = parsed["state"]
+            exec_vol = parsed["exec_vol"]
+            rem_vol = parsed["rem_vol"]
+            paid_fee = parsed["paid_fee"]
+            trades = parsed["trades"]
+            avg_p = parsed["avg_p"]
+            if not valid_fill:
                 self._last_reconcile_failed_count += 1
                 self.mark(
                     local["client_order_id"], OrderStatus.RECONCILIATION_PENDING,
@@ -568,32 +596,15 @@ class OrderJournal:
         if not isinstance(remote, dict):
             return False
 
-        raw_state = str(remote.get("state") or remote.get("status") or "").lower()
-        state = state_map.get(raw_state, local.get("status"))
-        exec_vol = float(remote.get("executed_volume", 0.0) or 0.0)
-        rem_vol = float(remote.get("remaining_volume", 0.0) or 0.0)
-        paid_fee = float(remote.get("paid_fee", 0.0) or 0.0)
-        trades = remote.get("trades", [])
-        avg_p = 0.0
-        if trades:
-            total_funds = sum(float(t.get("price", 0.0)) * float(t.get("volume", 0.0)) for t in trades)
-            total_v = sum(float(t.get("volume", 0.0)) for t in trades)
-            avg_p = (total_funds / total_v) if total_v > 0 else 0.0
-        elif exec_vol > 0 and float(remote.get("price", 0.0) or 0.0) > 0:
-            avg_p = float(remote.get("price", 0.0))
-        elif float(local.get("price", 0.0) or 0.0) > 0:
-            avg_p = float(local.get("price", 0.0))
-
-        requested = float(local.get("requested_volume", 0.0) or 0.0)
-        tolerance = max(1e-8, requested * 1e-6)
-        invalid_fill = (
-            exec_vol < 0 or rem_vol < 0
-            or (requested > 0 and exec_vol > requested + tolerance)
-            or (requested > 0 and exec_vol + rem_vol > requested + tolerance)
-            or (exec_vol > 0 and avg_p <= 0)
-            or (raw_state == "done" and rem_vol > tolerance)
-        )
-        if invalid_fill:
+        valid_fill, parsed = self._parse_and_validate_remote_order(local, remote, state_map)
+        raw_state = parsed["raw_state"]
+        state = parsed["state"]
+        exec_vol = parsed["exec_vol"]
+        rem_vol = parsed["rem_vol"]
+        paid_fee = parsed["paid_fee"]
+        trades = parsed["trades"]
+        avg_p = parsed["avg_p"]
+        if not valid_fill:
             self.mark(
                 client_order_id,
                 OrderStatus.RECONCILIATION_PENDING,
@@ -627,28 +638,59 @@ class OrderJournal:
                 fee=paid_fee,
                 trades=trades,
             )
-        self._save()
+        if not self._save():
+            self.reconciliation_state = "PENDING"
+            self.suspend_entry_for_reconciliation("ack_single_reconcile_save_failed")
+            return False
         return True
 
     def reconcile_open_orders(self, open_orders: list[dict[str, Any]]) -> int:
-        """Attach exchange UUIDs where an intent can be unambiguously matched."""
+        """Attach exchange UUIDs only when an intent can be uniquely and safely matched."""
         matched = 0
         with self._lock:
             orders_snapshot = list(self.orders)
+            known_uuids = {
+                str(o.get("exchange_uuid") or o.get("exchange_order_id"))
+                for o in orders_snapshot
+                if (o.get("exchange_uuid") or o.get("exchange_order_id"))
+            }
 
         for local in orders_snapshot:
             if local.get("status") not in {OrderStatus.PENDING_SUBMISSION, OrderStatus.UNKNOWN}:
                 continue
+            local_cid = str(local.get("client_order_id", "") or "")
+            local_vol = float(local.get("requested_volume", 0.0) or 0.0)
+            local_price = float(local.get("price", 0.0) or 0.0)
+
+            candidates: list[dict[str, Any]] = []
             for remote in open_orders:
+                remote_uuid = str(remote.get("uuid") or remote.get("order_id") or "")
+                if not remote_uuid or remote_uuid in known_uuids:
+                    continue
+                remote_cid = str(remote.get("identifier") or remote.get("client_order_id") or "")
+                if local_cid and remote_cid and remote_cid == local_cid:
+                    candidates = [remote]
+                    break
                 if remote.get("market") != local.get("market") or remote.get("side") != local.get("side"):
                     continue
                 if local.get("ord_type") != remote.get("ord_type"):
                     continue
-                remote_uuid = remote.get("uuid") or remote.get("order_id")
+                # 수동 주문 오귀속 방지를 위해 수량·가격을 교차 검증한다.
+                r_vol = float(remote.get("volume", 0.0) or 0.0)
+                if local_vol > 0 and r_vol > 0 and abs(r_vol - local_vol) > max(1e-8, local_vol * 0.01):
+                    continue
+                r_price = float(remote.get("price", 0.0) or 0.0)
+                if local.get("ord_type") == "limit" and local_price > 0 and r_price > 0:
+                    if abs(r_price - local_price) > max(1e-8, local_price * 0.01):
+                        continue
+                candidates.append(remote)
+
+            if len(candidates) == 1:
+                remote_uuid = str(candidates[0].get("uuid") or candidates[0].get("order_id") or "")
                 if remote_uuid:
                     self.mark(local["client_order_id"], OrderStatus.OPEN, exchange_uuid=remote_uuid)
+                    known_uuids.add(remote_uuid)
                     matched += 1
-                    break
         return matched
 
     def _has_entry_blocking_orders(self) -> bool:

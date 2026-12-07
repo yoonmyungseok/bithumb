@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from trading_runtime import validate_emergency_exit_safety, TradingCycleEngine
+from trading_runtime import TradingCycleEngine, validate_emergency_exit_safety
 
 
 def test_guard1_manual_position_protection():

@@ -281,9 +281,18 @@ class TradingOrchestrator:
                     t_equity = calculate_total_equity(current_balances, exchange)
 
             try:
-                h_markets = get_held_markets(current_balances, exchange, price_map=p_map)
+                h_markets = get_held_markets(
+                    current_balances,
+                    exchange,
+                    price_map=p_map,
+                    order_journal=order_journal,
+                    trailing_tracker=trailing_tracker,
+                )
             except TypeError:
-                h_markets = get_held_markets(current_balances, exchange)
+                try:
+                    h_markets = get_held_markets(current_balances, exchange, price_map=p_map)
+                except TypeError:
+                    h_markets = get_held_markets(current_balances, exchange)
             return val_balances, p_map, t_equity, h_markets
 
         valuation_balances, price_map, total_equity, held_markets = _evaluate_balances(balances)
@@ -418,7 +427,12 @@ class TradingOrchestrator:
             if hasattr(screener, "scan_swing_markets"):
                 swing_started_at = time.monotonic()
                 try:
-                    if StrategyPolicy.is_dynamic_slots_enabled():
+                    ex_scope = (
+                        getattr(exchange, "exchange_name", None)
+                        or getattr(getattr(exchange, "client", None), "exchange_name", None)
+                        or "bithumb"
+                    )
+                    if StrategyPolicy.is_dynamic_slots_enabled(str(ex_scope).lower()):
                         regime_cap = StrategyPolicy.get_regime_swing_cap(btc_regime)
                         if regime_cap <= 0:
                             swing_top_count = 0

@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from strategy_engine import StrategyPolicy, classify_btc_regime
+from strategy_engine import StrategyPolicy
 from trading_orchestrator import TradingOrchestrator
 
 

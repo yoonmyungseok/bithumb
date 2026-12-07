@@ -4,8 +4,8 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 
-from strategy_engine import StrategyPolicy, entry_signal
 from market_screener import MarketScreener
+from strategy_engine import entry_signal
 
 
 class StrategyImprovementsTests(unittest.TestCase):

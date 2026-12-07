@@ -29,8 +29,9 @@ class BithumbAPITests(unittest.TestCase):
 
     def test_server_time_offset_applied_in_jwt_token(self):
         # 15초 오프셋을 설정했을 때 JWT 토큰 timestamp에 반영되는지 확인
-        import jwt as pyjwt
         import time
+
+        import jwt as pyjwt
 
         BithumbAPI.set_server_time_offset_for_test(15.0)
         try:
@@ -59,6 +60,7 @@ class BithumbAPITests(unittest.TestCase):
 
     def test_get_request_recovers_on_expired_jwt(self):
         from unittest.mock import MagicMock
+
         import requests
 
         # 1차 응답: 401 expired_jwt, 2차 응답: 200 OK
@@ -80,6 +82,7 @@ class BithumbAPITests(unittest.TestCase):
 
     def test_post_request_does_not_retry_on_expired_jwt_to_prevent_duplicate_orders(self):
         from unittest.mock import MagicMock
+
         import requests
 
         resp_401 = MagicMock(spec=requests.Response)

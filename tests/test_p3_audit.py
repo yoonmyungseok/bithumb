@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 from backtest import QuantBacktester
 from order_safety import OrderJournal, SafeOrderExecutor, get_excluded_markets_set
-from risk_manager import calculate_total_equity, get_excluded_manual_holdings, get_held_markets
+from risk_manager import calculate_total_equity, get_held_markets
 
 
 class TestP3Audit(unittest.TestCase):

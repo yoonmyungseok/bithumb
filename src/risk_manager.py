@@ -424,7 +424,13 @@ class TrailingStopTracker:
     [3단계 다단계 분할 익절 + 40% 잔여 러너 가속 트레일링] 관리자 (영구 저장 연동, RLock 스레드 안전성 보장)
     """
 
-    def __init__(self, start_profit_pct: float = 0.030, trailing_drop_pct: float = 0.020, data_dir: str | None = None):
+    def __init__(
+        self,
+        start_profit_pct: float = 0.030,
+        trailing_drop_pct: float = 0.020,
+        data_dir: str | None = None,
+        exchange: str | None = None,
+    ):
         self._lock = threading.RLock()
         self.start_profit_pct = start_profit_pct
         self.trailing_drop_pct = trailing_drop_pct
@@ -447,7 +453,10 @@ class TrailingStopTracker:
         self.data_dir = data_dir or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
         os.makedirs(self.data_dir, exist_ok=True)
         self.state_file = os.path.join(self.data_dir, "position_state.json")
-        self.exchange = "upbit" if "upbit" in self.data_dir.lower() else "bithumb"
+        # 명시적 exchange 인자를 우선하고, 미지정 시에만 경로명 기반 폴백을 사용한다.
+        self.exchange = (str(exchange).strip().lower() if exchange else "") or (
+            "upbit" if "upbit" in self.data_dir.lower() else "bithumb"
+        )
         # 포지션 최고가·진입 시각은 거래소별 DB에 격리해 복원한다.
         self.db = get_db_manager(get_exchange_db_path(self.data_dir))
         self._load_state()
@@ -894,7 +903,9 @@ class TrailingStopTracker:
             stale_markets = (
                 set(self.peaks)
                 | set(self.partial_tp_done)
+                | set(self.auto_breakeven_active)
                 | set(self.entry_times)
+                | set(self.strategy_modes)
                 | set(self.dynamic_stop_losses)
                 | set(self.dynamic_targets)
                 | set(self.runner_markets)
@@ -905,8 +916,12 @@ class TrailingStopTracker:
                 self.peaks.pop(m_upper, None)
                 self.partial_tp_done.pop(market, None)
                 self.partial_tp_done.pop(m_upper, None)
+                self.auto_breakeven_active.pop(market, None)
+                self.auto_breakeven_active.pop(m_upper, None)
                 self.entry_times.pop(market, None)
                 self.entry_times.pop(m_upper, None)
+                self.strategy_modes.pop(market, None)
+                self.strategy_modes.pop(m_upper, None)
                 self.dynamic_stop_losses.pop(m_upper, None)
                 self.dynamic_targets.pop(m_upper, None)
                 self.runner_markets.discard(m_upper)
@@ -962,13 +977,15 @@ class DailyRiskManager:
     일일 손익 추적, 킬 스위치(Kill-Switch Latch) 및 연속 손절 30분 쿨다운 관리자 (영구 저장 연동, RLock 스레드 안전성 보장, P1-1)
     """
 
-    def __init__(self, max_loss_pct: float = 0.05, data_dir: str | None = None):
+    def __init__(self, max_loss_pct: float = 0.05, data_dir: str | None = None, exchange: str | None = None):
         self._lock = threading.RLock()
         self.max_loss_pct = max_loss_pct
         self.data_dir = data_dir or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
         os.makedirs(self.data_dir, exist_ok=True)
         self.stats_file = os.path.join(self.data_dir, "daily_stats.json")
-        self.exchange = "upbit" if "upbit" in self.data_dir.lower() else "bithumb"
+        self.exchange = (str(exchange).strip().lower() if exchange else "") or (
+            "upbit" if "upbit" in self.data_dir.lower() else "bithumb"
+        )
         # 킬스위치와 일일 통계도 거래소 전용 DB에 즉시 기록한다.
         self.db = get_db_manager(get_exchange_db_path(self.data_dir))
 

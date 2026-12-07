@@ -1,11 +1,11 @@
+import json
 import os
 import sys
 import tempfile
 import time
 import unittest
-import urllib.request
 import urllib.error
-import json
+import urllib.request
 
 # Add src to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
@@ -66,21 +66,28 @@ class TestWebServerStatic(unittest.TestCase):
         self.server.start()
         time.sleep(0.2)
 
-        # 1. Test GET /api/status
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/status")
+        # 1. Test GET /api/status (로컬호스트 Origin 허용, 미지정 시 와일드카드 미발행)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/status",
+            headers={"Origin": "http://127.0.0.1:7979"},
+        )
         with urllib.request.urlopen(req) as resp:
             self.assertEqual(resp.status, 200)
-            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "http://127.0.0.1:7979")
             self.assertIn("application/json", resp.headers.get("Content-Type"))
             data = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(data["total_equity"], 1050000.0)
             self.assertEqual(data["title"], "Test Bot")
 
         # 2. Test OPTIONS preflight
-        req_options = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/status", method="OPTIONS")
+        req_options = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/status",
+            headers={"Origin": "http://localhost:7979"},
+            method="OPTIONS",
+        )
         with urllib.request.urlopen(req_options) as resp:
             self.assertEqual(resp.status, 204)
-            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "http://localhost:7979")
             self.assertIn("GET", resp.headers.get("Access-Control-Allow-Methods"))
 
     def test_static_file_serving(self):
@@ -131,11 +138,12 @@ class TestWebServerStatic(unittest.TestCase):
         req_post = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/api/action/pause",
             data=b"",
+            headers={"Origin": "http://127.0.0.1:7979"},
             method="POST"
         )
         with urllib.request.urlopen(req_post) as resp:
             self.assertEqual(resp.status, 200)
-            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "http://127.0.0.1:7979")
             data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data["success"])
             self.assertEqual(self.action_called, "pause")

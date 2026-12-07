@@ -30,7 +30,8 @@ from backtest_runner import BacktestRunner
 from confirmed_fill_performance import merge_exchange_reports
 from external_macro_briefing import ExternalMacroBriefingService
 from market_intelligence import MarketIntelligenceService
-from runtime_config import CommonConfigManager, ConfigPresetStore
+from runtime_config import COMMON_CONFIG_SCHEMA, CommonConfigManager, ConfigPresetStore
+from web_common import TTLCache, read_json_body, resolve_cors_origin, resolve_safe_path
 
 # UTF-8 표준 출력 보장
 if sys.platform == "win32":
@@ -145,7 +146,8 @@ class UnifiedDashboardServer:
         enabled_exchanges: list[str] | tuple[str, ...] | None = None,
     ):
         self.port = port if port is not None else int(os.getenv("DASHBOARD_PORT", "7979"))
-        self.host = host if host is not None else os.getenv("DASHBOARD_HOST", "100.76.22.126")
+        # 개인 Tailscale IP 하드코딩 대신 안전한 로컬 루프백을 기본값으로 사용한다.
+        self.host = host if host is not None else os.getenv("DASHBOARD_HOST", "127.0.0.1")
         self.bithumb_api_url = bithumb_api_url.rstrip("/")
         self.upbit_api_url = upbit_api_url.rstrip("/")
         self._explicit_enabled_exchanges = (
@@ -156,6 +158,11 @@ class UnifiedDashboardServer:
         self.static_dir = static_dir or self._resolve_static_dir()
         # 설정된 경우에만 원격 제어에 토큰을 요구해 기존 로컬 운영 환경의 호환을 유지한다.
         self.action_token = os.getenv("DASHBOARD_ACTION_TOKEN", "").strip()
+        if self.host not in ("127.0.0.1", "localhost", "::1") and not self.action_token:
+            logger.warning(
+                "⚠️ 비로컬 호스트(%s)에 바인딩되었으나 DASHBOARD_ACTION_TOKEN이 미설정되어 있습니다. 원격 제어 보안을 위해 토큰 설정을 권장합니다.",
+                self.host,
+            )
         # 테스트에서는 임시 경로를 주입할 수 있지만 운영에서는 프로젝트 logs만 읽는다.
         self.alert_log_dir = os.path.abspath(alert_log_dir or log_dir)
         self.reports_dir = os.path.abspath(reports_dir or default_reports_dir)
@@ -173,6 +180,9 @@ class UnifiedDashboardServer:
         self._alert_cache_lock = threading.Lock()
         self._analytics_services: dict[str, AnalyticsService] = {}
         self._preset_stores: dict[str, ConfigPresetStore] = {}
+        self._analysis_24h_cache = TTLCache(ttl_sec=60.0)
+        self._drive_sync_cache = TTLCache(ttl_sec=60.0)
+        self._held_symbols_cache = TTLCache(ttl_sec=60.0)
         self.backtest_runner = BacktestRunner()
         self._last_known_good: dict[str, dict[str, Any]] = {}
         self._last_success_ts: dict[str, float] = {}
@@ -551,10 +561,9 @@ class UnifiedDashboardServer:
             else:
                 return {"success": False, "message": "유효하지 않은 보고서 파일명 또는 날짜 형식입니다."}
 
-        # 디렉터리 트래버설 공격 방어: 상위 경로 탈출 검증
-        norm_target = os.path.abspath(os.path.join(self.reports_dir, target_file))
-        norm_reports = os.path.abspath(self.reports_dir)
-        if not norm_target.startswith(norm_reports) or not os.path.isfile(norm_target):
+        # 디렉터리 트래버설 및 형제 디렉터리 우회 방어
+        norm_target = resolve_safe_path(self.reports_dir, target_file)
+        if not norm_target or not os.path.isfile(norm_target):
             return {"success": False, "message": f"보고서 파일을 찾을 수 없습니다: {target_file}"}
 
         try:
@@ -580,12 +589,24 @@ class UnifiedDashboardServer:
             return {"success": False, "message": f"보고서 파일을 읽는 중 오류가 발생했습니다: {e}"}
 
     def get_analysis_24h_reports(self, only_latest: bool = True, auto_sync: bool = True) -> dict[str, Any]:
-        """24h 종목 시세 흐름 분석 보고서 파일 목록 반환 (기본값: 가장 최신 날짜의 보고서만 반환)"""
+        """24h 종목 시세 흐름 분석 보고서 파일 목록 반환 (60초 TTL 캐시로 외부 I/O 지연 방지)"""
+        if only_latest and auto_sync:
+            return self._analysis_24h_cache.get_or_compute(
+                lambda: self._compute_analysis_24h_reports(only_latest=True, auto_sync=True)
+            )
+        return self._compute_analysis_24h_reports(only_latest=only_latest, auto_sync=auto_sync)
+
+    def _compute_analysis_24h_reports(self, only_latest: bool = True, auto_sync: bool = True) -> dict[str, Any]:
         if auto_sync and getattr(self, "_drive_syncer", None) is not None:
-            try:
-                self._drive_syncer.sync()
-            except Exception as e:
-                logger.debug(f"24h 보고서 드라이브 자동 동기화 예외 (무시됨): {e}")
+            def _sync_drive() -> bool:
+                try:
+                    self._drive_syncer.sync()
+                    return True
+                except Exception as e:
+                    logger.debug(f"24h 보고서 드라이브 자동 동기화 예외 (무시됨): {e}")
+                    return False
+
+            self._drive_sync_cache.get_or_compute(_sync_drive)
 
         if not os.path.isdir(self.analysis_24h_dir):
             return {"success": True, "reports": [], "total": 0}
@@ -685,10 +706,9 @@ class UnifiedDashboardServer:
                 else:
                     return {"success": False, "message": f"유효하지 않은 24h 보고서 파일명 또는 종목명입니다: {cleaned}"}
 
-        # 디렉터리 트래버설 공격 방어: 상위 경로 탈출 검증
-        norm_target = os.path.abspath(os.path.join(self.analysis_24h_dir, target_file))
-        norm_dir = os.path.abspath(self.analysis_24h_dir)
-        if not norm_target.startswith(norm_dir) or not os.path.isfile(norm_target):
+        # 디렉터리 트래버설 및 형제 디렉터리 우회 방어
+        norm_target = resolve_safe_path(self.analysis_24h_dir, target_file)
+        if not norm_target or not os.path.isfile(norm_target):
             return {"success": False, "message": f"24h 보고서 파일을 찾을 수 없습니다: {target_file}"}
 
         try:
@@ -1594,11 +1614,17 @@ class UnifiedDashboardServer:
             def log_message(self, format_str, *args):
                 pass
 
+            def _send_cors_headers(self):
+                allowed_origin = resolve_cors_origin(self.headers.get("Origin"))
+                if allowed_origin:
+                    self.send_header("Access-Control-Allow-Origin", allowed_origin)
+                    self.send_header("Vary", "Origin")
+
             def do_OPTIONS(self):
                 self.close_connection = True
                 try:
                     self.send_response(204)
-                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self._send_cors_headers()
                     self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                     self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, X-Dashboard-Action-Token")
                     self.send_header("Access-Control-Max-Age", "86400")
@@ -1619,7 +1645,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1638,7 +1664,7 @@ class UnifiedDashboardServer:
                         ).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1650,7 +1676,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(server_self.get_common_config(), ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1663,7 +1689,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(server_self.get_config_presets(exchange=ex), ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1680,7 +1706,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(server_self.get_config_history(exchange=ex, limit=limit), ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1699,7 +1725,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1717,7 +1743,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1731,7 +1757,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200 if data.get("status") != "not_found" else 404)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1744,7 +1770,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1759,7 +1785,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200 if data.get("success") else 404)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1780,7 +1806,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(status_code)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1794,7 +1820,7 @@ class UnifiedDashboardServer:
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200 if data.get("success") else 404)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1805,15 +1831,14 @@ class UnifiedDashboardServer:
                     if server_self.static_dir:
                         rel_path = path.lstrip("/")
                         if not rel_path or rel_path == "index.html":
-                            target_file = os.path.join(server_self.static_dir, "index.html")
+                            rel_target = "index.html"
                         elif rel_path in ("favicon.ico", "favicon.svg"):
-                            target_file = os.path.join(server_self.static_dir, "favicon.svg")
+                            rel_target = "favicon.svg"
                         else:
-                            target_file = os.path.join(server_self.static_dir, rel_path)
+                            rel_target = rel_path
 
-                        norm_target = os.path.abspath(target_file)
-                        norm_static = os.path.abspath(server_self.static_dir)
-                        if norm_target.startswith(norm_static) and os.path.isfile(norm_target):
+                        norm_target = resolve_safe_path(server_self.static_dir, rel_target)
+                        if norm_target and os.path.isfile(norm_target):
                             mime_type, _ = mimetypes.guess_type(norm_target)
                             if not mime_type or norm_target.endswith(".svg"):
                                 if norm_target.endswith(".js"):
@@ -1834,7 +1859,7 @@ class UnifiedDashboardServer:
 
                             self.send_response(200)
                             self.send_header("Content-Type", mime_type)
-                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self._send_cors_headers()
                             self.send_header("Content-Length", str(len(body)))
                             self.send_header("Connection", "close")
                             self.end_headers()
@@ -1845,7 +1870,7 @@ class UnifiedDashboardServer:
                     body = server_self._render_unified_html().encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self._send_cors_headers()
                     self.send_header("Content-Length", str(len(body)))
                     self.send_header("Connection", "close")
                     self.end_headers()
@@ -1865,24 +1890,29 @@ class UnifiedDashboardServer:
                             body = json.dumps({"success": False, "message": "프리셋 변경 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
-                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self._send_cors_headers()
                             self.send_header("Content-Length", str(len(body)))
                             self.send_header("Connection", "close")
                             self.end_headers()
                             self.wfile.write(body)
                             return
 
-                        content_len = int(self.headers.get("Content-Length", 0))
-                        raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
-                        try:
-                            payload = json.loads(raw_body.decode("utf-8"))
-                        except Exception:
-                            payload = {}
-                        res = server_self.handle_config_preset_action(payload if isinstance(payload, dict) else {})
+                        ok_body, payload, body_err = read_json_body(self.rfile, self.headers)
+                        if not ok_body:
+                            body = json.dumps({"success": False, "message": "요청 본문이 너무 크거나 JSON 형식이 올바르지 않습니다."}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(body_err)
+                            self.send_header("Content-Type", "application/json; charset=utf-8")
+                            self._send_cors_headers()
+                            self.send_header("Content-Length", str(len(body)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
+                        res = server_self.handle_config_preset_action(payload)
                         body = json.dumps(res, ensure_ascii=False).encode("utf-8")
                         self.send_response(200 if res.get("success") else 400)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1894,25 +1924,30 @@ class UnifiedDashboardServer:
                             body = json.dumps({"success": False, "message": "백테스트 실행 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
-                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self._send_cors_headers()
                             self.send_header("Content-Length", str(len(body)))
                             self.send_header("Connection", "close")
                             self.end_headers()
                             self.wfile.write(body)
                             return
 
-                        content_len = int(self.headers.get("Content-Length", 0))
-                        raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
-                        try:
-                            payload = json.loads(raw_body.decode("utf-8"))
-                        except Exception:
-                            payload = {}
-                        res = server_self.start_backtest_comparison(payload if isinstance(payload, dict) else {})
+                        ok_body, payload, body_err = read_json_body(self.rfile, self.headers)
+                        if not ok_body:
+                            body = json.dumps({"success": False, "message": "요청 본문이 너무 크거나 JSON 형식이 올바르지 않습니다."}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(body_err)
+                            self.send_header("Content-Type", "application/json; charset=utf-8")
+                            self._send_cors_headers()
+                            self.send_header("Content-Length", str(len(body)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
+                        res = server_self.start_backtest_comparison(payload)
                         status_code = 200 if res.get("success") else (409 if res.get("status") == "busy" else 400)
                         body = json.dumps(res, ensure_ascii=False).encode("utf-8")
                         self.send_response(status_code)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1924,7 +1959,7 @@ class UnifiedDashboardServer:
                             body = json.dumps({"success": False, "message": "원격 제어 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
-                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self._send_cors_headers()
                             self.send_header("Content-Length", str(len(body)))
                             self.send_header("Connection", "close")
                             self.end_headers()
@@ -1933,22 +1968,26 @@ class UnifiedDashboardServer:
                         action_name = path.split("/")[-1]
                         exchange_target = query.get("exchange", ["all"])[0]
 
-                        # Request body 지원
-                        content_len = int(self.headers.get("Content-Length", 0))
-                        if content_len > 0:
-                            raw_body = self.rfile.read(content_len).decode("utf-8", errors="ignore")
-                            try:
-                                json_body = json.loads(raw_body)
-                                if "exchange" in json_body:
-                                    exchange_target = json_body["exchange"]
-                            except Exception:
-                                pass
+                        # Request body 지원 (크기·형식 검증 포함)
+                        ok_body, json_body, body_err = read_json_body(self.rfile, self.headers)
+                        if not ok_body:
+                            body = json.dumps({"success": False, "message": "요청 본문이 너무 크거나 JSON 형식이 올바르지 않습니다."}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(body_err)
+                            self.send_header("Content-Type", "application/json; charset=utf-8")
+                            self._send_cors_headers()
+                            self.send_header("Content-Length", str(len(body)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
+                        if "exchange" in json_body:
+                            exchange_target = json_body["exchange"]
 
                         res = server_self.forward_action(action_name, exchange_target)
                         body = json.dumps(res, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -1961,26 +2000,31 @@ class UnifiedDashboardServer:
                             body = json.dumps({"success": False, "message": "원격 제어 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
-                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self._send_cors_headers()
                             self.send_header("Content-Length", str(len(body)))
                             self.send_header("Connection", "close")
                             self.end_headers()
                             self.wfile.write(body)
                             return
 
-                        content_len = int(self.headers.get("Content-Length", 0))
-                        raw_body = self.rfile.read(content_len).decode("utf-8", errors="ignore") if content_len > 0 else "{}"
-                        try:
-                            payload = json.loads(raw_body)
-                        except Exception:
-                            payload = {}
+                        ok_body, payload, body_err = read_json_body(self.rfile, self.headers)
+                        if not ok_body:
+                            body = json.dumps({"success": False, "message": "요청 본문이 너무 크거나 JSON 형식이 올바르지 않습니다."}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(body_err)
+                            self.send_header("Content-Type", "application/json; charset=utf-8")
+                            self._send_cors_headers()
+                            self.send_header("Content-Length", str(len(body)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
 
                         res = server_self.update_common_config(payload)
                         status_code = 200 if res.get("success") else 400
                         body = json.dumps(res, ensure_ascii=False).encode("utf-8")
                         self.send_response(status_code)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self._send_cors_headers()
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Connection", "close")
                         self.end_headers()
@@ -2857,10 +2901,6 @@ class UnifiedDashboardServer:
                         <div class="bg-slate-950/60 p-3 rounded-xl border border-slate-800 sm:col-span-2">
                             <label class="text-xs font-semibold block mb-1">건당 최대 주문 한도 (원, 0은 무제한)</label>
                             <input type="number" id="cfg_MAX_ORDER_KRW" step="10000" min="0" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-100">
-                        </div>
-                        <div class="bg-slate-950/60 p-3 rounded-xl border border-slate-800 sm:col-span-2">
-                            <label class="text-xs font-semibold block mb-1">단일 주문 최대 금액 (원)</label>
-                            <input type="number" id="cfg_MAX_ORDER_KRW" step="1000000" min="100000" max="500000000" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-100">
                         </div>
                     </div>
                 </div>

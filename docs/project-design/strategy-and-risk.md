@@ -20,7 +20,8 @@
   - 주문 예산 계산 시 레짐 총 투자 비중 상한에 따른 남은 가용 헤드룸(Headroom)을 사전 계산하여 자동 클램핑함으로써, 한도에 미세하게 걸쳐 주문이 전면 차단되는 현상을 방지하고 남은 한도 내에서 안전하게 부분 체결되도록 보장한다.
 - **스윙 전략(SWING) 4H EMA20 추세 지지 진입 게이트**:
   - 스윙 포지션은 중기 추세 추종을 전제로 하므로, 진입 시점에 4시간봉 확정 20지수이동평균선(4H EMA20) 상단 지지(`현재가 >= 4H EMA20 * SWING_ENTRY_EMA20_BUFFER_RATIO`, 1.005, 즉 +0.5% 이상 지지 안착)가 필수 하드 게이트로 검증된다.
-  - 진입 시 4H EMA20 +0.5% 미달(하향 이탈/역배열)인 종목은 로컬 및 AI 승인과 무관하게 신규 BUY를 원천 차단하여, 진입 직후 `SWING_TREND_STOP`(4H EMA20의 98.5% 미달 시 시장가 청산)과 최소 2.0%의 안전 마진을 유지하며 수 분 내 조기 청산되는 자가당착을 방지한다. 스크리너 단계에서도 4H EMA20 미달 후보를 사전 탈락시킨다.
+  - 진입 시 4H EMA20 +0.5% 미달(하향 이탈/역배열)인 종목은 로컬 및 AI 승인과 무관하게 신규 BUY를 원천 차단하여, 진입 직후 `SWING_TREND_STOP`(4H EMA20의 98.5% 미달 시 시장가 청산)과 최소 2.0%의 안전 마진을 유지하며 수 분 내 조기 청산되는 자가당착을 방지한다. 스크리너 단계에서도 4H EMA20 미달 후보를 사전 탈락시키며, 동일 5분 사이클 내 중복 평가를 피하기 위해 `runtime/swing_cache.py`로 캐싱한다.
+  - `StrategyPolicy._MACRO_SHOCK_STATE`는 `RLock`으로 스레드 보호되며 스코프별 조기 해제 시 타 스코프(`global` 포함)를 교차 삭제하지 않는다. `TrailingStopTracker.reconcile_markets()`는 청산된 종목의 `strategy_modes`와 `auto_breakeven_active` 상태까지 함께 정리한다.
   - 4H 확정봉이 20개 미만인 경우 스윙 진입은 Fail-Closed로 차단된다.
 - **약세장(RISK_OFF) 진입 안전 가드 강화**:
   - `RISK_OFF` 레짐에서는 로컬 룰 및 AI 단독 승인 모두 5분봉 상 반등 확정(`rebound_confirmed == True`), 호가 잔량비(`orderbook_ratio >= StrategyPolicy.RISK_OFF_MIN_ORDERBOOK_RATIO`, 1.00 이상), 최소 알파 점수 80점 이상(`StrategyPolicy.ALPHA_BUY_THRESHOLD_RISK_OFF = 80`), 그리고 MACD 가속도 양수(`slope > 0` 또는 `is_accelerating == True`)를 필수로 충족해야만 진입이 허용된다. 떨어지는 칼날 잡기, 매도벽 압박, 모멘텀 미완성 역추세 진입을 원천 차단한다.

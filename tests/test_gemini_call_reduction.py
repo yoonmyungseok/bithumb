@@ -136,7 +136,6 @@ def test_entry_gating_called_ai_preservation():
 
 def test_pacing_budget_calculation():
     """GeminiTelemetry 및 AIProviderTelemetry의 24시간 쿼터 페이싱 예산 계산 검증."""
-    from ai_provider import AIProviderTelemetry
     from gemini_telemetry import GeminiTelemetry
 
     with patch("gemini_telemetry.get_pt_reset_info", return_value={"remaining_sec": 36000}):  # 10시간 = 120 사이클

@@ -5,30 +5,30 @@ import time
 from typing import Any, Callable
 
 from ai_provider import AIProviderTelemetry
+from confirmed_fill_performance import build_confirmed_fill_report
 from gemini_telemetry import GeminiTelemetry
 from market_intelligence import MarketIntelligenceService
-from confirmed_fill_performance import build_confirmed_fill_report
 from operational_quality import build_slippage_enforcement_readiness
 from order_safety import OrderJournal, SafeOrderExecutor
+from position_guard import calculate_bot_equity
 from risk_controls import RiskGuard
 from risk_manager import (
     DailyRiskManager,
     TrailingStopTracker,
     _fetch_held_prices,
-    filter_small_manual_holdings,
     build_candidates_data,
     build_positions_data,
     calculate_total_equity,
+    filter_small_manual_holdings,
     get_excluded_manual_holdings,
     get_fear_and_greed_index,
     get_held_markets,
     get_kst_now_str,
 )
-from position_guard import calculate_bot_equity
+from runtime_config import CommonConfigManager
 from strategy_engine import StrategyPolicy, get_new_listing_alpha_threshold
 from telegram_alert import TelegramAlert
 from trade_memory import TradeMemoryManager
-from runtime_config import CommonConfigManager
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +245,6 @@ class BotController:
             fng = get_fear_and_greed_index()
             balances = exchange.get_balances()
             held_price_map = _fetch_held_prices(filter_small_manual_holdings(balances, self.order_journal, self.trailing_tracker), exchange)
-            total_equity = calculate_total_equity(balances, exchange, price_map=held_price_map)
             bot_equity = calculate_bot_equity(
                 balances,
                 held_price_map,

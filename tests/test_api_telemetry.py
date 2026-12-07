@@ -7,15 +7,14 @@ import shutil
 import sys
 import tempfile
 import threading
-import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 
 from api_telemetry import ExchangeApiTelemetry, get_kst_today_str
-from gemini_telemetry import GeminiTelemetry
 from dashboard_server import UnifiedDashboardServer
+from gemini_telemetry import GeminiTelemetry
 
 
 class TestExchangeApiTelemetry(unittest.TestCase):

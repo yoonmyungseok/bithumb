@@ -10,23 +10,23 @@
 
 import hashlib
 import logging
-import math
 import os
 import threading
 import time
 import urllib.parse
 import uuid
 import warnings
-from decimal import Decimal, ROUND_DOWN
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
-from requests.adapters import HTTPAdapter
 
 import jwt
 import requests
+from requests.adapters import HTTPAdapter
 
-from market_policy import get_excluded_markets
 from api_telemetry import ExchangeApiTelemetry
-from order_safety.tick_utils import adjust_price_to_tick as _common_adjust_to_tick, round_price_to_tick as _common_round_to_tick
+from market_policy import get_excluded_markets
+from order_safety.tick_utils import adjust_price_to_tick as _common_adjust_to_tick
+from order_safety.tick_utils import round_price_to_tick as _common_round_to_tick
 
 try:
     from jwt.warnings import InsecureKeyLengthWarning

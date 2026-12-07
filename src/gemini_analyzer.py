@@ -346,9 +346,9 @@ class GeminiAnalyzer:
         if not key or key == "provider-configured":
             return list(cls.FALLBACK_MODELS)
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
+        url = "https://generativelanguage.googleapis.com/v1beta/models"
         try:
-            resp = requests.get(url, timeout=10)
+            resp = requests.get(url, headers={"x-goog-api-key": key}, timeout=10)
             cls._record_http("", "trading_router", "list_models", resp)
             if resp.status_code == 200:
                 data = resp.json()
@@ -428,9 +428,9 @@ class GeminiAnalyzer:
         if not key or key == "provider-configured":
             return list(cls.BRIEFING_FALLBACK_MODELS)
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
+        url = "https://generativelanguage.googleapis.com/v1beta/models"
         try:
-            resp = requests.get(url, timeout=10)
+            resp = requests.get(url, headers={"x-goog-api-key": key}, timeout=10)
             cls._record_http("", "briefing_router", "list_models", resp)
             if resp.status_code == 200:
                 data = resp.json()
@@ -526,9 +526,9 @@ class GeminiAnalyzer:
         if not key or key == "provider-configured":
             return list(cls.MACRO_FALLBACK_MODELS)
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
+        url = "https://generativelanguage.googleapis.com/v1beta/models"
         try:
-            resp = requests.get(url, timeout=10)
+            resp = requests.get(url, headers={"x-goog-api-key": key}, timeout=10)
             cls._record_http("", "macro_router", "list_models", resp)
             if resp.status_code == 200:
                 data = resp.json()
@@ -1043,13 +1043,13 @@ class GeminiAnalyzer:
         normalized_candidate_type = str(candidate_type or "CONFIRMED").upper()
         normalized_policy_mode = str(entry_policy_mode or "STANDARD").upper()
         normalized_momentum_phase = str(momentum_phase or "CONFIRMED").upper()
+        exchange_scope = str(getattr(self.provider, "exchange", "default")).lower()
         cache_key = (
-            f"{market}:{candle_ts or time_slot}:{regime_upper}:"
+            f"{exchange_scope}:{market}:{candle_ts or time_slot}:{regime_upper}:"
             f"{int(night_active)}:{normalized_candidate_type}:{normalized_policy_mode}:{normalized_momentum_phase}"
         )
         # 확정봉이 바뀌어도 레짐·후보 경로가 같고 가격 변동이 작으면 최근 판단을 재사용한다.
         # 급격한 가격 변화, 레짐·세션·후보 유형 변화는 이 키와 가격 검증을 통과하지 못해 즉시 재분석한다.
-        exchange_scope = str(getattr(self.provider, "exchange", "default")).lower()
         stable_cache_key = (
             f"ENTRY:{exchange_scope}:{market}:{regime_upper}:{int(night_active)}:"
             f"{normalized_candidate_type}:{normalized_policy_mode}:{normalized_momentum_phase}"
@@ -1658,11 +1658,13 @@ class GeminiAnalyzer:
                 self._record_cache_hit("RANK")
                 return list(cached["result"])
 
-        # 개별 종목 점수 캐시(_MARKET_AI_SCORE_CACHE) 활용: 이미 40% 이상 캐시되어 있고 미평가 신규 종목이 4개 이하이면 API 호출 생략 및 캐시 합성
+        # 개별 종목 점수 캐시(_MARKET_AI_SCORE_CACHE) 활용: 거래소 스코프별로 격리해 교차 오염 방지
         if hasattr(self, "_MARKET_AI_SCORE_CACHE"):
+            score_prefix = f"{exchange_scope}:"
             valid_cached = {
-                m: meta for m, meta in self._MARKET_AI_SCORE_CACHE.items()
-                if (now_ts - float(meta.get("cached_at", 0))) < rank_cache_ttl
+                k[len(score_prefix):]: meta
+                for k, meta in self._MARKET_AI_SCORE_CACHE.items()
+                if str(k).startswith(score_prefix) and (now_ts - float(meta.get("cached_at", 0))) < rank_cache_ttl
             }
             top_candidates = candidates[:8]
             cached_count = sum(1 for c in top_candidates if c.get("market", "").upper() in valid_cached)
@@ -1761,7 +1763,10 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
                         }
                         rank_map[m_code] = r_info
                         if hasattr(self, "_MARKET_AI_SCORE_CACHE"):
-                            self._MARKET_AI_SCORE_CACHE[m_code] = dict(r_info, cached_at=now_ts)
+                            if len(self._MARKET_AI_SCORE_CACHE) > 500:
+                                oldest_key = next(iter(self._MARKET_AI_SCORE_CACHE))
+                                self._MARKET_AI_SCORE_CACHE.pop(oldest_key, None)
+                            self._MARKET_AI_SCORE_CACHE[f"{exchange_scope}:{m_code}"] = dict(r_info, cached_at=now_ts)
 
                 ranked_candidates = []
                 for c in candidates:

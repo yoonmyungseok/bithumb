@@ -119,8 +119,8 @@ class SafeOrderExecutor:
             exchange_order_id=exchange_order_id,
         )
         logger.info("주문 접수 확인 (ACKNOWLEDGED): client_order_id=%s exchange_id=%s", client_order_id, exchange_uuid or exchange_order_id)
-        if side.lower() in ("bid", "buy") and self.ack_reconcile_scheduler is not None:
-            # ACK는 체결 증빙이 아니므로 비동기 단건 REST 대사를 즉시 예약한다(재주문·중복 제출 없음).
+        if side.lower() in ("bid", "buy", "ask", "sell") and self.ack_reconcile_scheduler is not None:
+            # 매수·매도 모두 ACK는 체결 증빙이 아니므로 비동기 단건 REST 대사를 즉시 예약한다.
             if hasattr(self.ack_reconcile_scheduler, "trigger_async"):
                 self.ack_reconcile_scheduler.trigger_async(
                     client_order_id,
@@ -137,13 +137,30 @@ class SafeOrderExecutor:
                 response["status"] = "ACKNOWLEDGED"
         return response
 
-    def execute_twap(self, bithumb: Any, market: str, side: str, volume: float, price: float, splits: int = 3, interval_seconds: float = 2.0) -> list[dict[str, Any]]:
+    def execute_twap(
+        self,
+        bithumb: Any,
+        market: str,
+        side: str,
+        volume: float,
+        price: float,
+        splits: int = 3,
+        interval_seconds: float = 2.0,
+        exchange_name: str = "",
+    ) -> list[dict[str, Any]]:
         """Submit each slice through the journal rather than bypassing order safety."""
         results = []
         for index in range(max(1, splits)):
             if index:
                 time.sleep(interval_seconds)
             results.append(self.submit(
-                bithumb, market, side, volume=volume / max(1, splits), price=price, ord_type="limit"
+                bithumb,
+                market,
+                side,
+                volume=volume / max(1, splits),
+                price=price,
+                ord_type="limit",
+                expected_price=price,
+                exchange_name=exchange_name,
             ))
         return results

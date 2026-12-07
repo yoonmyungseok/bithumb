@@ -10,6 +10,7 @@ from typing import Any
 
 from base_websocket import WebSocketHealthState
 from order_safety.journal import OrderJournal
+
 logger = logging.getLogger(__name__)
 
 # 시세 스트림·구독·처리 지연 상태: 신규 BUY만 차단하고 기존 포지션 청산은 별도 경로에서 유지한다.
@@ -99,6 +100,8 @@ class AckReconcileScheduler:
         self._lock = threading.Lock()
         self._last_run_monotonic = 0.0
         self._min_interval_sec = min_interval_sec
+        self._worker_running = False
+        self._wake_event = threading.Event()
 
     def schedule(self, client_order_id: str) -> None:
         if not client_order_id:
@@ -114,14 +117,14 @@ class AckReconcileScheduler:
         fill_processor: Any,
     ) -> bool:
         """대기열에서 1건만 REST 대사한다. 주기 대사와 병행해도 멱등 처리된다."""
-        now = time.monotonic()
-        if now - self._last_run_monotonic < self._min_interval_sec:
-            return False
         with self._lock:
+            now = time.monotonic()
+            if now - self._last_run_monotonic < self._min_interval_sec:
+                return False
             if not self._queue:
                 return False
             client_id = self._queue.popleft()
-        self._last_run_monotonic = now
+            self._last_run_monotonic = now
         updated = journal.reconcile_client_order(
             client_id,
             get_order=exchange.get_order,
@@ -140,27 +143,44 @@ class AckReconcileScheduler:
         fill_processor: Any = None,
         delay_sec: float = 1.2,
     ) -> None:
-        """주문 접수(ACK) 또는 Private WS 체결 알림 직후 비동기 단건 REST 대사를 실행한다."""
+        """주문 접수(ACK) 또는 Private WS 체결 알림 직후 단일 워커로 비동기 단건 REST 대사를 실행한다."""
         if not client_order_id:
             return
         self.schedule(client_order_id)
         if journal is None or exchange is None:
             return
 
-        def _worker() -> None:
-            if delay_sec > 0:
-                time.sleep(delay_sec)
-            with self._lock:
-                elapsed = time.monotonic() - self._last_run_monotonic
-                remaining = self._min_interval_sec - elapsed
-            if remaining > 0:
-                time.sleep(remaining)
-            try:
-                self.reconcile_next(journal, exchange, fill_processor)
-            except Exception as exc:
-                logger.debug("비동기 단건 REST 대사 실행 예외(%s): %s", client_order_id, exc)
+        with self._lock:
+            if self._worker_running:
+                if delay_sec < 0.5:
+                    self._wake_event.set()
+                return
+            self._worker_running = True
+            self._wake_event.clear()
 
-        suffix = client_order_id[-8:] if len(client_order_id) >= 8 else client_order_id
-        t = threading.Thread(target=_worker, name=f"fast_reconcile_{suffix}", daemon=True)
+        def _worker() -> None:
+            try:
+                if delay_sec > 0:
+                    self._wake_event.wait(timeout=delay_sec)
+                    self._wake_event.clear()
+                while True:
+                    with self._lock:
+                        has_items = bool(self._queue)
+                        elapsed = time.monotonic() - self._last_run_monotonic
+                        remaining = self._min_interval_sec - elapsed
+                        if not has_items:
+                            self._worker_running = False
+                            return
+                    if remaining > 0:
+                        time.sleep(remaining)
+                    try:
+                        self.reconcile_next(journal, exchange, fill_processor)
+                    except Exception as exc:
+                        logger.debug("비동기 단건 REST 대사 실행 예외(%s): %s", client_order_id, exc)
+            finally:
+                with self._lock:
+                    self._worker_running = False
+
+        t = threading.Thread(target=_worker, name="fast_reconcile_worker", daemon=True)
         t.start()
 

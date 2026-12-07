@@ -5,12 +5,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from src.daily_quant_reporter import (
-    DailyQuantReportGenerator,
-    GenerationOutcome,
     GEMINI_FLASH_CANDIDATE_MODELS,
+    DailyQuantReportGenerator,
 )
 
 

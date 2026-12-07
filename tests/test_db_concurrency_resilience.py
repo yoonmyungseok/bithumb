@@ -188,9 +188,10 @@ class DbConcurrencyResilienceTests(unittest.TestCase):
 
     def test_ai_entry_safety_ttl_auto_unblock(self):
         """일시적 Gemini 오류로 인한 신규 BUY 차단은 TTL 경과 후 자동 만료되어 다음 사이클 복구를 허용한다."""
-        from ai_provider import AIProviderTelemetry
-        import tempfile
         import shutil
+        import tempfile
+
+        from ai_provider import AIProviderTelemetry
         temp_dir = tempfile.mkdtemp()
         try:
             AIProviderTelemetry.configure(data_dir=temp_dir, storage_filename="telemetry_test.json")

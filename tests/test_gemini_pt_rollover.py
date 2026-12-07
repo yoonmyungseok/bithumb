@@ -9,17 +9,15 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from gemini_telemetry import (
-    GeminiTelemetry,
-    get_pt_today_str,
-    get_pt_reset_info,
-    canonical_model_name,
     PT_TZ,
+    GeminiTelemetry,
+    canonical_model_name,
+    get_pt_reset_info,
 )
 
 

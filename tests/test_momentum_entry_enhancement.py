@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from strategy_engine import StrategyPolicy, entry_signal
+from strategy_engine import entry_signal
 
 
 class MomentumEntryEnhancementTests(unittest.TestCase):

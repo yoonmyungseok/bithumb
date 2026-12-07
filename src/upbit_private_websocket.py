@@ -10,15 +10,12 @@ import json
 import logging
 import os
 import queue
-import threading
-import time
 import uuid
+import warnings
 from collections.abc import Callable
 from typing import Any
-import warnings
 
 import jwt
-import websocket
 
 try:
     from jwt.warnings import InsecureKeyLengthWarning

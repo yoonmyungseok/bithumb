@@ -196,7 +196,6 @@ class StorageAndFillBoundaryTests(unittest.TestCase):
     def test_insert_trade_canonical_field_mapping(self):
         """insert_trade 호출 시 레거시 키(reason, btc_regime, bars_held)가 표준 컬럼으로 매핑된다."""
         import tempfile
-        import sqlite3
         with tempfile.TemporaryDirectory() as tmpdir:
             test_db = os.path.join(tmpdir, "test_trading.db")
             mgr = db_manager.get_db_manager(test_db)

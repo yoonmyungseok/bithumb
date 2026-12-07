@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "check": "node --check src/app.js && node --check src/utils/sanitize.js",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"

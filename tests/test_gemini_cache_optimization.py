@@ -7,12 +7,12 @@ from unittest.mock import MagicMock, patch
 # src 경로 등록
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+import shutil
+import tempfile
+
 from gemini_analyzer import GeminiAnalyzer
 from gemini_telemetry import GeminiTelemetry
 
-
-import shutil
-import tempfile
 
 class TestGeminiCacheOptimization(unittest.TestCase):
     """Gemini AI 캐시 지속성 및 쿼터 보존 로직 검증 테스트"""
@@ -100,7 +100,7 @@ class TestGeminiCacheOptimization(unittest.TestCase):
 
     def test_should_call_ai_quality_gate(self):
         """로컬 관망(allow_buy=False) 상태일 때 알파 스코어 60점 미만은 AI 호출 차단, 60점 이상은 허용 검증"""
-        from trading_runtime import TradingCycleEngine, TradingRuntimeConfig, TradingRuntimeContext, StrategyPolicy
+        from trading_runtime import StrategyPolicy, TradingCycleEngine, TradingRuntimeConfig, TradingRuntimeContext
 
         # 가상 엔진 컨텍스트
         config = MagicMock(spec=TradingRuntimeConfig)

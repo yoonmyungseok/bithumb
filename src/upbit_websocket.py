@@ -9,36 +9,14 @@
 import json
 import logging
 import os
-import queue
-import threading
-import time
-import uuid
-from collections.abc import Callable
-from typing import Any
-"""
-업비트(Upbit) 실시간 Public 웹소켓(WebSocket) 스트리밍 클라이언트
-- wss://api.upbit.com/websocket/v1 엔드포인트 상시 연결
-- 0.1초 단위 실시간 시세(ticker) 및 대량 체결(trade / whale transactions) 스트리밍
-- 네트워크 단절 시 지연 백오프 자동 재연결(Auto-Reconnect) 및 동적 구독 복구
-- 3,000만 원 이상 고래 대량 시장가 매수/매도 실시간 포착
-"""
-
-import json
-import logging
-import os
-import queue
-import threading
 import time
 import uuid
 from collections.abc import Callable
 from typing import Any
 
-import websocket
+from base_websocket import BasePublicWebSocketClient
 
 logger = logging.getLogger(__name__)
-
-
-from base_websocket import BasePublicWebSocketClient, WebSocketHealthState
 
 
 class UpbitWebSocketClient(BasePublicWebSocketClient):

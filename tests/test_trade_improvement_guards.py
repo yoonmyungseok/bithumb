@@ -6,14 +6,14 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
+from gemini_analyzer import GeminiAnalyzer
+from order_safety import CooldownManager
 from strategy_engine import (
     StrategyPolicy,
     calculate_composite_alpha_score,
     evaluate_swing_trend_entry,
     evaluate_swing_trend_exit,
 )
-from order_safety import CooldownManager
-from gemini_analyzer import GeminiAnalyzer
 
 
 class TestTradeImprovementGuards(unittest.TestCase):

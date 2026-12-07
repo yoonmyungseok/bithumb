@@ -1,7 +1,5 @@
 import json
 import logging
-import queue
-import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -12,7 +10,7 @@ import websocket
 logger = logging.getLogger(__name__)
 
 
-from base_websocket import BasePublicWebSocketClient, WebSocketHealthState
+from base_websocket import BasePublicWebSocketClient
 
 
 class BithumbWebSocketClient(BasePublicWebSocketClient):

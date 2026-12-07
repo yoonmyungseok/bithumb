@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from position_guard import calculate_bot_equity, calculate_bot_unrealized_pnl
 from risk_manager import DailyRiskManager
-from trading_orchestrator import PortfolioSnapshot, TradingOrchestrator
+from trading_orchestrator import TradingOrchestrator
 
 
 class FakeOrderJournal:

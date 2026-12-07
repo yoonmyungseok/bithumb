@@ -11,18 +11,10 @@ from ai_provider import AIProviderTelemetry
 from bithumb_ai import build_bithumb_analyzer, get_bithumb_ai_entry_block_reason
 from bithumb_api import BithumbAPI
 from bot_controller import BotController
-from chart_renderer import ChartRenderer
-from db_manager import get_db_manager, get_exchange_db_path
+from db_manager import get_exchange_db_path
 from exchange_adapter import BithumbAdapter, ExchangeAdapter
 from market_screener import MarketScreener
 from order_safety import (
-    AckReconcileScheduler,
-    CooldownManager,
-    OrderFillProcessor,
-    OrderJournal,
-    RiskGuard,
-    RiskOffLossReentryGuard,
-    SafeOrderExecutor,
     get_dynamic_portfolio_tiers,
     write_json_atomically,
 )
@@ -30,11 +22,8 @@ from paper_broker import PaperBroker
 from private_websocket_manager import BithumbPrivateWebSocketClient
 from realtime_engine import RealtimeRiskEngine
 from risk_manager import (
-    DailyRiskManager,
     StrategyCacheManager,
-    TrailingStopTracker,
     calculate_total_equity,
-    get_fear_and_greed_index,
     get_held_markets,
     get_kst_now_str,
 )
@@ -44,8 +33,6 @@ from runtime_config import (
     normalize_trading_mode,
 )
 from strategy_engine import StrategyPolicy
-from telegram_alert import TelegramAlert
-from trade_memory import TradeMemoryManager
 from trading_bot_bootstrap import (
     ExchangeBootstrapProfile,
     TradingBootstrapContext,
@@ -182,28 +169,12 @@ def set_is_bot_paused(val: bool) -> None:
     IS_BOT_PAUSED = val
 
 
-# 전역 인스턴스 초기화
-chart_renderer = ChartRenderer()
-# data/는 빗썸 전용 저장소이므로 구형 무표기 기록은 빗썸으로 한 번만 승격한다.
-trade_memory = TradeMemoryManager(data_dir=DATA_DIR, exchange_scope="bithumb", legacy_exchange="bithumb")
-order_journal = OrderJournal(data_dir=DATA_DIR, exchange_scope="bithumb")
-logger.info(
-    "주문 저널 초기화 완료: 거래소 범위=%s, JSON 경로=%s, SQLite 경로=%s",
-    order_journal.exchange_scope,
-    os.path.abspath(order_journal.path),
-    os.path.abspath(getattr(order_journal.db, "db_path", get_exchange_db_path(DATA_DIR))),
-)
-ack_reconcile_scheduler = AckReconcileScheduler()
-order_executor = SafeOrderExecutor(order_journal, ack_reconcile_scheduler=ack_reconcile_scheduler)
-cooldown_manager = CooldownManager(
-    default_sl_cooldown=StrategyPolicy.COOLDOWN_STOP_LOSS_SEC,
-    default_tp_cooldown=StrategyPolicy.COOLDOWN_TP_SEC,
-    default_time_stop_cooldown=StrategyPolicy.COOLDOWN_TIME_STOP_SEC,
-    daily_loss_cooldown=StrategyPolicy.COOLDOWN_DAILY_LOSS_LIMIT_SEC,
-    max_daily_losses_per_market=StrategyPolicy.MAX_DAILY_LOSSES_PER_MARKET,
+# 전역 인스턴스 초기화 (공통 안전 컴포넌트 팩토리로 거래소 격리 보장)
+from exchange_runtime_factory import build_core_safety_components
+
+_core = build_core_safety_components(
+    exchange_scope="bithumb",
     data_dir=DATA_DIR,
-)
-risk_guard = RiskGuard(
     min_order_krw=MIN_ORDER_KRW,
     max_open_positions=MAX_OPEN_POSITIONS,
     max_position_pct=MAX_POSITION_PCT,
@@ -211,27 +182,32 @@ risk_guard = RiskGuard(
     max_order_krw=MAX_ORDER_KRW,
     max_swing_positions=MAX_SWING_POSITIONS,
     max_new_listing_positions=MAX_NEW_LISTING_POSITIONS,
-    dynamic_slots_enabled=StrategyPolicy.is_dynamic_slots_enabled("bithumb"),
+    trailing_start_pct=TRAILING_START_PCT,
+    trailing_stop_pct=TRAILING_STOP_PCT,
+    max_daily_loss_pct=MAX_DAILY_LOSS_PCT,
+    telegram_bot_token=TELEGRAM_BOT_TOKEN,
+    telegram_chat_id=TELEGRAM_CHAT_ID,
+    legacy_exchange="bithumb",
 )
-trailing_tracker = TrailingStopTracker(
-    start_profit_pct=TRAILING_START_PCT, trailing_drop_pct=TRAILING_STOP_PCT
+chart_renderer = _core.chart_renderer
+trade_memory = _core.trade_memory
+order_journal = _core.order_journal
+logger.info(
+    "주문 저널 초기화 완료: 거래소 범위=%s, JSON 경로=%s, SQLite 경로=%s",
+    order_journal.exchange_scope,
+    os.path.abspath(order_journal.path),
+    os.path.abspath(getattr(order_journal.db, "db_path", get_exchange_db_path(DATA_DIR))),
 )
-risk_manager = DailyRiskManager(max_loss_pct=MAX_DAILY_LOSS_PCT)
-# 빗썸 판단 이력은 data/trading.db에만 기록해 업비트 DB와 분리한다.
-decision_db = get_db_manager(get_exchange_db_path(DATA_DIR))
-# 당일 손실 재진입 차단 및 2연패 소프트 블랙리스트 (빗썸 전용 상태 파일).
-risk_off_loss_reentry_guard = RiskOffLossReentryGuard(data_dir=DATA_DIR, exchange="bithumb")
-telegram = TelegramAlert(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)
-fill_processor = OrderFillProcessor(
-    order_journal=order_journal,
-    risk_manager=risk_manager,
-    trade_memory=trade_memory,
-    trailing_tracker=trailing_tracker,
-    cooldown_manager=cooldown_manager,
-    risk_off_loss_reentry_guard=risk_off_loss_reentry_guard,
-    telegram=telegram,
-)
-order_executor.fill_processor = fill_processor
+ack_reconcile_scheduler = _core.ack_reconcile_scheduler
+order_executor = _core.order_executor
+cooldown_manager = _core.cooldown_manager
+risk_guard = _core.risk_guard
+trailing_tracker = _core.trailing_tracker
+risk_manager = _core.risk_manager
+decision_db = _core.decision_db
+risk_off_loss_reentry_guard = _core.risk_off_loss_reentry_guard
+telegram = _core.telegram
+fill_processor = _core.fill_processor
 
 paper_broker: PaperBroker | None = None
 cycle_orchestrator = TradingOrchestrator(logger)
@@ -245,7 +221,7 @@ def create_exchange_client() -> ExchangeAdapter:
     if TRADING_MODE != "PAPER":
         return BithumbAdapter(live_client, data_dir=DATA_DIR, web_port=WEB_PORT)
     if paper_broker is None:
-        paper_broker = PaperBroker(live_client, PAPER_INITIAL_KRW, PAPER_FEE_RATE)
+        paper_broker = PaperBroker(live_client, PAPER_INITIAL_KRW, PAPER_FEE_RATE, data_dir=DATA_DIR)
         logger.warning("🧪 PAPER 모드: 실제 주문은 전송되지 않으며 data/paper_account.json만 갱신됩니다.")
     return BithumbAdapter(paper_broker, data_dir=DATA_DIR, web_port=WEB_PORT)
 
@@ -262,6 +238,7 @@ realtime_engine = RealtimeRiskEngine(
     telegram=telegram,
     min_order_krw=MIN_ORDER_KRW,
     latest_strategies=LATEST_STRATEGIES,
+    fill_processor=fill_processor,
 )
 
 bot_controller = BotController(

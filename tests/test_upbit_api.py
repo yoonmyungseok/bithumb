@@ -10,7 +10,7 @@ import jwt
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from upbit_api import UpbitAPI, get_upbit_excluded_markets
+from upbit_api import UpbitAPI
 
 
 class UpbitAPITests(unittest.TestCase):

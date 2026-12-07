@@ -5,7 +5,6 @@ import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
-
 # 테스트 실행 위치와 무관하게 프로젝트 src 경로를 등록한다.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 

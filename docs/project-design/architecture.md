@@ -6,7 +6,7 @@ Python과 Windows 배치·`process_manager.py` 기반의 듀얼 거래소 자동
 
 | 구성 | 빗썸 | 업비트 | 공통·통합 |
 | --- | --- | --- | --- |
-| 진입점 | `src/main.py` | `src/main_upbit.py` | `trading_runtime.py`, `trading_bot_bootstrap.py` |
+| 진입점 | `src/main.py` | `src/main_upbit.py` | `exchange_runtime_factory.py`, `trading_runtime.py`, `trading_bot_bootstrap.py` |
 | 통신 | `bithumb_api.py`, WebSocket 매니저 | `upbit_api.py`, Public·Private WS | `base_websocket.py` |
 | 상태 | `data/` | `data/upbit/` | 거래소 범위 원장·`state_store.py` |
 | 로그·내부 API | `logs/trading.log`, 17979 | `logs/trading_upbit.log`, 17980 | `dashboard_server.py`, 7979 |

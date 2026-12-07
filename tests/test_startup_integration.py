@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from bithumb_api import BithumbAPI
 from bot_controller import BotController
-from order_safety import CooldownManager, OrderJournal, OrderStatus, RiskGuard, SafeOrderExecutor
+from order_safety import CooldownManager, OrderJournal, OrderStatus, SafeOrderExecutor
 from realtime_engine import RealtimeRiskEngine
 from risk_manager import DailyRiskManager, TrailingStopTracker
 from telegram_alert import TelegramAlert

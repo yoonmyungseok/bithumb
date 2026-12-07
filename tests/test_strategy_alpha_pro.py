@@ -131,7 +131,6 @@ class StrategyAlphaProTests(unittest.TestCase):
 
     def test_risk_off_macd_acceleration_with_60_candles_and_low_price_coin(self):
         """5분봉 60개 조회 시 RISK_OFF MACD 가속도가 0 고정 없이 정상 계산되는지 검증."""
-        from strategy_engine import entry_signal
 
         # 0.01원대 저가 코인에서 최근 반등 가속도가 붙는 60봉 시계열 (index 0이 최신)
         candles_5m = []

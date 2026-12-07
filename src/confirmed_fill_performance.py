@@ -855,7 +855,7 @@ def format_24h_quant_telegram_block(summary: dict[str, Any]) -> str:
     pnl_color = "🟢" if pnl > 0 else ("🔴" if pnl < 0 else "⚪")
 
     lines = [
-        f"\n📊 <b>[직전 24시간 롤링 퀀트 성과 결산]</b>",
+        "\n📊 <b>[직전 24시간 롤링 퀀트 성과 결산]</b>",
         f"• <b>실현 손익:</b> {pnl_color} <b>{pnl_sign}{pnl:,.0f} KRW</b> ({pct:+.2f}%)",
         f"• <b>체결 전적:</b> {total}전 {wins}승 {losses}패 (승률 <b>{wr:.1f}%</b>)",
         f"• <b>차감 수수료:</b> {fee:,.0f} KRW (잠식률: {erosion:.1f}%)",

@@ -11,10 +11,10 @@ SRC_DIR = os.path.join(PROJECT_ROOT, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from runtime_config import COMMON_CONFIG_SCHEMA, CommonConfigManager
 from bot_controller import BotController
 from risk_controls import RiskGuard
 from risk_manager import DailyRiskManager, TrailingStopTracker
+from runtime_config import CommonConfigManager
 
 
 class TestCommonConfigManager(unittest.TestCase):

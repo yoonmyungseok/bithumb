@@ -5,13 +5,13 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+import shutil
+
 from db_manager import get_db_manager, get_exchange_db_path
 from gemini_telemetry import GeminiTelemetry
 from operational_quality import build_slippage_enforcement_readiness
 from risk_manager import get_kst_now
 
-
-import shutil
 
 class GeminiTelemetryTests(unittest.TestCase):
     def setUp(self):

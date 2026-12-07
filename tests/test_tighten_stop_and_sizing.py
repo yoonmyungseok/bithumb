@@ -1,12 +1,10 @@
 import os
 import sys
-from unittest.mock import MagicMock, patch
-import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from strategy_engine import StrategyPolicy, is_major_market
 from risk_manager import TrailingStopTracker
+from strategy_engine import StrategyPolicy, is_major_market
 
 
 def test_strategy_policy_constants():

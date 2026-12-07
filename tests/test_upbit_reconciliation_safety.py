@@ -1,7 +1,7 @@
 """업비트 REST 대사 우선 원칙과 거래소별 상태 격리 회귀 테스트."""
 
-import os
 import json
+import os
 import shutil
 import sys
 import tempfile

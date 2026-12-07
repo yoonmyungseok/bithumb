@@ -2,6 +2,23 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-07 전 영역 안전성·AI 텔레메트리·웹 보안·DB 최적화·위생 개선
+
+- **트레이딩 코어·주문 안전성 (`src/trading_runtime.py`, `src/realtime_engine.py`, `src/risk_manager.py`, `src/order_safety/`, `src/runtime/`)**:
+  - `TradingCycleEngine`에 `exchange_scope`를 명시 바인딩하고 1차 진입 게이팅의 5분봉 최신봉(`candles_5m[0]`, `candles_5m[:20]`) 정렬 기준과 `warmup_macro_regime()`의 `self.analyzer` 참조를 교정했으며 프로덕션 내 `unittest.mock.Mock` 분기를 제거하고 동일 사이클 스윙 판별 캐시(`runtime/swing_cache.py`)를 적용했다.
+  - `RealtimeRiskEngine`이 공용 `fill_processor`를 주입받도록 개선하고, 주문 취소 직후 즉시 `CANCELED`로 단정하지 않고 `RECONCILIATION_PENDING` 전이 후 단건 REST 대사로 확정하도록 변경했다.
+  - `TrailingStopTracker.reconcile_markets()`가 청산 종목의 `strategy_modes`·`auto_breakeven_active`를 함께 정리하도록 수정했다.
+  - `OrderJournal.record_intent()`/`reconcile_client_order()`의 `_save()` 실패 시 fail-closed 차단, `reconcile_open_orders()` 유일 매칭 제한, `OrderFillProcessor` 저널 락 외부로 텔레그램 I/O 분리, `AckReconcileScheduler` 단일 워커 및 매도 ACK 대사 예약을 반영했다.
+- **AI 파이프라인 (`src/ai_provider.py`, `src/gemini_analyzer.py`, `src/local_llm_provider.py`, `src/groq_provider.py`, `src/trading_bot_bootstrap.py`)**:
+  - `AIProviderTelemetry.get_daily_quota_budget()`/`get_pacing_budget()`의 `api_calls` 키 불일치 버그, `get_entry_block_reason()` 만료 해제 미저장 버그, `.lock` 파일 무한 성장 버그를 수정했다.
+  - Gemini REST 호출을 `?key=` 쿼리스트링에서 `x-goog-api-key` 헤더와 `Session` 커넥션 풀링으로 전환하고 `GeminiAnalyzer` 캐시 키에 `exchange_scope` 격리 및 상한을 적용했다.
+- **대시보드·보안 (`src/web_common.py`, `src/dashboard_server.py`, `src/web_server.py`, `dashboard/`)**:
+  - `COMMON_CONFIG_SCHEMA` 누락 `NameError`와 중복 `cfg_MAX_ORDER_KRW` ID를 수정하고, `os.path.commonpath` 기반 경로 검증, `Content-Length` 1MB 상한, 화이트리스트 CORS, `DASHBOARD_HOST` 기본값 `127.0.0.1`화, `/api/analysis-24h` 60초 TTL 캐시, DOMPurify + `escapeHtml` XSS 방어를 적용했다.
+- **DB·거래소 격리·운영·위생 (`src/db_manager.py`, `src/exchange_runtime_factory.py`, `src/main.py`, `src/main_upbit.py`, `scripts/`, `.github/workflows/test.yml`, `.gitignore`)**:
+  - `DatabaseManager` 인스턴스별 쓰기 락(`_write_lock`) 분리로 WAL 동시 읽기를 복원하고 `trade_id` 유니크 인덱스·`idx_orders_uuid`·차등 `save_position_state()` UPSERT·`reclaim_space()`를 추가했다.
+  - `main_upbit.py`·유틸리티 스크립트의 공용 키/포트 폴백을 차단하고, 공통 안전 컴포넌트 조립을 `exchange_runtime_factory.py`로 통합했다.
+  - `data_backup/`·레거시 임시 파일 Git 추적 해제, 민감 파일 `chmod 600`, CI Ruff 전체 검사 확대 및 58개 잔여 린트 경고를 해소했다.
+
 ## 2026-12-05 거래소별 상태 신선도와 실시간 손절 검사 관측 추가
 
 - 상태 API에 게이트웨이의 거래소별 조회 결과·캐시 출처·최근 성공 시각, 응답 시각과 봇 스냅샷 생성 시각을 추가했다. 조회 실패, 봇 내부 갱신 정체, 통합 집계 정체를 구분하며 오래된 데이터의 안전 상태는 확인 불가로 표시한다.

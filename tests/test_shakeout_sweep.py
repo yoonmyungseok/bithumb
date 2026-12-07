@@ -1,16 +1,13 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from order_safety.cooldown import CooldownManager
 from strategy_engine import (
-    StrategyPolicy,
     entry_signal,
     evaluate_shakeout_sweep_setup,
-    get_shakeout_sweep_alpha_threshold,
 )
 
 

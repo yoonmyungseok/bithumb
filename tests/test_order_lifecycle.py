@@ -7,9 +7,10 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 
+import requests
+
 from order_safety import AmbiguousOrderError, OrderJournal, OrderStatus, SafeOrderExecutor
 from trade_memory import TradeMemoryManager
-import requests
 
 
 class TestOrderLifecycle(unittest.TestCase):

@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from market_screener import MarketScreener
-from risk_controls import RiskGuard, calculate_risk_position_size
+from risk_controls import RiskGuard
 from risk_manager import TrailingStopTracker
 from strategy_engine import StrategyPolicy, evaluate_swing_trend_entry, evaluate_swing_trend_exit
 

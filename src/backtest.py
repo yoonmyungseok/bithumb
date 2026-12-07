@@ -2,9 +2,17 @@ import argparse
 import logging
 import sys
 from typing import Any
+
 from bithumb_api import BithumbAPI
 from order_safety import calculate_partial_take_profit_volume, calculate_risk_position_size
-from strategy_engine import StrategyPolicy, calculate_chandelier_exit, classify_btc_regime, entry_signal, get_time_stop_bars_5m, select_completed_candles
+from strategy_engine import (
+    StrategyPolicy,
+    calculate_chandelier_exit,
+    classify_btc_regime,
+    entry_signal,
+    get_time_stop_bars_5m,
+    select_completed_candles,
+)
 
 # 윈도우 cp949 인코딩 표준화
 if sys.platform == "win32":

@@ -1,18 +1,16 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
+from runtime_config import load_runtime_risk_settings
 from strategy_engine import (
     StrategyPolicy,
-    is_ai_direct_entry_eligible,
     evaluate_shakeout_sweep_setup,
-    get_shakeout_sweep_alpha_threshold,
+    is_ai_direct_entry_eligible,
 )
 from trading_runtime import validate_emergency_exit_safety
-from runtime_config import load_runtime_risk_settings
 
 
 class TestOptionATradingImprovements(unittest.TestCase):

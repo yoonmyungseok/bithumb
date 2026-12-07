@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from order_safety import OrderJournal, OrderStatus, OrderFillProcessor
+from order_safety import OrderFillProcessor, OrderJournal, OrderStatus
 
 
 class TestBuyFillAlert(unittest.TestCase):

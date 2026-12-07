@@ -15,7 +15,6 @@ from order_safety.journal import (
     MAX_RECONCILIATION_STALENESS_SEC,
     OrderJournal,
 )
-from order_safety.types import OrderStatus
 
 
 class TestOrderJournalPersistence(unittest.TestCase):

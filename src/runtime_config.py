@@ -653,6 +653,7 @@ class CommonConfigManager:
         import io
         import tempfile
         import time
+
         from dotenv.main import parse_stream, with_warn_for_invalid_lines
 
         if not os.path.exists(self.env_path):

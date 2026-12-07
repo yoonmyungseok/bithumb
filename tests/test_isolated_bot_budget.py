@@ -9,8 +9,8 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from risk_controls import RiskGuard, get_dynamic_portfolio_tiers
 from position_guard import get_bot_held_markets, get_manual_held_markets
+from risk_controls import RiskGuard, get_dynamic_portfolio_tiers
 
 
 class TestIsolatedBotBudgetMode(unittest.TestCase):

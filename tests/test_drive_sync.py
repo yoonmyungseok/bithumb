@@ -7,8 +7,6 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from drive_sync import DriveAnalysis24hSyncer
-from dashboard_server import UnifiedDashboardServer
-from web_server import DashboardWebServer
 
 
 class DriveSyncTests(unittest.TestCase):

@@ -5,16 +5,15 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from market_screener import MarketScreener
+from risk_manager import TrailingStopTracker
 from strategy_engine import (
     StrategyPolicy,
     classify_btc_regime,
+    entry_signal,
     get_alpha_buy_threshold,
     get_momentum_breakout_alpha_threshold,
-    entry_signal,
-    is_major_market,
 )
-from market_screener import MarketScreener
-from risk_manager import TrailingStopTracker
 
 
 class TestBullTrendStrategy(unittest.TestCase):

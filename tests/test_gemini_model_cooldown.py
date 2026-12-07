@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from ai_provider import BaseGeminiProvider, GeminiProvider, BithumbGeminiProvider, AIProviderTelemetry
+from ai_provider import AIProviderTelemetry, BaseGeminiProvider, BithumbGeminiProvider, GeminiProvider
 from gemini_analyzer import GeminiAnalyzer
 from gemini_telemetry import GeminiTelemetry
 

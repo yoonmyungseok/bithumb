@@ -14,8 +14,6 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from order_safety import (
-    CooldownManager,
-    OrderJournal,
     load_json_with_backup_recovery,
     write_json_atomically,
 )

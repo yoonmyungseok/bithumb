@@ -2,7 +2,7 @@ import math
 import os
 import threading
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 KST = timezone(timedelta(hours=9))
@@ -458,31 +458,30 @@ class StrategyPolicy:
     V_SHAPE_REBOUND_THRESHOLD: float = 0.015     # 저점 대비 +1.5% 이상 반등
     V_SHAPE_VOLUME_RATIO: float = 1.8            # 20이평 거래량 대비 1.8배(180%) 이상
     _MACRO_SHOCK_STATE: dict[str, dict[str, Any]] = {}
+    _MACRO_SHOCK_LOCK = threading.RLock()
 
     @classmethod
     def set_macro_shock(cls, scope: str, until_ts: float, reason: str = "", trough_price: float = 0.0) -> None:
         """거래소 스코프별 매크로 쇼크 쿨다운 상태를 등록한다."""
         sc = str(scope or "global").strip().lower()
-        cls._MACRO_SHOCK_STATE[sc] = {
-            "until_ts": float(until_ts),
-            "reason": str(reason),
-            "updated_at": time.time(),
-            "trough_price": float(trough_price),
-            "shock_time": time.time(),
-        }
+        with cls._MACRO_SHOCK_LOCK:
+            cls._MACRO_SHOCK_STATE[sc] = {
+                "until_ts": float(until_ts),
+                "reason": str(reason),
+                "updated_at": time.time(),
+                "trough_price": float(trough_price),
+                "shock_time": time.time(),
+            }
 
     @classmethod
     def clear_macro_shock(cls, scope: str, reason: str = "") -> bool:
-        """거래소 스코프별 매크로 쇼크 쿨다운을 조기 해제한다."""
+        """지정한 거래소 스코프의 매크로 쇼크 쿨다운만 격리 해제한다."""
         sc = str(scope or "global").strip().lower()
-        cleared = False
-        if sc in cls._MACRO_SHOCK_STATE:
-            del cls._MACRO_SHOCK_STATE[sc]
-            cleared = True
-        if "global" in cls._MACRO_SHOCK_STATE:
-            del cls._MACRO_SHOCK_STATE["global"]
-            cleared = True
-        return cleared
+        with cls._MACRO_SHOCK_LOCK:
+            if sc in cls._MACRO_SHOCK_STATE:
+                del cls._MACRO_SHOCK_STATE[sc]
+                return True
+            return False
 
     @classmethod
     def check_macro_shock_v_shape_release(
@@ -520,7 +519,7 @@ class StrategyPolicy:
             float(c.get("low_price") or c.get("trade_price") or 0.0)
             for c in candles_5m[:lookback]
         ]
-        recent_lows = [l for l in recent_lows if l > 0]
+        recent_lows = [low_val for low_val in recent_lows if low_val > 0]
         recorded_trough = float(entry.get("trough_price", 0.0))
         if recorded_trough > 0:
             recent_lows.append(recorded_trough)
@@ -571,12 +570,13 @@ class StrategyPolicy:
         """거래소 스코프별 매크로 쇼크 쿨다운 활성 여부와 남은 시간, 사유를 반환한다."""
         sc = str(scope or "global").strip().lower()
         now = time.time()
-        entry = cls._MACRO_SHOCK_STATE.get(sc) or cls._MACRO_SHOCK_STATE.get("global")
-        if entry:
-            until_ts = float(entry.get("until_ts", 0.0))
-            if now < until_ts:
-                return True, until_ts, str(entry.get("reason", ""))
-        return False, 0.0, ""
+        with cls._MACRO_SHOCK_LOCK:
+            entry = cls._MACRO_SHOCK_STATE.get(sc) or cls._MACRO_SHOCK_STATE.get("global")
+            if entry:
+                until_ts = float(entry.get("until_ts", 0.0))
+                if now < until_ts:
+                    return True, until_ts, str(entry.get("reason", ""))
+            return False, 0.0, ""
 
     # 4-0-3. 박스권/횡보 레짐 가변 타이트 손절 (Dynamic Regime Tight Stop)
     STOP_LOSS_PCT_SIDEWAYS: float = 0.015       # 박스권/횡보 기본 손절선 -1.5% (기존 -2.2% 대비 축소)

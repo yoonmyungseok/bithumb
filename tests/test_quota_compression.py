@@ -14,9 +14,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import shutil
 import tempfile
 
-from gemini_telemetry import GeminiTelemetry
 from gemini_analyzer import GeminiAnalyzer
-from trading_runtime import MarketEntryInputs, EntryGatingResult, TradingCycleEngine
+from gemini_telemetry import GeminiTelemetry
+from trading_runtime import MarketEntryInputs, TradingCycleEngine
 
 
 class TestQuotaCompression(unittest.TestCase):

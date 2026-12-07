@@ -13,10 +13,17 @@ from typing import Any, Callable
 
 from dotenv import load_dotenv
 
+from cycle_observability import CycleGeminiDerivedBlockAggregator, CyclePerformanceSlice
 from exchange_adapter import ExchangeAdapter
 from gemini_analyzer import GeminiAnalyzer
-from order_safety import calculate_partial_take_profit_volume, calculate_risk_position_size, evaluate_buy_orderbook_impact
+from market_intelligence import MarketIntelligenceService
+from order_safety import (
+    calculate_partial_take_profit_volume,
+    calculate_risk_position_size,
+    evaluate_buy_orderbook_impact,
+)
 from risk_manager import get_fear_and_greed_index, get_kst_now, get_kst_now_str
+from runtime import evaluate_swing_entry_cached
 from runtime_config import get_exchange_env_setting, load_runtime_risk_settings
 from strategy_engine import (
     StrategyPolicy,
@@ -25,22 +32,20 @@ from strategy_engine import (
     calculate_vwap,
     classify_listing_maturity,
     entry_signal,
-    should_block_for_minimum_candles,
     evaluate_swing_trend_entry,
     evaluate_swing_trend_exit,
     get_momentum_extended_alpha_threshold,
     has_confirmed_swing_trend_candles,
-    is_new_listing_eligible,
     is_ai_direct_entry_eligible,
     is_major_market,
+    is_new_listing_eligible,
     is_night_session,
     is_rs_leader,
     recovery_rebound_signal,
     select_completed_candles,
+    should_block_for_minimum_candles,
     should_force_swing_data_unavailable_exit,
 )
-from market_intelligence import MarketIntelligenceService
-from cycle_observability import CycleGeminiDerivedBlockAggregator, CyclePerformanceSlice
 from trading_orchestrator import TradingOrchestrator
 
 
@@ -461,6 +466,8 @@ class TradingCycleEngine:
         self.config = config
         self.context = context
         self.profile = config.profile
+        raw_scope = getattr(self.profile, "exchange_key", "")
+        self.exchange_scope = raw_scope if isinstance(raw_scope, str) else ""
         self.exit_profile = config.exit_profile
         self.entry_profile = config.entry_profile
         self.buy_profile = config.buy_profile
@@ -468,6 +475,7 @@ class TradingCycleEngine:
             self.config.analyzer_factory() if self.config.analyzer_factory else
             (GeminiAnalyzer(api_key=self.config.gemini_api_key) if self.config.gemini_api_key else None)
         )
+        self._swing_entry_cycle_cache: dict[tuple[str, float, int], tuple[bool, str]] = {}
 
     def _load_cycle_environment(self) -> None:
         """공통 .env 로드 후 거래소 전용 env_file로 오버라이드하여 계층적으로 환경을 갱신한다."""
@@ -482,6 +490,7 @@ class TradingCycleEngine:
 
     def run_cycle_prefix(self, timings: dict[str, float] | None = None) -> CyclePrefixResult:
         """환경 로드 -> REST 대사 -> 포트폴리오 -> BTC 레짐 -> 스크리닝 -> WS -> audit."""
+        self._swing_entry_cycle_cache.clear()
         ctx = self.context
         profile = self.profile
         logger = ctx.logger
@@ -582,8 +591,7 @@ class TradingCycleEngine:
         dyn_top_count = snapshot.top_count
 
         # 독립 시드 모드(ISOLATED_BOT_BUDGET_MODE) 및 수동 자산 분리 설정 로드
-        from runtime_config import get_exchange_env_setting
-        from position_guard import get_bot_held_markets, get_manual_held_markets
+        from position_guard import get_bot_held_markets
 
         ex_scope = getattr(profile, "exchange_key", "bithumb")
         isolated_bot_budget_mode = get_exchange_env_setting(
@@ -1033,8 +1041,7 @@ class TradingCycleEngine:
                 if ai_action == "EMERGENCY_EXIT":
                     is_bot_pos = self._is_bot_managed_position(market)
                     raw_swing = getattr(ctx.trailing_tracker, "is_swing_position", lambda m: False)(market)
-                    from unittest.mock import Mock
-                    is_swing = False if isinstance(raw_swing, Mock) else bool(raw_swing)
+                    is_swing = bool(raw_swing) if isinstance(raw_swing, (bool, int)) else False
                     is_safe_to_exit, guard_reason, fallback_action = validate_emergency_exit_safety(
                         market=market,
                         korean_name=korean_name,
@@ -1537,8 +1544,12 @@ class TradingCycleEngine:
                 or str(candidate_metadata.get("strategy_mode", "")).upper() == "SWING"
             )
             if is_swing_candidate and not is_holding:
-                is_swing_entry_ok, swing_entry_reason = evaluate_swing_trend_entry(
-                    candles_4h, current_price,
+                is_swing_entry_ok, swing_entry_reason = evaluate_swing_entry_cached(
+                    self._swing_entry_cycle_cache,
+                    market,
+                    candles_4h,
+                    current_price,
+                    evaluate_swing_trend_entry,
                 )
                 if not is_swing_entry_ok:
                     logger.info("[%s] %s", market, swing_entry_reason)
@@ -1688,14 +1699,15 @@ class TradingCycleEngine:
         allow_ai = getattr(market_inputs, "allow_ai_analysis", True)
 
         # 1차 유효성 게이팅: 로컬 룰이 관망인 종목이 AI 검토를 받으려면 최소한의 싹수가 있어야 함
-        curr_open = float(candles_5m[-1].get("opening_price", current_price)) if candles_5m else current_price
+        # API 캔들은 최신순(index 0 = 최신봉)이므로 0번 봉 시가와 최근 20봉을 사용한다.
+        curr_open = float(candles_5m[0].get("opening_price", current_price)) if candles_5m else current_price
         is_candle_valid = current_price >= (curr_open * 0.996)  # 5분봉이 -0.4% 초과 장대음봉 추락 중이 아닐 것
-        is_macro_shock, shock_until, shock_reason = StrategyPolicy.is_macro_shock_active(getattr(self, "exchange_scope", ""))
+        is_macro_shock, shock_until, shock_reason = StrategyPolicy.is_macro_shock_active(self.exchange_scope)
         is_macro_valid = not is_btc_crashing and btc_regime != "PANIC_SELL" and not is_macro_shock
 
         rsi_valid = True
         if candles_5m and len(candles_5m) >= 15:
-            prices = [float(c.get("trade_price", 0)) for c in candles_5m[-20:]]
+            prices = [float(c.get("trade_price", 0)) for c in candles_5m[:20]]
             from gemini_analyzer import GeminiAnalyzer as GA
             rsi_val = GA.calculate_rsi(prices, 14)
             rsi_valid = (35.0 <= rsi_val <= 75.0) or (len(set(prices)) <= 1)
@@ -1983,8 +1995,12 @@ class TradingCycleEngine:
         swing_entry_passed = True
         swing_fail_reason = ""
         if is_swing_candidate:
-            swing_entry_passed, swing_fail_reason = evaluate_swing_trend_entry(
-                candles_4h, current_price,
+            swing_entry_passed, swing_fail_reason = evaluate_swing_entry_cached(
+                self._swing_entry_cycle_cache,
+                market,
+                candles_4h,
+                current_price,
+                evaluate_swing_trend_entry,
             )
 
         if action == "BUY" and not selected_entry.get("allow_buy", False):
@@ -2000,13 +2016,12 @@ class TradingCycleEngine:
                 if hasattr(ctx.cooldown_manager, "is_in_cooldown")
                 else (False, 0.0)
             )
-            from unittest.mock import Mock
-            if isinstance(cd_res, Mock):
-                in_cd = False
-            elif isinstance(cd_res, (tuple, list)) and len(cd_res) > 0:
+            if isinstance(cd_res, (tuple, list)) and len(cd_res) > 0:
                 in_cd = bool(cd_res[0])
-            else:
+            elif isinstance(cd_res, (bool, int)):
                 in_cd = bool(cd_res)
+            else:
+                in_cd = False
             can_enter_daily = not in_cd
             market_change_rate = float(
                 candidate_metadata.get("change_rate")
@@ -2238,7 +2253,13 @@ class TradingCycleEngine:
             reason = f"[🆕신규상장 단타 소액(목표 +{StrategyPolicy.NEW_LISTING_TARGET_PCT * 100:.1f}%, 손절 -{StrategyPolicy.NEW_LISTING_STOP_LOSS_PCT * 100:.1f}%)] {reason}"
 
         if (effective_candidate_type == "SWING" or candidate_metadata.get("strategy_mode") == "SWING") and action == "BUY":
-            swing_ok, swing_reason = evaluate_swing_trend_entry(candles_4h, current_price)
+            swing_ok, swing_reason = evaluate_swing_entry_cached(
+                self._swing_entry_cycle_cache,
+                market,
+                candles_4h,
+                current_price,
+                evaluate_swing_trend_entry,
+            )
             if not swing_ok:
                 action = "HOLD"
                 reason = f"스윙 전략 4H 추세 미달 최종 차단: {swing_reason} | {reason}"
@@ -2652,8 +2673,12 @@ class TradingCycleEngine:
         is_major = is_major_market(market)
         is_swing = (strategy_mode == "SWING")
         if is_swing and getattr(market_inputs, "candles_4h", None):
-            swing_entry_ok, swing_fail_reason = evaluate_swing_trend_entry(
-                market_inputs.candles_4h, current_price,
+            swing_entry_ok, swing_fail_reason = evaluate_swing_entry_cached(
+                self._swing_entry_cycle_cache,
+                market,
+                market_inputs.candles_4h,
+                current_price,
+                evaluate_swing_trend_entry,
             )
             if not swing_entry_ok:
                 logger.warning("[%s] 스윙 주문 실행 직전 4H 추세 미달 fail-closed 차단: %s", market, swing_fail_reason)
@@ -3273,7 +3298,7 @@ class TradingCycleEngine:
         except Exception as exc:
             self.context.logger.debug("Groq 시장 분석 웜업 예외 (무시): %s", exc)
 
-        analyzer = getattr(self.context, "analyzer", None)
+        analyzer = self.analyzer
         if analyzer is None or not hasattr(analyzer, "diagnose_macro_regime"):
             return
         try:

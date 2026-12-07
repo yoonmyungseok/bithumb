@@ -1,7 +1,6 @@
 """Tests for trading_runtime RISK_OFF enhanced entry guards."""
 
 import unittest
-from unittest.mock import MagicMock, patch
 
 from strategy_engine import StrategyPolicy
 

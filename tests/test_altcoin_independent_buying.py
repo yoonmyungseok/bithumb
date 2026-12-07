@@ -1,10 +1,11 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
+from market_screener import MarketScreener
 from strategy_engine import (
     StrategyPolicy,
     entry_signal,
@@ -12,7 +13,6 @@ from strategy_engine import (
     get_momentum_breakout_alpha_threshold,
     get_time_stop_bars_5m,
 )
-from market_screener import MarketScreener
 
 
 class TestAltcoinIndependentBuying(unittest.TestCase):

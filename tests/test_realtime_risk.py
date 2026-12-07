@@ -20,15 +20,14 @@ if "jwt" not in sys.modules:
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from gemini_analyzer import GeminiAnalyzer
 from strategy_engine import (
-    calculate_atr,
     calculate_bollinger_bands,
     calculate_ema,
     calculate_macd,
     calculate_rsi,
     entry_signal,
 )
-from gemini_analyzer import GeminiAnalyzer
 
 
 class RealtimeRiskAndIndicatorTests(unittest.TestCase):
@@ -77,6 +76,7 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
 
     def test_private_websocket_list_message_handling(self):
         import json
+
         from private_websocket_manager import BithumbPrivateWebSocketClient
         
         received_orders = []
@@ -155,9 +155,10 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
         self.assertTrue(hasattr(api.session, "post"))
 
     def test_risk_manager_cashflow_and_trailing(self):
-        import tempfile
-        from risk_manager import DailyRiskManager, TrailingStopTracker
         import datetime
+        import tempfile
+
+        from risk_manager import DailyRiskManager, TrailingStopTracker
 
         with tempfile.TemporaryDirectory() as tmpdir:
             rm = DailyRiskManager(max_loss_pct=0.05, data_dir=tmpdir)
@@ -182,12 +183,13 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
             self.assertEqual(action2, "PARTIAL_TP_1")
 
     def test_bot_controller_dashboard_and_pause(self):
+        import tempfile
+
         from bot_controller import BotController
         from order_safety import OrderJournal, SafeOrderExecutor
         from risk_manager import DailyRiskManager, TrailingStopTracker
-        from trade_memory import TradeMemoryManager
         from telegram_alert import TelegramAlert
-        import tempfile
+        from trade_memory import TradeMemoryManager
 
         with tempfile.TemporaryDirectory() as tmpdir:
             paused_state = [False]
@@ -232,8 +234,8 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
             self.assertFalse(get_paused())
 
     def test_realtime_engine_resolve_exchange_name(self):
+        from exchange_adapter import BithumbAdapter, UpbitAdapter
         from realtime_engine import RealtimeRiskEngine
-        from exchange_adapter import BithumbAdapter, UpbitAdapter, ExchangeProfile
 
         dummy_client = types.SimpleNamespace(get_balances=lambda: {})
         bithumb_adapter = BithumbAdapter(dummy_client)

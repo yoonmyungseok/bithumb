@@ -55,6 +55,7 @@ ENV/
 htmlcov/
 .tox/
 .test-runtime/
+.test-tmp-*/
 
 # ==========================================
 # 로그 및 임시 파일 / 런타임 데이터
@@ -77,6 +78,7 @@ logs/
 
 # 데이터 디렉토리
 data/*
+data_backup/
 !data/.gitkeep
 !data/upbit/
 data/upbit/*

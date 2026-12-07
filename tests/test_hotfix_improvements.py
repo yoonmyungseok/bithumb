@@ -8,9 +8,10 @@ SRC_DIR = os.path.join(PROJECT_ROOT, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from websocket_manager import BithumbWebSocketClient, WebSocketHealthState
-from upbit_websocket import UpbitWebSocketClient, WebSocketHealthState as UpbitWebSocketHealthState
 from strategy_engine import entry_signal
+from upbit_websocket import UpbitWebSocketClient
+from upbit_websocket import WebSocketHealthState as UpbitWebSocketHealthState
+from websocket_manager import BithumbWebSocketClient, WebSocketHealthState
 
 
 class TestHotfixImprovements(unittest.TestCase):

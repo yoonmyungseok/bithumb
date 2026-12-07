@@ -23,17 +23,13 @@ def send_test_report(exchange_name: str):
     print(f"\n==========================================")
     print(f"[{exchange_name.upper()}] 텔레그램 테스트 전송 준비 중...")
     
-    # 환경변수 로드
-    common_env = ROOT_DIR / ".env"
+    # 거래소별 환경 파일을 격리해 읽고 공용 TELEGRAM_* 폴백은 허용하지 않는다.
+    from dotenv import dotenv_values
     ex_env = ROOT_DIR / f".env.{ex_key}"
-    
-    if common_env.exists():
-        load_dotenv(common_env, override=True)
-    if ex_env.exists():
-        load_dotenv(ex_env, override=True)
+    env_map = dotenv_values(ex_env) if ex_env.exists() else {}
 
-    token = os.getenv(f"{ex_key.upper()}_TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.getenv(f"{ex_key.upper()}_TELEGRAM_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    token = str(env_map.get(f"{ex_key.upper()}_TELEGRAM_BOT_TOKEN") or os.getenv(f"{ex_key.upper()}_TELEGRAM_BOT_TOKEN") or "").strip()
+    chat_id = str(env_map.get(f"{ex_key.upper()}_TELEGRAM_CHAT_ID") or os.getenv(f"{ex_key.upper()}_TELEGRAM_CHAT_ID") or "").strip()
 
     if not token or not chat_id:
         print(f"❌ {exchange_name} 텔레그램 토큰 또는 Chat ID가 설정되지 않았습니다.")

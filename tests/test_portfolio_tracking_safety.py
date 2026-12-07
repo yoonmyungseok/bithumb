@@ -4,8 +4,8 @@ import logging
 import unittest
 from unittest.mock import MagicMock
 
+from risk_manager import _fetch_held_prices, filter_small_manual_holdings
 from trading_orchestrator import TradingOrchestrator
-from risk_manager import filter_small_manual_holdings, _fetch_held_prices
 
 
 class PortfolioTrackingSafetyTests(unittest.TestCase):

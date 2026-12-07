@@ -2,7 +2,7 @@
 
 - 외부 추가 라이브러리 없이 requests를 통해 Groq의 OpenAI 호환 엔드포인트를 호출합니다.
 - API 키 및 비밀정보는 로그와 결과 객체에 절대 노출하지 않습니다.
-- JSON 모드와 스키마 검증, 그리고 모델 순차 폴백(Llama 3.3 70B -> Llama 3.1 8B)을 지원합니다.
+- JSON 모드와 스키마 검증, 그리고 모델 순차 폴백(gpt-oss-120b -> qwen3.8-27b -> gpt-oss-20b)을 지원합니다.
 """
 
 from __future__ import annotations
@@ -89,6 +89,36 @@ class GroqProvider:
         self.last_latency_sec = 0.0
         self.last_error = ""
 
+    @staticmethod
+    def _validate_schema(data: Any, schema: dict[str, Any]) -> bool:
+        """필수 키, 타입 및 enum 제약을 로컬에서 검증한다."""
+        if not isinstance(data, dict):
+            return False
+        for field in schema.get("required", []):
+            if field not in data or data[field] is None:
+                return False
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            for key, spec in properties.items():
+                if key not in data or not isinstance(spec, dict):
+                    continue
+                val = data[key]
+                expected_type = spec.get("type")
+                if expected_type == "string" and not isinstance(val, str):
+                    return False
+                if expected_type == "number" and not isinstance(val, (int, float)):
+                    return False
+                if expected_type == "integer" and (not isinstance(val, int) or isinstance(val, bool)):
+                    return False
+                if expected_type == "boolean" and not isinstance(val, bool):
+                    return False
+                if expected_type == "array" and not isinstance(val, list):
+                    return False
+                enum_vals = spec.get("enum")
+                if isinstance(enum_vals, list) and val not in enum_vals:
+                    return False
+        return True
+
     @property
     def is_available(self) -> bool:
         """API 키가 설정되어 호출 가능한 상태인지 확인합니다."""
@@ -171,13 +201,11 @@ class GroqProvider:
                         self.failed_calls += 1
                         continue
 
-                    # 스키마 필수 필드 검증 (제공된 경우)
-                    if schema and isinstance(parsed_json, dict):
-                        required_fields = schema.get("required", [])
-                        if not all(field in parsed_json for field in required_fields):
-                            last_error_kind = "SCHEMA_VALIDATION_FAILED"
-                            self.failed_calls += 1
-                            continue
+                    # 스키마 필수 필드 및 타입/enum 검증 (제공된 경우)
+                    if schema and not self._validate_schema(parsed_json, schema):
+                        last_error_kind = "SCHEMA_VALIDATION_FAILED"
+                        self.failed_calls += 1
+                        continue
 
                     self.success_calls += 1
                     self.last_error = ""

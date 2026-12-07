@@ -19,9 +19,9 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from external_macro_briefing import (
+    _REMOTE_CALENDAR_CACHE,
     EXTERNAL_BRIEFING_LLM_SCHEMA,
     ExternalMacroBriefingService,
-    _REMOTE_CALENDAR_CACHE,
     calculate_kimchi_premium_pct,
     classify_kimchi_premium_status,
     evaluate_macro_calendar,

@@ -3,7 +3,6 @@
 import json
 import logging
 import queue
-import threading
 import time
 import uuid
 import warnings
@@ -11,7 +10,6 @@ from collections.abc import Callable
 from typing import Any
 
 import jwt
-import websocket
 
 try:
     from jwt.warnings import InsecureKeyLengthWarning

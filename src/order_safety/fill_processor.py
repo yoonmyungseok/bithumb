@@ -60,6 +60,7 @@ class OrderFillProcessor:
         """
         체결 내역을 멱등(Idempotent)하고 단조적(Monotonic)으로 반영하며 슬리피지를 추적하는 단일 체결 처리기 (P0-1, P0-3)
         """
+        pending_telegram_caption: str | None = None
         with self.order_journal._lock:
             order = None
             for o in self.order_journal.orders:
@@ -152,7 +153,13 @@ class OrderFillProcessor:
                     tp = entry_snapshot.get("target_price") or order.get("target_price")
                     sl = entry_snapshot.get("stop_loss") or order.get("stop_loss")
                     alpha = entry_snapshot.get("alpha_score")
-                    raw_exchange = str(entry_snapshot.get("exchange") or order.get("exchange_name") or "").upper()
+                    raw_exchange = str(
+                        entry_snapshot.get("exchange")
+                        or order.get("exchange")
+                        or order.get("exchange_name")
+                        or getattr(self.order_journal, "exchange_scope", "")
+                        or ""
+                    ).upper()
                     exchange_tag = "업비트" if "UPBIT" in raw_exchange else "빗썸"
                     entry_reason = entry_snapshot.get("entry_reason") or order.get("entry_reason") or ""
                     currency = market.replace("KRW-", "")
@@ -180,13 +187,7 @@ class OrderFillProcessor:
                     )
 
                     if self.send_fill_alerts and self.telegram:
-                        try:
-                            if chart_img:
-                                self.telegram.send_photo(chart_img, caption=caption)
-                            else:
-                                self.telegram.send_message(caption)
-                        except Exception as te:
-                            logger.warning("매수 체결 텔레그램 알림 발송 실패: %s", te)
+                        pending_telegram_caption = caption
 
 
                 else:
@@ -386,7 +387,7 @@ class OrderFillProcessor:
                 update_fields["exchange_uuid"] = exchange_uuid
             self.order_journal.mark(client_order_id, status, **update_fields)
 
-            return {
+            result = {
                 "processed": (fill_delta > 0),
                 "fill_delta": fill_delta,
                 "fee_delta": fee_delta,
@@ -396,3 +397,15 @@ class OrderFillProcessor:
                 "status": status,
                 "order": order,
             }
+
+        # 네트워크 I/O(텔레그램 발송)는 저널 락 해제 후 실행해 실시간 손절 조회를 블로킹하지 않는다.
+        if pending_telegram_caption and self.telegram:
+            try:
+                if chart_img:
+                    self.telegram.send_photo(chart_img, caption=pending_telegram_caption)
+                else:
+                    self.telegram.send_message(pending_telegram_caption)
+            except Exception as te:
+                logger.warning("매수 체결 텔레그램 알림 발송 실패: %s", te)
+
+        return result

@@ -4,10 +4,10 @@ import os
 import shutil
 import tempfile
 import unittest
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
-from src.analysis_24h_generator import Analysis24hGenerator, KST
+from src.analysis_24h_generator import KST, Analysis24hGenerator
 from src.groq_provider import GroqResult
 
 

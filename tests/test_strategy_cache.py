@@ -7,8 +7,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from risk_manager import StrategyCacheManager
 from gemini_analyzer import GeminiAnalyzer
+from risk_manager import StrategyCacheManager
 
 
 class TestStrategyCacheManager(unittest.TestCase):

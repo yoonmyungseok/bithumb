@@ -1,26 +1,24 @@
 import os
 import sys
 import unittest
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from market_screener import (
+    MarketScreener,
+)
 from strategy_engine import (
+    KST,
     StrategyPolicy,
-    is_night_session,
     calculate_composite_alpha_score,
     entry_signal,
     get_alpha_buy_threshold,
-    is_ai_direct_entry_eligible,
     get_momentum_breakout_alpha_threshold,
-    KST,
-)
-from market_screener import (
-    MarketScreener,
-    EXCLUDED_MAJOR_SCALPING_MARKETS,
-    EXCLUDED_STABLE_MARKETS,
+    is_ai_direct_entry_eligible,
+    is_night_session,
 )
 
 

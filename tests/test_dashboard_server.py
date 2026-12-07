@@ -1,4 +1,3 @@
-import json
 import os
 import sys
 import unittest
@@ -314,7 +313,7 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertTrue(all("빗썸" not in item["message"] for item in upbit["alerts"]))
 
     def test_default_host_binding_from_env_or_default(self):
-        """환경변수 DASHBOARD_HOST 설정 시 해당 값을 채택하고, 미설정 시 100.76.22.126을 기본 채택해야 한다."""
+        """환경변수 DASHBOARD_HOST 설정 시 해당 값을 채택하고, 미설정 시 127.0.0.1을 기본 채택해야 한다."""
         with patch.dict(os.environ, {"DASHBOARD_HOST": "100.76.22.126", "DASHBOARD_PORT": "7979"}, clear=False):
             server = UnifiedDashboardServer()
             self.assertEqual(server.host, "100.76.22.126")
@@ -324,7 +323,7 @@ class UnifiedDashboardServerTests(unittest.TestCase):
             if "DASHBOARD_HOST" in os.environ:
                 del os.environ["DASHBOARD_HOST"]
             server_default = UnifiedDashboardServer(port=17999)
-            self.assertEqual(server_default.host, "100.76.22.126")
+            self.assertEqual(server_default.host, "127.0.0.1")
 
     def test_explicit_host_override(self):
         """명시적으로 인자로 넘긴 host는 환경 변수보다 우선하여 바인딩되어야 한다."""
@@ -721,6 +720,7 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         """strategy_decisions 조회·집계가 거래소별로 격리되고 통합 대시보드에서 최신순 병합되는지 검증"""
         import tempfile
         import time
+
         from db_manager import DatabaseManager, reset_db_manager_cache
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -820,6 +820,7 @@ class UnifiedDashboardServerTests(unittest.TestCase):
     def test_bot_controller_soft_kill_switch_pause_buy_and_resume_buy(self):
         """pause_buy 및 resume_buy 액션이 신규 매수 중지/재개 경로로 안전하게 연결되는지 검증"""
         from unittest.mock import MagicMock
+
         from bot_controller import BotController
 
         paused_state = {"val": False}

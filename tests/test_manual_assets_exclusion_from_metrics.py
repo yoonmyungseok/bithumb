@@ -14,7 +14,6 @@ from bot_controller import BotController
 from dashboard_server import UnifiedDashboardServer
 from order_safety.fill_processor import OrderFillProcessor
 from order_safety.types import OrderStatus
-from position_guard import calculate_bot_equity, calculate_bot_unrealized_pnl
 from risk_manager import DailyRiskManager, build_positions_data, get_held_markets
 
 
@@ -296,6 +295,7 @@ class ManualAssetsExclusionTests(unittest.TestCase):
     def test_calculate_total_equity_and_refresh_portfolio_exclude_all_manual_coins(self):
         """트레이딩 사이클 총 자산 계산 및 시세 평가에서 모든 수동 매수 코인이 배제되는지 검증."""
         import logging
+
         from risk_manager import calculate_total_equity, get_held_markets
         from trading_orchestrator import TradingOrchestrator
 

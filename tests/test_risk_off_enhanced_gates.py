@@ -1,11 +1,10 @@
 """Tests for enhanced RISK_OFF entry gates: minimum alpha score 80 and positive MACD acceleration."""
 
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from strategy_engine import (
     StrategyPolicy,
-    calculate_composite_alpha_score,
     entry_signal,
     get_alpha_buy_threshold,
 )

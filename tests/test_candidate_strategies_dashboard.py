@@ -5,10 +5,10 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from strategy_engine import StrategyPolicy
 from bot_controller import BotController
 from order_safety import OrderJournal, SafeOrderExecutor
 from risk_manager import DailyRiskManager, TrailingStopTracker, build_candidates_data, build_positions_data
+from strategy_engine import StrategyPolicy
 from telegram_alert import TelegramAlert
 from trade_memory import TradeMemoryManager
 from web_server import DashboardWebServer

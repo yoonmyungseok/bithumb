@@ -2,16 +2,16 @@ import datetime
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from strategy_engine import (
+    KST,
     StrategyPolicy,
     entry_signal,
     get_momentum_breakout_alpha_threshold,
     is_weekend_session,
-    KST,
 )
 
 

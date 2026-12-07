@@ -2,14 +2,15 @@ import datetime
 import os
 import sys
 from unittest.mock import MagicMock, patch
+
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from market_screener import (
     MarketScreener,
-    is_reset_grace_period,
     get_effective_change_rate_thresholds,
+    is_reset_grace_period,
 )
 
 

@@ -17,48 +17,28 @@ from typing import Any
 from dotenv import load_dotenv
 
 from ai_provider import AIProviderTelemetry
-from upbit_ai import (
-    build_upbit_analyzer,
-    get_upbit_ai_config_block_reason,
-    get_upbit_ai_entry_block_reason,
-)
 from bot_controller import BotController
-from chart_renderer import ChartRenderer
-from db_manager import get_db_manager, get_exchange_db_path
 from exchange_adapter import ExchangeAdapter, UpbitAdapter
-from gemini_analyzer import GeminiAnalyzer
 from gemini_telemetry import GeminiTelemetry
 from market_screener import MarketScreener
 from order_safety import (
-    AckReconcileScheduler,
-    CooldownManager,
-    OrderFillProcessor,
-    OrderJournal,
-    RiskGuard,
-    SafeOrderExecutor,
     get_dynamic_portfolio_tiers,
     write_json_atomically,
 )
-from order_safety.risk_off_loss_reentry import RiskOffLossReentryGuard
 from paper_broker import PaperBroker
 from realtime_engine import RealtimeRiskEngine
+from risk_manager import (
+    StrategyCacheManager,
+    calculate_total_equity,
+    get_held_markets,
+    get_kst_now_str,
+)
 from runtime_config import (
     get_exchange_env_setting,
     load_runtime_risk_settings,
     normalize_trading_mode,
 )
-from risk_manager import (
-    DailyRiskManager,
-    StrategyCacheManager,
-    TrailingStopTracker,
-    calculate_total_equity,
-    get_fear_and_greed_index,
-    get_held_markets,
-    get_kst_now_str,
-)
 from strategy_engine import StrategyPolicy
-from telegram_alert import TelegramAlert
-from trade_memory import TradeMemoryManager
 from trading_bot_bootstrap import (
     ExchangeBootstrapProfile,
     TradingBootstrapContext,
@@ -75,6 +55,10 @@ from trading_runtime import (
     TradingCycleEngine,
     TradingRuntimeConfig,
     TradingRuntimeContext,
+)
+from upbit_ai import (
+    build_upbit_analyzer,
+    get_upbit_ai_entry_block_reason,
 )
 from upbit_api import UpbitAPI, get_upbit_excluded_markets
 from upbit_private_websocket import UpbitPrivateWebSocketClient
@@ -132,11 +116,11 @@ UPBIT_PRIVATE_WEBSOCKET_URL = os.getenv("UPBIT_PRIVATE_WEBSOCKET_URL", "wss://ap
 UPBIT_EXCLUDED_MARKETS = os.getenv("UPBIT_EXCLUDED_MARKETS", "KRW-HOLO,HOLO").strip()
 os.environ["UPBIT_EXCLUDED_MARKETS"] = UPBIT_EXCLUDED_MARKETS
 
-TELEGRAM_BOT_TOKEN = os.getenv("UPBIT_TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_CHAT_ID = os.getenv("UPBIT_TELEGRAM_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID", "").strip()
+# 업비트 전용 텔레그램·웹포트 설정 (공용 빗썸 키/포트 폴백 금지)
+TELEGRAM_BOT_TOKEN = get_exchange_env_setting("upbit", "TELEGRAM_BOT_TOKEN", "", allow_common_fallback=False)
+TELEGRAM_CHAT_ID = get_exchange_env_setting("upbit", "TELEGRAM_CHAT_ID", "", allow_common_fallback=False)
 
-
-WEB_PORT = int(os.getenv("UPBIT_WEB_PORT") or os.getenv("WEB_PORT", "7980"))
+WEB_PORT = int(get_exchange_env_setting("upbit", "WEB_PORT", "7980", allow_common_fallback=False) or "7980")
 
 TOP_COUNT = int(os.getenv("TOP_COUNT", "3"))
 MIN_TRADE_VALUE = float(os.getenv("MIN_TRADE_VALUE", "1000000000"))  # 최소 10억 원
@@ -148,8 +132,6 @@ MOMENTUM_BREAKOUT_MIN_CHANGE_RATE = float(os.getenv("UPBIT_MOMENTUM_BREAKOUT_MIN
 MOMENTUM_BREAKOUT_MAX_CANDIDATES = int(os.getenv("UPBIT_MOMENTUM_BREAKOUT_MAX_CANDIDATES", os.getenv("MOMENTUM_BREAKOUT_MAX_CANDIDATES", os.getenv("EARLY_BREAKOUT_MAX_CANDIDATES", "2"))))
 
 INTERVAL_MINUTES = int(os.getenv("INTERVAL_MINUTES", "5"))
-# 업비트 전용 Gemini API 키 (공용 키 fallback 절대 금지)
-GEMINI_API_KEY = os.getenv("UPBIT_GEMINI_API_KEY", "").strip()
 # 타 거래소와의 동시 퀀트 사이클 호출 분산을 위한 오프셋 (기본값: 0초, 독립 계정 운영 시 동시 즉시 가동)
 CYCLE_OFFSET_SECONDS = int(os.getenv("UPBIT_CYCLE_OFFSET_SECONDS", os.getenv("CYCLE_OFFSET_SECONDS", "0")))
 # 한 사이클 런타임 분석 종목 수 상한 (빗썸과 동일하게 기본값은 None/0으로 제한 해제, 환경 변수로 양수 지정 시에만 제한)
@@ -213,23 +195,12 @@ def set_is_bot_paused(val: bool) -> None:
     IS_BOT_PAUSED = val
 
 
-# 전역 인스턴스 초기화 (업비트 독립 데이터 디렉토리 적용)
-chart_renderer = ChartRenderer()
-trade_memory = TradeMemoryManager(data_dir=DATA_DIR, exchange_scope="upbit")
-order_journal = OrderJournal(data_dir=DATA_DIR, exchange_scope="upbit")
-ack_reconcile_scheduler = AckReconcileScheduler()
-order_executor = SafeOrderExecutor(order_journal, ack_reconcile_scheduler=ack_reconcile_scheduler)
-cooldown_manager = CooldownManager(
-    default_sl_cooldown=StrategyPolicy.COOLDOWN_STOP_LOSS_SEC,
-    default_tp_cooldown=StrategyPolicy.COOLDOWN_TP_SEC,
-    default_time_stop_cooldown=StrategyPolicy.COOLDOWN_TIME_STOP_SEC,
-    daily_loss_cooldown=StrategyPolicy.COOLDOWN_DAILY_LOSS_LIMIT_SEC,
-    max_daily_losses_per_market=StrategyPolicy.MAX_DAILY_LOSSES_PER_MARKET,
+# 전역 인스턴스 초기화 (공통 안전 컴포넌트 팩토리 + 업비트 독립 데이터 디렉토리 적용)
+from exchange_runtime_factory import build_core_safety_components
+
+_core = build_core_safety_components(
+    exchange_scope="upbit",
     data_dir=DATA_DIR,
-)
-# RISK_OFF 모멘텀 돌파 당일 손실 재진입 차단 (업비트 전용 상태 파일).
-risk_off_loss_reentry_guard = RiskOffLossReentryGuard(data_dir=DATA_DIR)
-risk_guard = RiskGuard(
     min_order_krw=MIN_ORDER_KRW,
     max_open_positions=MAX_OPEN_POSITIONS,
     max_position_pct=MAX_POSITION_PCT,
@@ -237,28 +208,26 @@ risk_guard = RiskGuard(
     max_order_krw=MAX_ORDER_KRW,
     max_swing_positions=MAX_SWING_POSITIONS,
     max_new_listing_positions=MAX_NEW_LISTING_POSITIONS,
-    dynamic_slots_enabled=StrategyPolicy.is_dynamic_slots_enabled("upbit"),
+    trailing_start_pct=TRAILING_START_PCT,
+    trailing_stop_pct=TRAILING_STOP_PCT,
+    max_daily_loss_pct=MAX_DAILY_LOSS_PCT,
+    telegram_bot_token=TELEGRAM_BOT_TOKEN,
+    telegram_chat_id=TELEGRAM_CHAT_ID,
+    reentry_guard_kwargs={"data_dir": DATA_DIR},
 )
-trailing_tracker = TrailingStopTracker(
-    start_profit_pct=TRAILING_START_PCT,
-    trailing_drop_pct=TRAILING_STOP_PCT,
-    data_dir=DATA_DIR,
-)
-risk_manager = DailyRiskManager(max_loss_pct=MAX_DAILY_LOSS_PCT, data_dir=DATA_DIR)
-# 최신 캐시와 분리된 판단 이력은 업비트 전용 SQLite에만 기록한다.
-decision_db = get_db_manager(get_exchange_db_path(DATA_DIR))
-telegram = TelegramAlert(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)
-
-fill_processor = OrderFillProcessor(
-    order_journal=order_journal,
-    risk_manager=risk_manager,
-    trade_memory=trade_memory,
-    trailing_tracker=trailing_tracker,
-    cooldown_manager=cooldown_manager,
-    risk_off_loss_reentry_guard=risk_off_loss_reentry_guard,
-    telegram=telegram,
-)
-order_executor.fill_processor = fill_processor
+chart_renderer = _core.chart_renderer
+trade_memory = _core.trade_memory
+order_journal = _core.order_journal
+ack_reconcile_scheduler = _core.ack_reconcile_scheduler
+order_executor = _core.order_executor
+cooldown_manager = _core.cooldown_manager
+risk_off_loss_reentry_guard = _core.risk_off_loss_reentry_guard
+risk_guard = _core.risk_guard
+trailing_tracker = _core.trailing_tracker
+risk_manager = _core.risk_manager
+decision_db = _core.decision_db
+telegram = _core.telegram
+fill_processor = _core.fill_processor
 
 paper_broker: PaperBroker | None = None
 cycle_orchestrator = TradingOrchestrator(logger)
@@ -304,6 +273,7 @@ realtime_engine = RealtimeRiskEngine(
     telegram=telegram,
     min_order_krw=MIN_ORDER_KRW,
     latest_strategies=LATEST_STRATEGIES,
+    fill_processor=fill_processor,
 )
 
 bot_controller = BotController(

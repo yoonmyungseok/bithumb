@@ -1,13 +1,12 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from strategy_engine import StrategyPolicy, is_rs_leader, entry_signal
 from market_screener import MarketScreener
 from runtime_config import COMMON_CONFIG_SCHEMA
+from strategy_engine import StrategyPolicy
 
 
 class TestLeaderBreakoutAndAiDirectBlock(unittest.TestCase):

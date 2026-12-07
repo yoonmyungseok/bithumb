@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from groq_provider import DEFAULT_GROQ_MODELS, GroqProvider, GroqResult
+from groq_provider import DEFAULT_GROQ_MODELS, GroqProvider
 
 
 class TestGroqProvider(unittest.TestCase):

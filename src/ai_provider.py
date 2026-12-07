@@ -11,7 +11,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Protocol, ClassVar
+from typing import Any, ClassVar, Protocol
 from zoneinfo import ZoneInfo
 
 import requests
@@ -320,12 +320,12 @@ class AIProviderTelemetry:
         """Windows와 POSIX에서 계측 파일의 읽기·병합·교체 구간을 하나로 잠근다."""
         lock_path = f"{cls._storage_path}.lock"
         with open(lock_path, "a+b") as lock_file:
-            lock_file.seek(0)
-            lock_file.write(b"0")
-            lock_file.flush()
-            lock_file.seek(0)
             if os.name == "nt":
                 import msvcrt
+                if lock_file.tell() == 0:
+                    lock_file.write(b"0")
+                    lock_file.flush()
+                lock_file.seek(0)
                 msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
                 try:
                     yield
@@ -625,9 +625,13 @@ class AIProviderTelemetry:
             if max_age_sec is not None and max_age_sec > 0:
                 blocked_at = float(state.get("updated_at", 0.0) or state.get("timestamp", 0.0) or 0.0)
                 if (time.time() - blocked_at) >= max_age_sec:
-                    state["entry_blocked"] = False
-                    state["status"] = "NORMAL"
-                    state["reason"] = ""
+                    cls._entry_safety[exchange] = cls._normalize_entry_safety({
+                        **state,
+                        "entry_blocked": False,
+                        "status": "NORMAL",
+                        "reason": "",
+                        "updated_at": time.time(),
+                    })
                     cls._save_state_locked()
                     return ""
             reason = str(state.get("reason", "provider_failure"))
@@ -725,7 +729,7 @@ class AIProviderTelemetry:
     def get_daily_quota_budget(cls, exchange: str = "bithumb") -> dict[str, Any]:
         """거래소별 당일 AI 시도량 및 남은 쿼터 단계 정보 반환 (1,000회 기준)"""
         snap = cls.snapshot(exchange)
-        calls = int(snap.get("total", {}).get("api_calls", 0))
+        calls = int(snap.get("api_calls", 0) or 0)
         limit = int(snap.get("quota_limit", 1000) or 1000)
         return {
             "api_calls": calls,
@@ -742,7 +746,7 @@ class AIProviderTelemetry:
         - 하루 288 사이클 동안 쿼터 조기 고갈 방지 및 사이클당 허용량 자동 조절
         """
         snap = cls.snapshot(exchange)
-        calls = int(snap.get("total", {}).get("api_calls", 0))
+        calls = int(snap.get("api_calls", 0) or 0)
         limit = int(snap.get("quota_limit", 1000) or 1000)
 
         from gemini_telemetry import get_pt_reset_info
@@ -1037,6 +1041,32 @@ class BaseGeminiProvider:
         """신규 BUY 진입 fail-closed 안전 상태 갱신 훅 (하위 클래스 오버라이드)"""
         return result
 
+    def _gemini_headers(self) -> dict[str, str]:
+        """URL 쿼리스트링 키 노출을 방지하기 위해 x-goog-api-key 헤더를 사용한다."""
+        return {"x-goog-api-key": self.api_key}
+
+    def _http_get(self, url: str, *, timeout: float) -> requests.Response:
+        """프로덕션에서는 Session 커넥션 풀링을 사용하고, 테스트 mock 시 requests.get을 존중한다."""
+        headers = self._gemini_headers()
+        if getattr(requests.get, "__module__", "") == "requests.api":
+            session = getattr(self, "_http_session", None)
+            if session is None:
+                session = requests.Session()
+                self._http_session = session
+            return session.get(url, headers=headers, timeout=timeout)
+        return requests.get(url, headers=headers, timeout=timeout)
+
+    def _http_post(self, url: str, *, json: dict[str, Any], timeout: float) -> requests.Response:
+        """프로덕션에서는 Session 커넥션 풀링을 사용하고, 테스트 mock 시 requests.post를 존중한다."""
+        headers = self._gemini_headers()
+        if getattr(requests.post, "__module__", "") == "requests.api":
+            session = getattr(self, "_http_session", None)
+            if session is None:
+                session = requests.Session()
+                self._http_session = session
+            return session.post(url, headers=headers, json=json, timeout=timeout)
+        return requests.post(url, headers=headers, json=json, timeout=timeout)
+
     def _discover_models(self) -> list[str]:
         """신규 BUY용 구체 Flash-Lite 모델이 있을 때만 분석을 허용한다."""
         if not self.is_configured:
@@ -1047,8 +1077,8 @@ class BaseGeminiProvider:
         error_kind = ""
         error_code = ""
         try:
-            response = requests.get(
-                f"https://generativelanguage.googleapis.com/v1beta/models?key={self.api_key}", timeout=10.0,
+            response = self._http_get(
+                "https://generativelanguage.googleapis.com/v1beta/models", timeout=10.0,
             )
             status_code = response.status_code
             if status_code != 200:
@@ -1092,8 +1122,8 @@ class BaseGeminiProvider:
         if not self.is_configured:
             return []
         try:
-            response = requests.get(
-                f"https://generativelanguage.googleapis.com/v1beta/models?key={self.api_key}", timeout=10.0,
+            response = self._http_get(
+                "https://generativelanguage.googleapis.com/v1beta/models", timeout=10.0,
             )
             if response.status_code != 200:
                 return list(self.MACRO_FALLBACK_MODELS)
@@ -1116,8 +1146,8 @@ class BaseGeminiProvider:
         if not self.is_configured:
             return []
         try:
-            response = requests.get(
-                f"https://generativelanguage.googleapis.com/v1beta/models?key={self.api_key}", timeout=10.0,
+            response = self._http_get(
+                "https://generativelanguage.googleapis.com/v1beta/models", timeout=10.0,
             )
             if response.status_code != 200:
                 return list(self.BRIEFING_FALLBACK_MODELS)
@@ -1207,8 +1237,8 @@ class BaseGeminiProvider:
                 }
                 if self.SYSTEM_INSTRUCTION:
                     payload["systemInstruction"] = {"parts": [{"text": self.SYSTEM_INSTRUCTION}]}
-                response = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.api_key}",
+                response = self._http_post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                     json=payload, timeout=timeout,
                 )
                 status_code = response.status_code
@@ -1216,8 +1246,8 @@ class BaseGeminiProvider:
                     retry_config = dict(generation_config)
                     retry_config.pop("thinkingConfig", None)
                     payload["generationConfig"] = retry_config
-                    response = requests.post(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.api_key}",
+                    response = self._http_post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                         json=payload, timeout=timeout,
                     )
                     status_code = response.status_code
@@ -1335,8 +1365,8 @@ class BaseGeminiProvider:
                 }
                 if system_instruction:
                     payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
-                response = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.api_key}",
+                response = self._http_post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                     json=payload,
                     timeout=timeout,
                 )
@@ -1345,8 +1375,8 @@ class BaseGeminiProvider:
                     retry_config = dict(generation_config)
                     retry_config.pop("thinkingConfig", None)
                     payload["generationConfig"] = retry_config
-                    response = requests.post(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.api_key}",
+                    response = self._http_post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                         json=payload,
                         timeout=timeout,
                     )

@@ -283,8 +283,8 @@ class BasePublicWebSocketClient:
         with self._lock:
             self.is_connected = False
         err_str = str(error)
-        if "10054" in err_str or "ConnectionReset" in err_str:
-            logger.debug(f"{self.CLIENT_NAME} 세션 만료 감지 (자동 재연결 대기): {error}")
+        if "10054" in err_str or "ConnectionReset" in err_str or "goodbye" in err_str or "\\x03\\xe9" in err_str:
+            logger.debug(f"{self.CLIENT_NAME} 세션 종료 감지 (자동 재연결 대기): {error}")
         else:
             logger.warning(f"{self.CLIENT_NAME} 에러 발생: {error}")
 
