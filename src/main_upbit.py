@@ -117,10 +117,10 @@ UPBIT_EXCLUDED_MARKETS = os.getenv("UPBIT_EXCLUDED_MARKETS", "KRW-HOLO,HOLO").st
 os.environ["UPBIT_EXCLUDED_MARKETS"] = UPBIT_EXCLUDED_MARKETS
 
 # 업비트 전용 텔레그램·웹포트 설정 (공용 빗썸 키/포트 폴백 금지)
-TELEGRAM_BOT_TOKEN = get_exchange_env_setting("upbit", "TELEGRAM_BOT_TOKEN", "", allow_common_fallback=False)
-TELEGRAM_CHAT_ID = get_exchange_env_setting("upbit", "TELEGRAM_CHAT_ID", "", allow_common_fallback=False)
+TELEGRAM_BOT_TOKEN = os.getenv("UPBIT_TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("UPBIT_TELEGRAM_CHAT_ID", "").strip()
 
-WEB_PORT = int(get_exchange_env_setting("upbit", "WEB_PORT", "7980", allow_common_fallback=False) or "7980")
+WEB_PORT = int(os.getenv("UPBIT_WEB_PORT", "7980").strip() or "7980")
 
 TOP_COUNT = int(os.getenv("TOP_COUNT", "3"))
 MIN_TRADE_VALUE = float(os.getenv("MIN_TRADE_VALUE", "1000000000"))  # 최소 10억 원
