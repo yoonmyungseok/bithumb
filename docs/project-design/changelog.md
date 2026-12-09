@@ -2,6 +2,14 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-09 통합형 「외부 시장 환경 + 봇 대응 복기」 리포트 추가
+
+- **통합형 시장 환경·봇 복기 리포터 (`src/market_context_reporter.py`, `scripts/generate_market_context_report.py`)**:
+  - 읽기 전용 관찰자 모듈로서 BTC 24시간 변동, 해외 시세·원/달러 환율·김치 프리미엄, 거시경제 일정 캘린더, 공포·탐욕 지수, 글로벌 선물 펀딩비·미결제약정(OI)과 거래소별 격리된 `market_intelligence.json`, `strategy_decisions` 차단 사유, `trade_memory` 확정 체결을 결합해 `reports/market_context_report_{YYYYMMDD}.md`로 원자 저장한다.
+  - Gemini Flash → Groq → 로컬 Ollama → 확정 수치 기반 템플릿 순의 안전 폴백을 적용하고, 기존 `daily_quant_report` 및 대시보드 응답 계약은 변경하지 않았다.
+- **단위 테스트 (`tests/test_market_context_reporter.py`)**:
+  - 차단 사유 정규화, `strategy_decisions` 기간 집계, 거래소 격리 및 템플릿 폴백 저장을 검증하는 단위 테스트를 추가했다.
+
 ## 2026-12-07 대시보드 안전 상태와 전략 진단 표시 개선
 
 - 안전 패널을 상단에 배치하고 손절 검사 관측의 한계 및 통합 자산의 이전 값·누락 가능성을 표시한다.

@@ -67,3 +67,5 @@ GitHub Actions는 `tools/check_design_docs.py`를 실행한다. `src/` 운영 �
 - 보유 시세 평가가 불완전하면 신규 매수 차단 사유에 표시하고 일일 기준 자산·킬스위치 갱신을 보류한다. 대시보드 조회는 기준 자산을 변경하지 않는다.
 
 - 포트폴리오 및 대시보드의 수동 소액 잔고 판정은 현재가가 아닌 매수원금 기준이다. 매수원금 5,000원 미만으로 확인된 수동 잔고는 시세 조회·평가에서 제외하며, 평단이 없으면 시세 누락에 따른 매수 차단이 유지될 수 있다.
+
+- 통합형 외부 시장 환경 + 봇 대응 복기 리포트(`src/market_context_reporter.py`, `scripts/generate_market_context_report.py`)는 읽기 전용 관찰자 모듈로 동작하며, 외부 지표(BTC 24h 변동, 해외 시세·환율·김치 프리미엄, 거시 일정, 공포·탐욕 지수, 선물 펀딩비·미결제약정)와 거래소별 격리된 `market_intelligence.json`, `strategy_decisions`, `trade_memory` 집계를 결합해 `reports/market_context_report_{YYYYMMDD}.md`로 원자 저장한다. 기존 `daily_quant_report` 및 대시보드 API 계약은 변경하지 않는다.
