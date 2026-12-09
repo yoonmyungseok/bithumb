@@ -649,7 +649,10 @@
         </div>
       </div>
       <div id="decision_top_reasons" class="flex flex-wrap gap-1.5 mb-3"></div>
-      <div class="overflow-x-auto max-h-80 overflow-y-auto rounded-xl border border-slate-800">
+      <div id="decision_feed_cards" class="sm:hidden space-y-2">
+        <div class="p-4 text-center text-slate-500 text-xs">의사결정 피드를 불러오는 중...</div>
+      </div>
+      <div class="hidden sm:block overflow-x-auto max-h-80 overflow-y-auto rounded-xl border border-slate-800">
         <table class="w-full text-left border-collapse text-xs">
           <thead class="bg-slate-900/90 text-slate-400 sticky top-0 z-10">
             <tr>
@@ -699,6 +702,7 @@
         </div>
         <div class="w-full relative" style="height: 160px;">
           <canvas id="daily_pnl_canvas" class="w-full h-full block"></canvas>
+          <div id="daily_chart_tooltip" class="hidden pointer-events-none absolute z-20 rounded-lg border border-slate-700 bg-slate-950/95 px-2.5 py-1.5 text-[11px] text-slate-200 shadow-xl whitespace-pre-line max-w-[220px]"></div>
         </div>
         <div id="daily_chart_change_notes" class="hidden mt-2 text-[11px] text-amber-300/90"></div>
       </div>
@@ -851,7 +855,10 @@
         </div>
       <!-- 원문 로그는 아래 표에서 textContent로 렌더링하고, 이 영역은 반복 사건의 우선순위만 요약한다. -->
       <div id="alert_incident_summary" class="flex flex-wrap gap-2 mb-3 text-xs" aria-live="polite"></div>
-      <div class="overflow-x-auto rounded-xl border border-slate-800/80 max-h-96 overflow-y-auto">
+      <div id="alerts_cards" class="sm:hidden space-y-2">
+        <div class="p-4 text-center text-slate-500 text-xs">비정상 로그를 조회 중입니다.</div>
+      </div>
+      <div class="hidden sm:block overflow-x-auto rounded-xl border border-slate-800/80 max-h-96 overflow-y-auto">
         <table class="w-full text-left text-xs text-slate-300">
           <thead class="bg-slate-800/80 text-slate-400 uppercase sticky top-0">
             <tr>
@@ -1375,6 +1382,9 @@
         <button onclick="window.switchConfigTab('ai')" id="cfg-tab-ai" class="cfg-tab-btn px-3 sm:px-3.5 py-2 rounded-t-lg text-xs font-bold transition border-b-2 border-transparent text-slate-400 hover:text-slate-200 shrink-0">
           🤖 AI 자율권 & 캐시
         </button>
+        <button onclick="window.switchConfigTab('history')" id="cfg-tab-history" class="cfg-tab-btn px-3 sm:px-3.5 py-2 rounded-t-lg text-xs font-bold transition border-b-2 border-transparent text-slate-400 hover:text-slate-200 shrink-0">
+          📜 변경 이력
+        </button>
       </div>
 
       <!-- Config Body Form (Scrollable) -->
@@ -1443,6 +1453,16 @@
               <input type="checkbox" id="cfg_ORDERBOOK_SLIPPAGE_ENFORCEMENT" class="w-4 h-4 accent-indigo-500 rounded cursor-pointer">
             </label>
           </div>
+
+          <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80">
+            <label class="flex items-center justify-between cursor-pointer">
+              <div>
+                <div class="text-xs font-semibold text-slate-200">BTC 매크로 쇼크 V자 반등 조기 해제</div>
+                <div class="text-[11px] text-slate-400">급락 직후 저점 대비 +1.5% 이상 거래량 동반 V자 반등 시 30분 쿨다운을 조기 해제합니다.</div>
+              </div>
+              <input type="checkbox" id="cfg_MACRO_SHOCK_V_SHAPE_EARLY_RELEASE" class="w-4 h-4 accent-indigo-500 rounded cursor-pointer">
+            </label>
+          </div>
         </div>
 
         <!-- 2. 스크리닝 & 전략 탭 -->
@@ -1488,13 +1508,25 @@
             <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80">
               <div class="flex justify-between items-center mb-1.5">
                 <label class="text-xs font-semibold text-slate-200">후보 최대 등락률</label>
-                <span class="text-[10px] text-slate-400">5.0% ~ 100.0%</span>
+                <span class="text-[10px] text-slate-400">2.0% ~ 10.0%</span>
               </div>
               <div class="flex items-center gap-2">
-                <input type="number" id="cfg_MAX_CHANGE_RATE" step="1" min="5" max="100" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500">
+                <input type="number" id="cfg_MAX_CHANGE_RATE" step="0.5" min="2" max="10" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500">
                 <span class="text-xs text-slate-400 font-bold">%</span>
               </div>
               <p class="text-[11px] text-slate-400 mt-1">과열 상투 종목 진입 방지</p>
+            </div>
+
+            <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80 sm:col-span-2">
+              <div class="flex justify-between items-center mb-1.5">
+                <label class="text-xs font-semibold text-slate-200">사이클당 최대 분석 종목 수 (0=제한없음)</label>
+                <span class="text-[10px] text-slate-400">0 ~ 30개</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input type="number" id="cfg_MAX_CYCLE_MARKETS" step="1" min="0" max="30" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500">
+                <span class="text-xs text-slate-400 font-bold">개</span>
+              </div>
+              <p class="text-[11px] text-slate-400 mt-1">각 사이클마다 AI 심층 분석을 수행할 최대 마켓 수입니다. 보유 종목은 우선 보장됩니다.</p>
             </div>
           </div>
 
@@ -1617,6 +1649,51 @@
               </div>
               <p class="text-[11px] text-slate-400 mt-1">1회 매수 주문의 절대 최대 상한</p>
             </div>
+
+            <!-- 봇 전용 할당 예산 -->
+            <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80 sm:col-span-2">
+              <div class="flex justify-between items-center mb-1.5">
+                <label class="text-xs font-semibold text-slate-200">봇 전용 할당 예산</label>
+                <span class="text-[10px] text-slate-400">1만 ~ 1억 원</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input type="number" id="cfg_BOT_ALLOCATED_BUDGET" step="10000" min="10000" max="100000000" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500">
+                <span class="text-xs text-slate-400 font-bold">원</span>
+              </div>
+              <p class="text-[11px] text-slate-400 mt-1">독립 시드 모드 활성 시 봇의 비중 및 슬롯 산정 기준이 되는 원화 예산 한도입니다.</p>
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80">
+              <label class="flex items-center justify-between cursor-pointer">
+                <div>
+                  <div class="text-xs font-semibold text-slate-200">봇 전용 독립 시드 모드 (ISOLATED_BOT_BUDGET_MODE)</div>
+                  <div class="text-[11px] text-slate-400">수동 자산을 비중 분모에서 완전 분리하고 봇 전용 할당 예산 기준으로 비중을 산정합니다.</div>
+                </div>
+                <input type="checkbox" id="cfg_ISOLATED_BOT_BUDGET_MODE" class="w-4 h-4 accent-indigo-500 rounded cursor-pointer">
+              </label>
+            </div>
+
+            <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80">
+              <label class="flex items-center justify-between cursor-pointer">
+                <div>
+                  <div class="text-xs font-semibold text-slate-200">수동 자산 헤드룸 분리 (ISOLATE_MANUAL_ASSETS_FROM_HEADROOM)</div>
+                  <div class="text-[11px] text-slate-400">포트폴리오 헤드룸 및 익스포저 계산 시 수동 매수 자산을 분모/분자에서 제외합니다.</div>
+                </div>
+                <input type="checkbox" id="cfg_ISOLATE_MANUAL_ASSETS_FROM_HEADROOM" class="w-4 h-4 accent-indigo-500 rounded cursor-pointer">
+              </label>
+            </div>
+
+            <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80">
+              <label class="flex items-center justify-between cursor-pointer">
+                <div>
+                  <div class="text-xs font-semibold text-slate-200">수동 포지션 스마트 모니터링 알림 (MANUAL_POSITION_OBSERVER)</div>
+                  <div class="text-[11px] text-slate-400">수동 종목 급락(-8%+) 또는 일봉 EMA20 이탈 시 텔레그램 시황 알림을 전송합니다.</div>
+                </div>
+                <input type="checkbox" id="cfg_MANUAL_POSITION_OBSERVER" class="w-4 h-4 accent-indigo-500 rounded cursor-pointer">
+              </label>
+            </div>
           </div>
         </div>
 
@@ -1671,7 +1748,7 @@
                 <p class="text-[11px] text-slate-400 mt-1">안정 구간(HOLD/가격변동 1.5% 미만)에서 이전 분석 결과를 유지하는 시간입니다. (권장: 300~900초)</p>
               </div>
 
-              <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80 sm:col-span-2">
+              <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80">
                 <div class="flex justify-between items-center mb-1.5">
                   <label class="text-xs font-semibold text-slate-200">스크리너 AI 랭킹 캐시 주기</label>
                   <span class="text-[10px] text-indigo-400">300 ~ 7200초</span>
@@ -1682,7 +1759,30 @@
                 </div>
                 <p class="text-[11px] text-slate-400 mt-1">전체 마켓 스크리닝 시 AI 유망 순위 캐시를 유지하는 시간입니다. (권장: 900~3600초)</p>
               </div>
+
+              <div class="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800/80">
+                <div class="flex justify-between items-center mb-1.5">
+                  <label class="text-xs font-semibold text-slate-200">사이클당 최대 AI 분석 후보 수</label>
+                  <span class="text-[10px] text-indigo-400">1 ~ 4개</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <input type="number" id="cfg_MAX_AI_CANDIDATES_PER_CYCLE" step="1" min="1" max="4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500">
+                  <span class="text-xs text-slate-400 font-bold">개</span>
+                </div>
+                <p class="text-[11px] text-slate-400 mt-1">1회 매매 사이클에서 AI 심층 분석을 동시 수행할 유망 종목 최대 개수입니다. (기본: 3개)</p>
+              </div>
             </div>
+          </div>
+        </div>
+
+        <!-- 5. 설정 변경 이력 탭 -->
+        <div id="cfg-panel-history" class="cfg-panel hidden space-y-3">
+          <div class="flex items-center justify-between text-xs text-slate-400">
+            <span>최근 적용된 설정 변경 이력 (민감정보 제외)</span>
+            <span id="cfg_history_count" class="font-mono text-slate-300">0건</span>
+          </div>
+          <div id="cfg_history_list" class="space-y-2 max-h-80 overflow-y-auto pr-1 text-xs">
+            <div class="p-4 text-center text-slate-500">변경 이력을 불러오는 중...</div>
           </div>
         </div>
       </div>

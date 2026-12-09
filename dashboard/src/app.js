@@ -420,42 +420,78 @@ import {
     }
   }
 
-  // 서버 로그는 외부 입력으로 취급해 HTML 삽입 없이 셀 단위로 안전하게 표시한다.
+  // 서버 로그는 외부 입력으로 취급해 HTML 삽입 없이 셀/카드 단위로 안전하게 표시한다.
   function renderAlertLogs(alerts) {
     const tbody = document.getElementById('alerts_tbody');
-    if (!tbody) return;
-    tbody.replaceChildren();
+    const cardsContainer = document.getElementById('alerts_cards');
+    if (!tbody && !cardsContainer) return;
+    if (tbody) tbody.replaceChildren();
+    if (cardsContainer) cardsContainer.replaceChildren();
 
     if (!alerts || alerts.length === 0) {
-      const row = document.createElement('tr');
-      const cell = document.createElement('td');
-      cell.colSpan = 4;
-      cell.className = 'p-4 text-center text-emerald-400';
-      cell.textContent = '최근 24시간 내 WARNING 이상 비정상 로그가 없습니다.';
-      row.appendChild(cell);
-      tbody.appendChild(row);
+      if (tbody) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 4;
+        cell.className = 'p-4 text-center text-emerald-400';
+        cell.textContent = '최근 24시간 내 WARNING 이상 비정상 로그가 없습니다.';
+        row.appendChild(cell);
+        tbody.appendChild(row);
+      }
+      if (cardsContainer) {
+        const emptyCard = document.createElement('div');
+        emptyCard.className = 'p-4 text-center text-emerald-400 text-xs rounded-xl border border-slate-800 bg-slate-900/40';
+        emptyCard.textContent = '최근 24시간 내 WARNING 이상 비정상 로그가 없습니다.';
+        cardsContainer.appendChild(emptyCard);
+      }
       renderAlertIncidentSummary(alerts || []);
       return;
     }
 
     alerts.forEach(alert => {
-      const row = document.createElement('tr');
-      row.className = 'hover:bg-slate-800/30 border-b border-slate-800/60';
       const level = String(alert.level || '').toUpperCase();
       const levelClass = level === 'WARNING' ? 'text-amber-300' : 'text-rose-400';
-      const cells = [
-        { value: alert.timestamp || '-', className: 'p-2.5 whitespace-nowrap text-slate-400 font-mono' },
-        { value: alert.source || '-', className: 'p-2.5 whitespace-nowrap text-slate-200' },
-        { value: level || '-', className: `p-2.5 whitespace-nowrap font-bold ${levelClass}` },
-        { value: alert.message || '-', className: 'p-2.5 text-slate-300 break-all whitespace-pre-wrap' }
-      ];
-      cells.forEach(({ value, className }) => {
-        const cell = document.createElement('td');
-        cell.className = className;
-        cell.textContent = String(value);
-        row.appendChild(cell);
-      });
-      tbody.appendChild(row);
+      if (tbody) {
+        const row = document.createElement('tr');
+        row.className = 'hover:bg-slate-800/30 border-b border-slate-800/60';
+        const cells = [
+          { value: alert.timestamp || '-', className: 'p-2.5 whitespace-nowrap text-slate-400 font-mono' },
+          { value: alert.source || '-', className: 'p-2.5 whitespace-nowrap text-slate-200' },
+          { value: level || '-', className: `p-2.5 whitespace-nowrap font-bold ${levelClass}` },
+          { value: alert.message || '-', className: 'p-2.5 text-slate-300 break-all whitespace-pre-wrap' }
+        ];
+        cells.forEach(({ value, className }) => {
+          const cell = document.createElement('td');
+          cell.className = className;
+          cell.textContent = String(value);
+          row.appendChild(cell);
+        });
+        tbody.appendChild(row);
+      }
+      if (cardsContainer) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-slate-800 bg-slate-900/50 p-3 space-y-1.5 text-xs';
+        const top = document.createElement('div');
+        top.className = 'flex items-center justify-between gap-2';
+        const lvlEl = document.createElement('span');
+        lvlEl.className = `font-bold ${levelClass}`;
+        lvlEl.textContent = level || '-';
+        const tsEl = document.createElement('span');
+        tsEl.className = 'text-[11px] font-mono text-slate-400';
+        tsEl.textContent = String(alert.timestamp || '-');
+        top.append(lvlEl, tsEl);
+
+        const srcEl = document.createElement('div');
+        srcEl.className = 'text-[11px] font-semibold text-slate-200';
+        srcEl.textContent = String(alert.source || '-');
+
+        const msgEl = document.createElement('div');
+        msgEl.className = 'text-[11px] text-slate-300 break-all whitespace-pre-wrap';
+        msgEl.textContent = String(alert.message || '-');
+
+        card.append(top, srcEl, msgEl);
+        cardsContainer.appendChild(card);
+      }
     });
     renderAlertIncidentSummary(alerts);
   }
@@ -2002,9 +2038,10 @@ import {
 
   function renderDecisionFeed(decisions, summary, activeExchange) {
     const tbody = document.getElementById('decision_feed_tbody');
+    const cardsContainer = document.getElementById('decision_feed_cards');
     const summaryEl = document.getElementById('decision_summary_text');
     const topReasonsEl = document.getElementById('decision_top_reasons');
-    if (!tbody) return;
+    if (!tbody && !cardsContainer) return;
 
     const sum = (summary && typeof summary === 'object') ? summary : {};
     const total = Number(sum.total_count || 0);
@@ -2039,60 +2076,109 @@ import {
       return true;
     });
 
-    tbody.replaceChildren();
+    if (tbody) tbody.replaceChildren();
+    if (cardsContainer) cardsContainer.replaceChildren();
+
     if (filtered.length === 0) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 7;
-      td.className = 'p-5 text-center text-slate-500';
-      td.textContent = '조건에 해당하는 의사결정 내역이 없습니다.';
-      tr.appendChild(td);
-      tbody.appendChild(tr);
+      if (tbody) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.className = 'p-5 text-center text-slate-500';
+        td.textContent = '조건에 해당하는 의사결정 내역이 없습니다.';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      }
+      if (cardsContainer) {
+        const emptyCard = document.createElement('div');
+        emptyCard.className = 'p-4 text-center text-slate-500 text-xs rounded-xl border border-slate-800 bg-slate-900/30';
+        emptyCard.textContent = '조건에 해당하는 의사결정 내역이 없습니다.';
+        cardsContainer.appendChild(emptyCard);
+      }
       return;
     }
 
     filtered.forEach((item) => {
-      const tr = document.createElement('tr');
-      tr.className = 'hover:bg-slate-800/40 transition-colors';
-
-      const tdTime = document.createElement('td');
-      tdTime.className = 'p-2.5 font-mono text-slate-400 whitespace-nowrap';
-      tdTime.textContent = String(item.time_str || '-');
-
-      const tdEx = document.createElement('td');
-      tdEx.className = 'p-2.5 whitespace-nowrap';
       const exKey = String(item.exchange || activeExchange || '').toLowerCase();
-      tdEx.textContent = exKey === 'upbit' ? '🔵 업비트' : (exKey === 'bithumb' ? '🟡 빗썸' : '-');
-
-      const tdMarket = document.createElement('td');
-      tdMarket.className = 'p-2.5 font-medium text-slate-200 whitespace-nowrap';
+      const exLabel = exKey === 'upbit' ? '🔵 업비트' : (exKey === 'bithumb' ? '🟡 빗썸' : '-');
       const market = String(item.market || '-');
       const kName = String(item.korean_name || '');
-      tdMarket.textContent = kName ? `${kName} (${market})` : market;
-
-      const tdAction = document.createElement('td');
-      tdAction.className = 'p-2.5 whitespace-nowrap';
+      const marketLabel = kName ? `${kName} (${market})` : market;
       const badgeInfo = formatDecisionActionBadge(item.action);
-      const badge = document.createElement('span');
-      badge.className = `inline-block rounded-md border px-2 py-0.5 text-[11px] font-semibold ${badgeInfo.cls}`;
-      badge.textContent = badgeInfo.text;
-      tdAction.appendChild(badge);
-
-      const tdStage = document.createElement('td');
-      tdStage.className = 'p-2.5 text-slate-300 whitespace-nowrap';
-      tdStage.textContent = formatPolicyModeLabel(item.policy_mode);
-
-      const tdReason = document.createElement('td');
-      tdReason.className = 'p-2.5 text-slate-300';
+      const stageLabel = formatPolicyModeLabel(item.policy_mode);
       const reasons = Array.isArray(item.block_reasons) ? item.block_reasons : [];
-      tdReason.textContent = reasons.length ? reasons.join(' · ') : '-';
+      const reasonText = reasons.length ? reasons.join(' · ') : '-';
+      const regimeText = item.btc_regime ? String(item.btc_regime) : '-';
 
-      const tdRegime = document.createElement('td');
-      tdRegime.className = 'p-2.5 text-slate-400 whitespace-nowrap';
-      tdRegime.textContent = item.btc_regime ? String(item.btc_regime) : '-';
+      if (tbody) {
+        const tr = document.createElement('tr');
+        tr.className = 'hover:bg-slate-800/40 transition-colors';
 
-      tr.append(tdTime, tdEx, tdMarket, tdAction, tdStage, tdReason, tdRegime);
-      tbody.appendChild(tr);
+        const tdTime = document.createElement('td');
+        tdTime.className = 'p-2.5 font-mono text-slate-400 whitespace-nowrap';
+        tdTime.textContent = String(item.time_str || '-');
+
+        const tdEx = document.createElement('td');
+        tdEx.className = 'p-2.5 whitespace-nowrap';
+        tdEx.textContent = exLabel;
+
+        const tdMarket = document.createElement('td');
+        tdMarket.className = 'p-2.5 font-medium text-slate-200 whitespace-nowrap';
+        tdMarket.textContent = marketLabel;
+
+        const tdAction = document.createElement('td');
+        tdAction.className = 'p-2.5 whitespace-nowrap';
+        const badge = document.createElement('span');
+        badge.className = `inline-block rounded-md border px-2 py-0.5 text-[11px] font-semibold ${badgeInfo.cls}`;
+        badge.textContent = badgeInfo.text;
+        tdAction.appendChild(badge);
+
+        const tdStage = document.createElement('td');
+        tdStage.className = 'p-2.5 text-slate-300 whitespace-nowrap';
+        tdStage.textContent = stageLabel;
+
+        const tdReason = document.createElement('td');
+        tdReason.className = 'p-2.5 text-slate-300';
+        tdReason.textContent = reasonText;
+
+        const tdRegime = document.createElement('td');
+        tdRegime.className = 'p-2.5 text-slate-400 whitespace-nowrap';
+        tdRegime.textContent = regimeText;
+
+        tr.append(tdTime, tdEx, tdMarket, tdAction, tdStage, tdReason, tdRegime);
+        tbody.appendChild(tr);
+      }
+
+      if (cardsContainer) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-slate-800 bg-slate-900/40 p-3 space-y-1.5 text-xs';
+
+        const head = document.createElement('div');
+        head.className = 'flex items-center justify-between gap-2';
+        const mEl = document.createElement('span');
+        mEl.className = 'font-bold text-slate-200 truncate';
+        mEl.textContent = `${exLabel} · ${marketLabel}`;
+        const badge = document.createElement('span');
+        badge.className = `inline-block rounded-md border px-2 py-0.5 text-[10px] font-semibold shrink-0 ${badgeInfo.cls}`;
+        badge.textContent = badgeInfo.text;
+        head.append(mEl, badge);
+
+        const meta = document.createElement('div');
+        meta.className = 'flex items-center justify-between text-[11px] text-slate-400';
+        const stEl = document.createElement('span');
+        stEl.textContent = `${stageLabel} · 레짐 ${regimeText}`;
+        const tmEl = document.createElement('span');
+        tmEl.className = 'font-mono';
+        tmEl.textContent = String(item.time_str || '-');
+        meta.append(stEl, tmEl);
+
+        const rEl = document.createElement('div');
+        rEl.className = 'text-[11px] text-slate-300 break-words';
+        rEl.textContent = reasonText;
+
+        card.append(head, meta, rEl);
+        cardsContainer.appendChild(card);
+      }
     });
   }
 
@@ -2443,6 +2529,50 @@ import {
         notesEl.classList.add('hidden');
         notesEl.textContent = '';
       }
+    }
+
+    canvas._chartMeta = { items, pnls, equities, padLeft, slotW, width, byDate };
+    if (!canvas._tooltipBound) {
+      canvas._tooltipBound = true;
+      const showTooltipAt = (clientX) => {
+        const meta = canvas._chartMeta;
+        const tip = document.getElementById('daily_chart_tooltip');
+        if (!meta || !tip || !meta.items || meta.items.length === 0) return;
+        const cRect = canvas.getBoundingClientRect();
+        const relX = clientX - cRect.left;
+        const idx = Math.floor((relX - meta.padLeft) / meta.slotW);
+        if (idx < 0 || idx >= meta.items.length) {
+          tip.classList.add('hidden');
+          return;
+        }
+        const item = meta.items[idx];
+        const dateStr = String(item.date || '-');
+        const pnl = meta.pnls[idx] || 0;
+        const eq = meta.equities[idx] || 0;
+        const lines = [
+          `📅 ${dateStr}`,
+          `실현 손익: ${formatSignedKrw(pnl)}`,
+          `기준 자산: ${formatKrw(eq)}`,
+        ];
+        if (meta.byDate[dateStr] && meta.byDate[dateStr].length > 0) {
+          const ev = meta.byDate[dateStr][0];
+          const summaryTxt = (ev.changes || []).slice(0, 2).map(c => c.label || c.key).join(', ');
+          lines.push(`⚙️ 설정 변경: ${summaryTxt || ev.label || '이력 있음'}`);
+        }
+        tip.textContent = lines.join('\n');
+        tip.classList.remove('hidden');
+        const leftPx = Math.min(Math.max(relX + 10, 8), Math.max(8, cRect.width - 210));
+        tip.style.left = `${leftPx}px`;
+        tip.style.top = '8px';
+      };
+      canvas.addEventListener('mousemove', (e) => showTooltipAt(e.clientX));
+      canvas.addEventListener('touchstart', (e) => {
+        if (e.touches && e.touches[0]) showTooltipAt(e.touches[0].clientX);
+      }, { passive: true });
+      canvas.addEventListener('mouseleave', () => {
+        const tip = document.getElementById('daily_chart_tooltip');
+        if (tip) tip.classList.add('hidden');
+      });
     }
   }
 
@@ -3134,6 +3264,7 @@ import {
       if (!res.ok) return;
       const data = await res.json();
       state.configHistory = Array.isArray(data.history) ? data.history : [];
+      renderConfigHistoryPanel();
       if (state.lastData) {
         const d = selectDashboardStatus(state.lastData, state.activeExchange);
         if (d && d.daily_stats_history) {
@@ -3145,28 +3276,82 @@ import {
     }
   }
 
+  function renderConfigHistoryPanel() {
+    const listEl = document.getElementById('cfg_history_list');
+    const countEl = document.getElementById('cfg_history_count');
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    const history = Array.isArray(state.configHistory) ? state.configHistory : [];
+    if (countEl) countEl.textContent = `${history.length}건`;
+
+    if (history.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'p-4 text-center text-slate-500 rounded-xl border border-slate-800 bg-slate-950/50';
+      empty.textContent = '기록된 설정 변경 이력이 없습니다.';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    history.forEach((ev) => {
+      const card = document.createElement('div');
+      card.className = 'rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-1.5';
+
+      const head = document.createElement('div');
+      head.className = 'flex items-center justify-between gap-2';
+      const title = document.createElement('span');
+      title.className = 'font-semibold text-amber-300';
+      const exLabel = formatExchangeScopeLabel(ev.exchange || '') || '공통';
+      title.textContent = `${exLabel}${ev.label ? ` · ${ev.label}` : ''}`;
+      const ts = document.createElement('span');
+      ts.className = 'text-[11px] font-mono text-slate-400';
+      ts.textContent = String(ev.timestamp_kst || ev.date_kst || '-');
+      head.append(title, ts);
+      card.appendChild(head);
+
+      const changes = Array.isArray(ev.changes) ? ev.changes : [];
+      changes.forEach((c) => {
+        const row = document.createElement('div');
+        row.className = 'text-[11px] text-slate-300 flex flex-wrap items-center gap-1';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'text-slate-400';
+        nameEl.textContent = `${c.label || c.key}:`;
+        const diffEl = document.createElement('span');
+        diffEl.className = 'font-mono text-slate-200';
+        diffEl.textContent = `${c.old} → ${c.new}`;
+        row.append(nameEl, diffEl);
+        card.appendChild(row);
+      });
+
+      listEl.appendChild(card);
+    });
+  }
+
   window.closeConfigModal = function () {
     const modal = document.getElementById('config-modal');
     if (modal) modal.classList.add('hidden');
   };
 
   window.switchConfigTab = function (tabName) {
-    const tabs = ['risk', 'screening', 'portfolio', 'ai'];
+    const tabs = ['risk', 'screening', 'portfolio', 'ai', 'history'];
     tabs.forEach(t => {
       const btn = document.getElementById(`cfg-tab-${t}`);
       const panel = document.getElementById(`cfg-panel-${t}`);
       if (t === tabName) {
         if (btn) {
-          btn.className = 'cfg-tab-btn active px-3.5 py-2 rounded-t-lg text-xs font-bold transition border-b-2 border-indigo-500 text-indigo-400 bg-slate-800/60';
+          btn.className = 'cfg-tab-btn active px-3.5 py-2 rounded-t-lg text-xs font-bold transition border-b-2 border-indigo-500 text-indigo-400 bg-slate-800/60 shrink-0';
         }
         if (panel) panel.classList.remove('hidden');
       } else {
         if (btn) {
-          btn.className = 'cfg-tab-btn px-3.5 py-2 rounded-t-lg text-xs font-bold transition border-b-2 border-transparent text-slate-400 hover:text-slate-200';
+          btn.className = 'cfg-tab-btn px-3.5 py-2 rounded-t-lg text-xs font-bold transition border-b-2 border-transparent text-slate-400 hover:text-slate-200 shrink-0';
         }
         if (panel) panel.classList.add('hidden');
       }
     });
+    if (tabName === 'history') {
+      renderConfigHistoryPanel();
+    }
   };
 
   function updateMinTradeValueDisplay() {
