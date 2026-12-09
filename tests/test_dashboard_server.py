@@ -356,12 +356,11 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertIn('id="tab_positions"', html_content)
         self.assertIn('id="tab_candidates"', html_content)
 
-        # 3. _render_unified_html 폴백 템플릿에도 파비콘 링크 포함 검증
+        # 3. _render_unified_html 경량 폴백 템플릿 검증
         fallback_html = self.server._render_unified_html()
         self.assertIn('href="/favicon.svg"', fallback_html)
-        self.assertIn('id="tab-combined"', fallback_html)
-        self.assertIn('id="tab-bithumb"', fallback_html)
-        self.assertIn('id="tab-upbit"', fallback_html)
+        self.assertIn('href="/api/status"', fallback_html)
+        self.assertIn("경량 폴백", fallback_html)
 
     def test_read_recent_lines_backward_chunk_scan_captures_alerts_beyond_first_chunk(self):
         """대량의 INFO 로그가 쌓여 첫 청크 범위를 벗어난 이전 WARNING도 역방향 스캔으로 정상 포착해야 한다."""
@@ -420,11 +419,10 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertIn("isWithinLast24Hours(o.timestamp", app_js)
         self.assertIn("isWithinLast24Hours(a.timestamp", app_js)
 
-        # 3. src/dashboard_server.py 폴백 템플릿 검증
+        # 3. src/dashboard_server.py 경량 폴백 템플릿 검증
         fallback_html = self.server._render_unified_html()
-        self.assertIn("최근 주문 저널 (Order Journal, 최근 24시간)", fallback_html)
-        self.assertIn("최근 24시간 내 주문 내역이 없습니다.", fallback_html)
-        self.assertIn("diff <= 24 * 3600 * 1000", fallback_html)
+        self.assertIn('href="/api/status"', fallback_html)
+        self.assertIn('href="/favicon.svg"', fallback_html)
 
         # 4. src/web_server.py 템플릿 검증
         web_server_path = os.path.join(project_root, "src", "web_server.py")
@@ -458,8 +456,12 @@ class UnifiedDashboardServerTests(unittest.TestCase):
                 self.assertEqual(mock_read.call_count, 2, "2초 TTL 내에는 _read_recent_lines가 재호출되지 않아야 함")
 
     def test_market_intelligence_ui_components_rendered(self):
-        """내장 HTML 템플릿에 거시 시장 인텔리전스 위젯 마크업 및 JS 로직이 포함되어 있는지 검증"""
-        html = self.server._render_unified_html()
+        """대시보드 SPA(index.html/app.js)에 거시 시장 인텔리전스 위젯 마크업 및 JS 로직이 포함되어 있는지 검증"""
+        project_root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(project_root, "dashboard", "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(project_root, "dashboard", "src", "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
 
         # HTML 마크업 검증
         self.assertIn('id="market_intelligence_card"', html)
@@ -470,18 +472,13 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertIn("거시 시장 인텔리전스 (Groq AI)", html)
 
         # CSS 뱃지 클래스 검증
-        self.assertIn(".badge-danger", html)
-        self.assertIn(".badge-warning", html)
-        self.assertIn(".badge-secondary", html)
-        self.assertIn(".badge-success", html)
-        self.assertIn(".badge-info", html)
+        self.assertIn("badge-secondary", html)
 
-        # JavaScript updateUI 함수 및 바인딩 검증
-        self.assertIn("function updateUI(data)", html)
-        self.assertIn("updateUI(latestData)", html)
-        self.assertIn("mi.risk_score", html)
-        self.assertIn("mi.recommended_cash_ratio", html)
-        self.assertIn("mi.market_summary", html)
+        # JavaScript 렌더 함수 및 필드 바인딩 검증
+        self.assertIn("function renderMarketIntelligence(d)", app_js)
+        self.assertIn("mi.risk_score", app_js)
+        self.assertIn("mi.recommended_cash_ratio", app_js)
+        self.assertIn("mi.market_summary", app_js)
 
     def test_aggregated_status_includes_market_intelligence_at_root(self):
         """get_aggregated_status 응답 최상위에 market_intelligence 데이터가 정확히 매핑되는지 검증"""

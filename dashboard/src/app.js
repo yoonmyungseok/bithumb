@@ -1,5 +1,6 @@
 // AI Quant Trading Pro - Single Page Application Engine
-import { sanitizeHtml } from '/src/utils/sanitize.js';
+import { escapeHtml, sanitizeHtml } from '/src/utils/sanitize.js';
+import { formatFileSize, renderMarkdown } from '/src/utils/markdown.js';
 
 (function () {
   'use strict';
@@ -1245,29 +1246,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
       dateEl.innerText = `${todayStr} 기준`;
     }
 
-    const cardBithumb = document.getElementById('api_card_bithumb');
-    // 기존 DOM 식별자는 외부 UI 호환을 위해 유지하고, 빗썸 카드만 Gemini 전용 데이터로 표시한다.
-    const cardBithumbGemini = document.getElementById('api_card_gemini_bithumb');
-    const cardUpbit = document.getElementById('api_card_upbit');
-    const cardUpbitGemini = document.getElementById('api_card_gemini_upbit');
-
-    // 탭별 카드 시각적 강조/흐리게 처리
-    if (activeExchange === 'upbit') {
-      if (cardBithumb) cardBithumb.classList.add('opacity-30');
-      if (cardBithumbGemini) cardBithumbGemini.classList.add('opacity-30');
-      if (cardUpbit) cardUpbit.classList.remove('opacity-30');
-      if (cardUpbitGemini) cardUpbitGemini.classList.remove('opacity-30');
-    } else if (activeExchange === 'bithumb') {
-      if (cardBithumb) cardBithumb.classList.remove('opacity-30');
-      if (cardBithumbGemini) cardBithumbGemini.classList.remove('opacity-30');
-      if (cardUpbit) cardUpbit.classList.add('opacity-30');
-      if (cardUpbitGemini) cardUpbitGemini.classList.add('opacity-30');
-    } else {
-      if (cardBithumb) cardBithumb.classList.remove('opacity-30');
-      if (cardBithumbGemini) cardBithumbGemini.classList.remove('opacity-30');
-      if (cardUpbit) cardUpbit.classList.remove('opacity-30');
-      if (cardUpbitGemini) cardUpbitGemini.classList.remove('opacity-30');
-    }
+    // 카드 표시/숨김은 syncExchangeVisibility()의 hidden 토글로 일원화한다.
 
     // 1. 빗썸 API
     let btData = apiUsage.bithumb;
@@ -4031,169 +4010,8 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
   }
 
   // ==========================================================================
-  // 일일 퀀트 보고서 (Daily Quant Report) 뷰어 엔진
+  // 일일 퀀트 보고서 (Daily Quant Report) 뷰어 엔진 (/src/utils/markdown.js 공용 사용)
   // ==========================================================================
-  function formatFileSize(bytes) {
-    if (!bytes || isNaN(bytes)) return '0 B';
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
-  }
-
-  function escapeHtml(text) {
-    return String(text)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
-  }
-
-  // Marked.js 부재 시 동작하는 안전한 내장 마크다운 폴백 파서
-  function renderMarkdownFallback(md) {
-    if (!md) return '';
-    const lines = md.split('\n');
-    let html = '';
-    let inTable = false;
-    let tableHeaders = [];
-    let inCodeBlock = false;
-    let inList = false;
-
-    for (let i = 0; i < lines.length; i++) {
-      let line = lines[i];
-
-      // 코드 블록
-      if (line.trim().startsWith('```')) {
-        if (!inCodeBlock) {
-          inCodeBlock = true;
-          html += '<pre><code>';
-        } else {
-          inCodeBlock = false;
-          html += '</code></pre>\n';
-        }
-        continue;
-      }
-      if (inCodeBlock) {
-        html += escapeHtml(line) + '\n';
-        continue;
-      }
-
-      // 수평선
-      if (/^(\s*[-*_]\s*){3,}$/.test(line)) {
-        if (inList) { html += '</ul>\n'; inList = false; }
-        if (inTable) { html += '</tbody></table></div>\n'; inTable = false; }
-        html += '<hr>\n';
-        continue;
-      }
-
-      // 표 (Table)
-      if (line.trim().startsWith('|') && line.trim().endsWith('|')) {
-        const cells = line.trim().slice(1, -1).split('|').map(c => c.trim());
-        // 구분선 행 (e.g. |---|---|)
-        if (cells.every(c => /^:?-+:?$/.test(c))) {
-          continue;
-        }
-        if (!inTable) {
-          inTable = true;
-          tableHeaders = cells;
-          html += '<div class="table-container"><table><thead><tr>';
-          cells.forEach(h => {
-            html += `<th>${inlineFormat(h)}</th>`;
-          });
-          html += '</tr></thead><tbody>\n';
-          continue;
-        } else {
-          html += '<tr>';
-          cells.forEach(c => {
-            html += `<td>${inlineFormat(c)}</td>`;
-          });
-          html += '</tr>\n';
-          continue;
-        }
-      } else if (inTable) {
-        inTable = false;
-        html += '</tbody></table></div>\n';
-      }
-
-      // 리스트
-      if (/^\s*[-*]\s+/.test(line)) {
-        if (!inList) {
-          inList = true;
-          html += '<ul>\n';
-        }
-        const text = line.replace(/^\s*[-*]\s+/, '');
-        html += `<li>${inlineFormat(text)}</li>\n`;
-        continue;
-      } else if (inList) {
-        inList = false;
-        html += '</ul>\n';
-      }
-
-      // 헤딩
-      if (line.startsWith('# ')) {
-        html += `<h1>${inlineFormat(line.slice(2))}</h1>\n`;
-        continue;
-      }
-      if (line.startsWith('## ')) {
-        html += `<h2>${inlineFormat(line.slice(3))}</h2>\n`;
-        continue;
-      }
-      if (line.startsWith('### ')) {
-        html += `<h3>${inlineFormat(line.slice(4))}</h3>\n`;
-        continue;
-      }
-      if (line.startsWith('#### ')) {
-        html += `<h4>${inlineFormat(line.slice(5))}</h4>\n`;
-        continue;
-      }
-
-      // 인용구
-      if (line.startsWith('> ')) {
-        html += `<blockquote>${inlineFormat(line.slice(2))}</blockquote>\n`;
-        continue;
-      }
-
-      // 빈 줄
-      if (!line.trim()) {
-        continue;
-      }
-
-      // 일반 문단
-      html += `<p>${inlineFormat(line)}</p>\n`;
-    }
-
-    if (inTable) html += '</tbody></table></div>\n';
-    if (inList) html += '</ul>\n';
-    if (inCodeBlock) html += '</code></pre>\n';
-
-    return html;
-  }
-
-  function inlineFormat(text) {
-    if (!text) return '';
-    let s = escapeHtml(text);
-    // 볼드 + 이탤릭
-    s = s.replace(/\*\*\*(.*?)\*\*\*/g, '<strong><em>$1</em></strong>');
-    // 볼드
-    s = s.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-    // 이탤릭
-    s = s.replace(/\*(.*?)\*/g, '<em>$1</em>');
-    // 인라인 코드
-    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-    return s;
-  }
-
-  function renderMarkdown(md) {
-    if (!md) return '';
-    if (window.marked && typeof window.marked.parse === 'function') {
-      try {
-        return sanitizeHtml(window.marked.parse(md));
-      } catch (e) {
-        console.warn('Marked.js 파싱 실패, 내장 렌더러로 전환:', e);
-      }
-    }
-    return sanitizeHtml(renderMarkdownFallback(md));
-  }
 
   function switchView(viewName, targetParam) {
     state.currentView = viewName;

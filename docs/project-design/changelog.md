@@ -2,6 +2,15 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-10 대시보드 중복 코드 통합 · 비핵심 UI 축소 · 경량 폴백 정리
+
+- **공용 마크다운/새니타이저 모듈 통합 (`dashboard/src/utils/markdown.js`, `dashboard/src/app.js`, `dashboard/reports.html`, `dashboard/analysis_24h.html`)**:
+  - 3개 파일에 중복 구현되어 있던 마크다운 폴백 파서·인라인 포매터·파일 크기 변환·XSS 정제 로직을 `dashboard/src/utils/markdown.js`로 통합하고 `sanitize.js`를 재사용하도록 정리했다.
+- **실시간 화면 비핵심·중복 UI 축소 (`dashboard/index.html`, `dashboard/src/app.js`)**:
+  - 하단 `#dashboard-policy-guide` 카드를 기본 접힘 상태의 `<details>` 아코디언으로 축소(기존 `#policy_*` DOM ID 계약 유지)해 실시간 관제 화면의 세로 점유를 줄이고, `renderApiUsagePanel()`의 중복 `opacity-30` 토글을 제거해 `syncExchangeVisibility()`의 `hidden` 제어로 일원화했다.
+- **대시보드 서버 인라인 폴백 경량화 (`src/dashboard_server.py`, `tests/test_dashboard_server.py`)**:
+  - 정적 SPA 파일 부재 시에만 사용되는 `_render_unified_html()`의 약 927줄 구형 복제 HTML/JS를 최소 경량 안내 페이지로 축소하고, 관련 단위 테스트를 실제 SPA 및 경량 폴백 계약에 맞게 정비했다.
+
 ## 2026-12-09 통합형 「외부 시장 환경 + 봇 대응 복기」 리포트 추가
 
 - **통합형 시장 환경·봇 복기 리포터 (`src/market_context_reporter.py`, `scripts/generate_market_context_report.py`)**:
