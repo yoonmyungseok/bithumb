@@ -52,6 +52,24 @@ REPORTS_DIR = PROJECT_ROOT / "reports"
 DATA_DIR = PROJECT_ROOT / "data"
 BITHUMB_DB = DATA_DIR / "trading.db"
 UPBIT_DB = DATA_DIR / "upbit" / "trading.db"
+DEFAULT_ENABLED_EXCHANGES = ("bithumb", "upbit")
+EXCHANGE_LABELS = {
+    "upbit": ("업비트", "업비트 (Upbit)"),
+    "bithumb": ("빗썸", "빗썸 (Bithumb)"),
+}
+
+
+def get_enabled_exchanges(raw_value: str | None = None) -> list[str]:
+    """ENABLED_EXCHANGES 환경변수를 파싱해 활성 거래소 목록을 반환한다 (미설정 시 양쪽 모두 활성)."""
+    raw = str(os.getenv("ENABLED_EXCHANGES", "") if raw_value is None else raw_value).strip()
+    if not raw:
+        return list(DEFAULT_ENABLED_EXCHANGES)
+    parsed: list[str] = []
+    for token in raw.split(","):
+        ex = token.strip().lower()
+        if ex in DEFAULT_ENABLED_EXCHANGES and ex not in parsed:
+            parsed.append(ex)
+    return parsed if parsed else list(DEFAULT_ENABLED_EXCHANGES)
 
 # Gemini 모델: Pro 모델 제외, 실제 안정 응답이 확인된 Flash-Lite 및 Hydrogen/Flash 모델군 배치
 GEMINI_FLASH_CANDIDATE_MODELS = [
@@ -262,9 +280,19 @@ class DailyQuantReportGenerator:
         output_dir: Path | str | None = None,
         gemini_api_key: str | None = None,
         groq_api_key: str | None = None,
+        enabled_exchanges: list[str] | tuple[str, ...] | None = None,
     ) -> None:
         self.output_dir = Path(output_dir or REPORTS_DIR)
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        if enabled_exchanges is None:
+            self.enabled_exchanges = get_enabled_exchanges()
+        else:
+            parsed = [
+                str(ex).strip().lower()
+                for ex in enabled_exchanges
+                if str(ex).strip().lower() in DEFAULT_ENABLED_EXCHANGES
+            ]
+            self.enabled_exchanges = list(dict.fromkeys(parsed)) or list(DEFAULT_ENABLED_EXCHANGES)
 
         self._gemini_api_key = (
             gemini_api_key
@@ -381,8 +409,31 @@ class DailyQuantReportGenerator:
         bithumb_data: dict[str, Any] | None,
     ) -> str:
         """AI 보고서 생성을 위한 프롬프트 빌드."""
-        upbit_summary = json.dumps(upbit_data, ensure_ascii=False, indent=2) if upbit_data else "데이터 없음 (0건)"
-        bithumb_summary = json.dumps(bithumb_data, ensure_ascii=False, indent=2) if bithumb_data else "데이터 없음 (0건)"
+        exchange_data_map = {
+            "upbit": upbit_data,
+            "bithumb": bithumb_data,
+        }
+        active_exchanges = [ex for ex in self.enabled_exchanges if ex in EXCHANGE_LABELS]
+        if not active_exchanges:
+            active_exchanges = list(DEFAULT_ENABLED_EXCHANGES)
+        inactive_exchanges = [ex for ex in DEFAULT_ENABLED_EXCHANGES if ex not in active_exchanges]
+
+        short_names = [EXCHANGE_LABELS[ex][0] for ex in active_exchanges]
+        if len(active_exchanges) == 1:
+            target_scope_desc = f"{short_names[0]} 단독 운영"
+            section_3_1_title = "### 1. 정량적 성과 요약"
+        else:
+            target_scope_desc = f"양 거래소({', '.join(short_names)})"
+            section_3_1_title = "### 1. 정량적 성과 및 거래소 간 비교"
+
+        stats_lines = []
+        section_2_subsections = []
+        for ex in active_exchanges:
+            short_name, full_name = EXCHANGE_LABELS[ex]
+            ex_data = exchange_data_map.get(ex)
+            ex_summary = json.dumps(ex_data, ensure_ascii=False, indent=2) if ex_data else "데이터 없음 (0건)"
+            stats_lines.append(f"- {short_name} 통계: {ex_summary}")
+            section_2_subsections.append(f"### [{full_name}]")
 
         btc_open = float(btc_info.get("open") or 0.0)
         btc_close = float(btc_info.get("close") or 0.0)
@@ -391,14 +442,30 @@ class DailyQuantReportGenerator:
         btc_chg = float(btc_info.get("change_pct") or 0.0)
         btc_sum = str(btc_info.get("summary") or "특이 급변동 없는 안정적 흐름")
 
+        caution_lines = []
+        if inactive_exchanges:
+            caution_lines.append(
+                f"- 활성 거래소({', '.join(short_names)}) 데이터만 분석하고, 비활성 거래소에 대한 내용은 보고서에 포함하지 마세요."
+            )
+        else:
+            caution_lines.append("- 거래소 격리 원칙: 업비트와 빗썸의 수치, 전략, 잔고를 혼합하지 마세요.")
+        caution_lines.extend([
+            "- 사용자 수동 보유 포지션이 있다면 봇의 자동매매 엔진이 임의 개입하지 않고 격리 보호했음을 명시하세요.",
+            "- 매매가 0건인 경우, 시장 저변동성 또는 리스크오프 하드게이트에 의한 안전 관망 팩트를 정확히 설명하세요.",
+            "- 자연스럽고 전문적인 한국어로 작성하세요. API 키나 시크릿은 절대 포함하지 마세요.",
+        ])
+
+        stats_block = "\n".join(stats_lines)
+        subsections_block = "\n".join(section_2_subsections)
+        caution_block = "\n".join(caution_lines)
+
         return f"""당신은 암호화폐 퀀트 트레이딩 수석 분석가입니다.
-직전 24시간({start_dt.strftime('%Y-%m-%d %H:%M:%S')} ~ {end_dt.strftime('%Y-%m-%d %H:%M:%S')} KST) 동안의 양 거래소(업비트, 빗썸) 매매 데이터와 시장 지표를 분석하여 대시보드 열람용 일일 퀀트 성과 분석 보고서를 작성하세요.
+직전 24시간({start_dt.strftime('%Y-%m-%d %H:%M:%S')} ~ {end_dt.strftime('%Y-%m-%d %H:%M:%S')} KST) 동안의 {target_scope_desc} 매매 데이터와 시장 지표를 분석하여 대시보드 열람용 일일 퀀트 성과 분석 보고서를 작성하세요.
 
 [수집된 데이터 요약]
 - 분석 대상 기간: {start_dt.strftime('%Y-%m-%d %H:%M:%S')} ~ {end_dt.strftime('%Y-%m-%d %H:%M:%S')} KST
 - BTC 매크로 지표: 시가 {btc_open:,.0f}원, 종가 {btc_close:,.0f}원, 고가 {btc_high:,.0f}원, 저가 {btc_low:,.0f}원, 24h 변동률 {btc_chg:+.2f}%, 주요 특이사항: {btc_sum}
-- 업비트 통계: {upbit_summary}
-- 빗썸 통계: {bithumb_summary}
+{stats_block}
 
 [작성 원칙 및 목차 규칙]
 1. 보고서 최상단 제목은 반드시 다음 형식을 유지하세요:
@@ -408,10 +475,9 @@ class DailyQuantReportGenerator:
 2. 아래 5대 필수 섹션을 빠짐없이 구성하세요:
 ## 1. 분석 기준 및 공통 환경
 ## 2. 거래소별 전략 및 체결 데이터
-### [업비트 (Upbit)]
-### [빗썸 (Bithumb)]
+{subsections_block}
 ## 3. 심층 분석 항목
-### 1. 정량적 성과 및 거래소 간 비교
+{section_3_1_title}
 ### 2. 수수료 잠식(Fee Erosion) 정밀 점검
 ### 3. 원칙 및 휩소(Whipsaw) 정밀 점검
 ## 4. 자산 안전 및 시스템 헬스 점검
@@ -421,10 +487,7 @@ class DailyQuantReportGenerator:
 ### 3. 구체적인 파라미터 및 필터 개선안
 
 3. 주의사항:
-- 거래소 격리 원칙: 업비트와 빗썸의 수치, 전략, 잔고를 혼합하지 마세요.
-- 사용자 수동 보유 포지션(RSR, US, HOLO 등)이 있다면 봇의 자동매매 엔진이 임의 개입하지 않고 격리 보호했음을 명시하세요.
-- 매매가 0건인 경우, 시장 저변동성 또는 리스크오프 하드게이트에 의한 안전 관망 팩트를 정확히 설명하세요.
-- 자연스럽고 전문적인 한국어로 작성하세요. API 키나 시크릿은 절대 포함하지 마세요."""
+{caution_block}"""
 
     def _generate_template_report(
         self,
@@ -435,6 +498,15 @@ class DailyQuantReportGenerator:
         bithumb_data: dict[str, Any] | None,
     ) -> str:
         """Gemini와 Groq 모두 실패했을 때 사용하는 무결점 정량 팩트 기반 템플릿 보고서."""
+        active_exchanges = [ex for ex in self.enabled_exchanges if ex in EXCHANGE_LABELS]
+        if not active_exchanges:
+            active_exchanges = list(DEFAULT_ENABLED_EXCHANGES)
+        short_names_joined = "/".join(EXCHANGE_LABELS[ex][0] for ex in active_exchanges)
+        exchange_data_map = {
+            "upbit": upbit_data,
+            "bithumb": bithumb_data,
+        }
+
         lines = [
             "# 암호화폐 퀀트 매매 성과 분석 보고서 (24시간 롤링)",
             f"**생성 시각:** {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} KST",
@@ -445,14 +517,17 @@ class DailyQuantReportGenerator:
             f"* **분석 대상 기간:** `{start_dt.strftime('%Y-%m-%d %H:%M:%S')} ~ {end_dt.strftime('%Y-%m-%d %H:%M:%S')} KST` (24시간 롤링)",
             f"* **BTC 매크로 변동률:** `{btc_info.get('change_pct', 0.0):+.2f}%` (시가: {btc_info.get('open', 0):,.0f} KRW / 종가: {btc_info.get('close', 0):,.0f} KRW)",
             f"* **시장 특이사항:** {btc_info.get('summary', '특이 급변동 없는 안정적 흐름')}",
-            "* **시스템 현황:** 빗썸/업비트 봇 무정지 가동 및 거래소 격리 원칙 100% 준수",
+            f"* **시스템 현황:** {short_names_joined} 봇 무정지 가동 및 거래소 격리 원칙 100% 준수",
             "",
             "---",
             "",
             "## 2. 거래소별 전략 및 체결 데이터",
         ]
 
-        for ex_name, ex_data, base_cur in [("업비트 (Upbit)", upbit_data, "KRW"), ("빗썸 (Bithumb)", bithumb_data, "KRW")]:
+        for ex in active_exchanges:
+            ex_name = EXCHANGE_LABELS[ex][1]
+            ex_data = exchange_data_map.get(ex)
+            base_cur = "KRW"
             lines.append(f"### [{ex_name}]")
             if not ex_data:
                 lines.append("* 집계 데이터 없음 (DB 미존재 또는 기록 없음)")
@@ -467,24 +542,40 @@ class DailyQuantReportGenerator:
             lines.append(f"* **최대 낙폭 (MDD):** {ex_data['mdd_pct']:.2f}% ({ex_data['mdd_krw']:,.0f} {base_cur})")
             lines.append("")
 
+        section_3_1_title = (
+            "### 1. 정량적 성과 및 거래소 간 비교"
+            if len(active_exchanges) > 1
+            else "### 1. 정량적 성과 요약"
+        )
         lines.extend([
             "---",
             "",
             "## 3. 심층 분석 항목",
-            "### 1. 정량적 성과 및 거래소 간 비교",
+            section_3_1_title,
         ])
-        if upbit_data and bithumb_data:
+        if len(active_exchanges) > 1 and upbit_data and bithumb_data:
             lines.append("| 지표 | 업비트 (Upbit) | 빗썸 (Bithumb) |")
             lines.append("| :--- | :---: | :---: |")
             lines.append(f"| **총 거래수** | {upbit_data['total_trades']}회 | {bithumb_data['total_trades']}회 |")
             lines.append(f"| **승률** | {upbit_data['win_rate']:.1f}% | {bithumb_data['win_rate']:.1f}% |")
             lines.append(f"| **실현 손익** | {upbit_data['total_pnl']:+,.1f} KRW | {bithumb_data['total_pnl']:+,.1f} KRW |")
             lines.append(f"| **발생 수수료** | {upbit_data['total_fee']:,.1f} KRW | {bithumb_data['total_fee']:,.1f} KRW |")
+        elif len(active_exchanges) == 1:
+            only_ex = active_exchanges[0]
+            only_data = exchange_data_map.get(only_ex)
+            only_name = EXCHANGE_LABELS[only_ex][1]
+            if only_data:
+                lines.append(
+                    f"* **{only_name}:** 총 {only_data['total_trades']}회 거래, 승률 {only_data['win_rate']:.1f}%, "
+                    f"실현 손익 {only_data['total_pnl']:+,.1f} KRW, 수수료 {only_data['total_fee']:,.1f} KRW"
+                )
+            else:
+                lines.append(f"* **{only_name}:** 집계된 거래 데이터 없음")
         lines.append("")
 
         lines.extend([
             "## 4. 자산 안전 및 시스템 헬스 점검",
-            "* **거래소 격리 원칙:** 빗썸/업비트 DB, API 클라이언트, 주문 상태 완전 분리 유지.",
+            f"* **거래소 격리 원칙:** {short_names_joined} DB, API 클라이언트, 주문 상태 완전 분리 유지.",
             "* **수동 자산 보호:** 사용자 수동 매수 포지션 고아 입양 차단 및 격리 보호 정상 가동.",
             "",
             "## 5. 데이터 기반 피드백 및 개선안",
@@ -524,8 +615,8 @@ class DailyQuantReportGenerator:
         logger.info(f"일일 퀀트 보고서 데이터 집계 시작 ({start_str} ~ {end_str})...")
 
         btc_info = fetch_btc_macro(start_dt, end_dt)
-        upbit_data = analyze_exchange_data(UPBIT_DB, start_str, end_str)
-        bithumb_data = analyze_exchange_data(BITHUMB_DB, start_str, end_str)
+        upbit_data = analyze_exchange_data(UPBIT_DB, start_str, end_str) if "upbit" in self.enabled_exchanges else None
+        bithumb_data = analyze_exchange_data(BITHUMB_DB, start_str, end_str) if "bithumb" in self.enabled_exchanges else None
 
         prompt = self._build_prompt(start_dt, end_dt, btc_info, upbit_data, bithumb_data)
 

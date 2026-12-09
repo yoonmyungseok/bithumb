@@ -126,6 +126,88 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
             content = f.read()
             self.assertIn("정량 팩트 데이터 기반 템플릿", content)
 
+    @patch("src.daily_quant_reporter.analyze_exchange_data")
+    @patch("src.daily_quant_reporter.fetch_btc_macro")
+    @patch.object(DailyQuantReportGenerator, "_call_gemini_flash")
+    @patch.object(DailyQuantReportGenerator, "_call_groq")
+    @patch.object(DailyQuantReportGenerator, "_call_local_llm")
+    def test_single_enabled_exchange_upbit_excludes_bithumb(
+        self, mock_local_llm, mock_groq, mock_gemini, mock_btc, mock_ex
+    ):
+        """ENABLED_EXCHANGES=upbit일 때 빗썸 DB 조회·프롬프트·템플릿에서 빗썸이 제외되는지 검증."""
+        mock_btc.return_value = {"open": 100, "close": 101, "change_pct": 1.0, "summary": "안정"}
+        mock_ex.return_value = {
+            "start_equity": 1000000.0,
+            "total_trades": 1,
+            "win_trades": 1,
+            "loss_trades": 0,
+            "even_trades": 0,
+            "win_rate": 100.0,
+            "total_pnl": 3000.0,
+            "pnl_pct_on_equity": 0.3,
+            "rr_ratio": 999.0,
+            "total_fee": 75.0,
+            "mdd_pct": 0.0,
+            "mdd_krw": 0.0,
+        }
+        captured_prompts = []
+
+        def _capture_prompt(prompt, timeout=20.0):
+            captured_prompts.append(prompt)
+            return None, "GEMINI_FLASH_FAILED"
+
+        mock_gemini.side_effect = _capture_prompt
+        mock_groq.return_value = (None, "GROQ_FAILED")
+        mock_local_llm.return_value = (None, "LOCAL_LLM_UNAVAILABLE")
+
+        with patch.dict(os.environ, {"ENABLED_EXCHANGES": "upbit"}):
+            generator = DailyQuantReportGenerator(output_dir=self.output_dir)
+            outcome = generator.generate(start_dt=self.start_dt, end_dt=self.end_dt)
+
+        self.assertTrue(outcome.success)
+        # 업비트 DB만 1회 호출되고 빗썸 DB는 호출되지 않아야 함
+        self.assertEqual(mock_ex.call_count, 1)
+        called_db_path = str(mock_ex.call_args[0][0])
+        self.assertIn("upbit", called_db_path)
+
+        # 프롬프트 검증
+        self.assertEqual(len(captured_prompts), 1)
+        prompt = captured_prompts[0]
+        self.assertIn("### [업비트 (Upbit)]", prompt)
+        self.assertNotIn("### [빗썸 (Bithumb)]", prompt)
+        self.assertNotIn("빗썸 통계:", prompt)
+        self.assertIn("업비트 단독 운영", prompt)
+
+        # 템플릿 폴백 결과 검증
+        self.assertIn("### [업비트 (Upbit)]", outcome.content)
+        self.assertNotIn("빗썸", outcome.content)
+
+    @patch("src.daily_quant_reporter.analyze_exchange_data")
+    @patch("src.daily_quant_reporter.fetch_btc_macro")
+    @patch.object(DailyQuantReportGenerator, "_call_gemini_flash")
+    def test_dual_enabled_exchanges_includes_both(self, mock_gemini, mock_btc, mock_ex):
+        """ENABLED_EXCHANGES=bithumb,upbit일 때 양 거래소 모두 조회 및 프롬프트 포함 검증."""
+        mock_btc.return_value = {"open": 100, "close": 101, "change_pct": 1.0, "summary": "안정"}
+        mock_ex.return_value = None
+        captured_prompts = []
+
+        def _capture_prompt(prompt, timeout=20.0):
+            captured_prompts.append(prompt)
+            return "# 암호화폐 퀀트 매매 성과 분석 보고서 (24시간 롤링)\n양 거래소 테스트", "gemini-3.5-flash"
+
+        mock_gemini.side_effect = _capture_prompt
+
+        with patch.dict(os.environ, {"ENABLED_EXCHANGES": "bithumb,upbit"}):
+            generator = DailyQuantReportGenerator(output_dir=self.output_dir)
+            outcome = generator.generate(start_dt=self.start_dt, end_dt=self.end_dt)
+
+        self.assertTrue(outcome.success)
+        self.assertEqual(mock_ex.call_count, 2)
+        prompt = captured_prompts[0]
+        self.assertIn("### [업비트 (Upbit)]", prompt)
+        self.assertIn("### [빗썸 (Bithumb)]", prompt)
+        self.assertIn("정량적 성과 및 거래소 간 비교", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
