@@ -146,36 +146,36 @@
     </section>
 
       <!-- Macro Market Intelligence Card (Groq AI) -->
-    <div class="card-glass" id="market_intelligence_card" style="margin-bottom: 15px;">
-      <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
-        <span>🌐 거시 시장 인텔리전스 (Groq AI)</span>
+    <div class="card-glass overflow-hidden" id="market_intelligence_card">
+      <div class="px-4 py-3 border-b border-slate-800/80 flex justify-between items-center gap-2">
+        <span class="text-sm font-semibold text-slate-200">🌐 거시 시장 인텔리전스 (Groq AI)</span>
         <span id="mi_regime_badge" class="badge badge-secondary">대기 중</span>
       </div>
-      <div class="card-body" style="display:flex; gap:20px; align-items:center; flex-wrap:wrap;">
-        <div><strong>위험도 점수:</strong> <span id="mi_risk_score">-</span> / 100</div>
-        <div><strong>권장 현금 비중:</strong> <span id="mi_cash_ratio">-%</span></div>
-        <div style="flex:1; min-width:250px;">
-          <strong>시장 요약:</strong> <span id="mi_summary" style="color:#aaa;">데이터 수신 대기 중</span>
+      <div class="p-4 text-sm text-slate-300 flex gap-4 sm:gap-5 items-center flex-wrap">
+        <div><strong class="text-slate-200">위험도 점수:</strong> <span id="mi_risk_score">-</span> / 100</div>
+        <div><strong class="text-slate-200">권장 현금 비중:</strong> <span id="mi_cash_ratio">-%</span></div>
+        <div class="flex-1 min-w-[250px]">
+          <strong class="text-slate-200">시장 요약:</strong> <span id="mi_summary" class="text-slate-400">데이터 수신 대기 중</span>
         </div>
       </div>
     </div>
 
     <!-- External Macro & Kimchi Premium Briefing Card (Local LLM · Read-Only) -->
-    <div class="card-glass" id="external_macro_briefing_card" style="margin-bottom: 15px;">
-      <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-        <span>🧭 외부 거시·김치 프리미엄 브리핑 (로컬 AI · 매매 미반영 참고용)</span>
-        <div style="display:flex; gap:8px; align-items:center;">
+    <div class="card-glass overflow-hidden" id="external_macro_briefing_card">
+      <div class="px-4 py-3 border-b border-slate-800/80 flex justify-between items-center gap-2.5 flex-wrap">
+        <span class="text-sm font-semibold text-slate-200">🧭 외부 거시·김치 프리미엄 브리핑 (로컬 AI · 매매 미반영 참고용)</span>
+        <div class="flex gap-2 items-center">
           <span id="ext_source_badge" class="badge badge-secondary">대기 중</span>
           <span id="ext_mood_badge" class="badge badge-secondary">중립</span>
         </div>
       </div>
-      <div class="card-body" style="display:flex; gap:18px; align-items:center; flex-wrap:wrap;">
-        <div><strong>김치 프리미엄:</strong> <span id="ext_kimchi_pct">-</span></div>
-        <div><strong>원/달러 환율:</strong> <span id="ext_usd_krw">-</span></div>
-        <div><strong>다음 거시 일정:</strong> <span id="ext_next_event">-</span></div>
-        <div style="flex:1; min-width:260px;">
-          <div><strong>브리핑 요약:</strong> <span id="ext_summary_ko" style="color:#cbd5e1;">외부 지표 수집 대기 중</span></div>
-          <div style="font-size:0.85em; color:#94a3b8; margin-top:4px;"><strong>참고 포인트:</strong> <span id="ext_watch_point_ko">-</span></div>
+      <div class="p-4 text-sm text-slate-300 flex gap-4 sm:gap-5 items-center flex-wrap">
+        <div><strong class="text-slate-200">김치 프리미엄:</strong> <span id="ext_kimchi_pct">-</span></div>
+        <div><strong class="text-slate-200">원/달러 환율:</strong> <span id="ext_usd_krw">-</span></div>
+        <div><strong class="text-slate-200">다음 거시 일정:</strong> <span id="ext_next_event">-</span></div>
+        <div class="flex-1 min-w-[260px]">
+          <div><strong class="text-slate-200">브리핑 요약:</strong> <span id="ext_summary_ko" class="text-slate-300">외부 지표 수집 대기 중</span></div>
+          <div class="text-xs text-slate-400 mt-1"><strong class="text-slate-300">참고 포인트:</strong> <span id="ext_watch_point_ko">-</span></div>
         </div>
       </div>
     </div>
@@ -669,19 +669,22 @@
       </div>
     </section>
 
-    <!-- Section: Daily Asset & Performance History -->
-    <div id="section_daily_history" class="card-glass p-5 sm:p-6">
-      <div class="flex flex-wrap justify-between items-center mb-4">
+    <!-- Section: Daily Asset & Performance History (접이식) -->
+    <details id="section_daily_history" class="card-glass p-5 sm:p-6 group" open>
+      <summary class="flex flex-wrap justify-between items-center cursor-pointer select-none list-none gap-2">
         <div>
           <h2 class="text-base sm:text-lg font-bold text-white flex items-center">
             <span class="mr-2">📅</span> 일일 자산 변동 및 성과 이력 (Daily Performance History)
           </h2>
           <p class="text-xs text-slate-400 mt-0.5">일일 통계 DB와 현재 봇 상태 기준 · 최근 14일 · 확정 체결 저널 기반 성과와 집계 범위가 다를 수 있습니다.</p>
         </div>
-        <div class="text-xs text-slate-400 mt-2 sm:mt-0">
+        <div class="flex items-center gap-2 text-xs text-slate-400">
           <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[11px]">최근 14일 기록</span>
+          <span class="text-[11px] group-open:hidden">펼치기 ▼</span>
+          <span class="text-[11px] hidden group-open:inline">접기 ▲</span>
         </div>
-      </div>
+      </summary>
+      <div class="mt-4">
       <!-- 14일 일일 성과 미니 차트 (손익 막대 + 누적 자산 추이) -->
       <div id="daily_chart_wrapper" class="mb-4 bg-slate-950/50 rounded-xl p-3 border border-slate-800/80">
         <div class="flex justify-between items-center mb-2 text-xs text-slate-400">
@@ -717,11 +720,12 @@
           </tbody>
         </table>
       </div>
-    </div>
+      </div>
+    </details>
 
-    <!-- Section: 확정 체결 기준 성과 (체결 기준 운영 리포트) -->
-    <div id="section_confirmed_fill_report" class="card-glass p-5 sm:p-6 mt-6">
-      <div class="flex flex-wrap justify-between items-center mb-4 gap-2">
+    <!-- Section: 확정 체결 기준 성과 (체결 기준 운영 리포트 · 기본 접힘) -->
+    <details id="section_confirmed_fill_report" class="card-glass p-5 sm:p-6 mt-6 group">
+      <summary class="flex flex-wrap justify-between items-center gap-2 cursor-pointer select-none list-none">
         <div>
           <h2 class="text-base sm:text-lg font-bold text-white flex items-center">
             <span class="mr-2">📊</span> 확정 체결 기준 성과
@@ -731,8 +735,13 @@
             <span class="text-amber-300/90">일일 통계와 차이 가능</span>
           </p>
         </div>
-        <div id="confirmed_fill_generated_at" class="text-[11px] text-slate-500 font-mono"></div>
-      </div>
+        <div class="flex items-center gap-2">
+          <div id="confirmed_fill_generated_at" class="text-[11px] text-slate-500 font-mono"></div>
+          <span class="text-[11px] text-slate-400 group-open:hidden">펼치기 ▼</span>
+          <span class="text-[11px] text-slate-400 hidden group-open:inline">접기 ▲</span>
+        </div>
+      </summary>
+      <div class="mt-4">
       <div id="confirmed_fill_summary_cards" class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4"></div>
       <div id="confirmed_fill_breakdown" class="grid grid-cols-1 lg:grid-cols-2 gap-3 mb-4 hidden"></div>
       <div id="confirmed_fill_comparison" class="mb-4 text-xs text-slate-400 bg-slate-950/40 rounded-lg p-3 border border-slate-800/80 hidden"></div>
@@ -755,7 +764,8 @@
           </tbody>
         </table>
       </div>
-    </div>
+      </div>
+    </details>
 
     <!-- Dual Column: Recent Completed Trades & Order Journal -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -815,23 +825,30 @@
       </div>
     </div>
 
-    <!-- 비정상 운영 로그: INFO는 제외하고 경고 이상만 노출 (최근 24시간) -->
-    <div id="section_alerts" class="card-glass p-5 sm:p-6">
-      <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+    <!-- 비정상 운영 로그: INFO는 제외하고 경고 이상만 노출 (최근 24시간 · 접이식) -->
+    <details id="section_alerts" class="card-glass p-5 sm:p-6 group">
+      <summary class="flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none list-none">
         <h2 class="text-base font-bold text-white flex items-center">
           <span class="mr-2">⚠️</span> 비정상 운영 로그 <span class="text-xs font-normal text-slate-400 ml-1">(최근 24시간)</span>
         </h2>
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="flex items-center gap-1" id="alert_level_buttons">
-            <button type="button" data-alert-level="ALL" class="alert-level-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-blue-600 text-white">전체(WARNING+)</button>
-            <button type="button" data-alert-level="ERROR" class="alert-level-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">ERROR+</button>
-            <button type="button" data-alert-level="WARNING" class="alert-level-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">WARNING</button>
-          </div>
-          <input id="alerts_keyword_input" type="search" placeholder="구성요소 · 키워드 검색" class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500 w-44" />
+        <div class="flex items-center gap-2">
           <span id="alerts_count" class="text-xs text-slate-400">조회 중...</span>
+          <span class="text-[11px] text-slate-400 group-open:hidden">펼치기 ▼</span>
+          <span class="text-[11px] text-slate-400 hidden group-open:inline">접기 ▲</span>
         </div>
-      </div>
-      <p class="text-xs text-slate-500 mb-3">최근 24시간 동안 발생한 WARNING · ERROR · CRITICAL 로그만 최근순으로 표시합니다.</p>
+      </summary>
+      <div class="mt-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <p class="text-xs text-slate-500">최근 24시간 동안 발생한 WARNING · ERROR · CRITICAL 로그만 최근순으로 표시합니다.</p>
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="flex items-center gap-1" id="alert_level_buttons">
+              <button type="button" data-alert-level="ALL" class="alert-level-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-blue-600 text-white">전체(WARNING+)</button>
+              <button type="button" data-alert-level="ERROR" class="alert-level-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">ERROR+</button>
+              <button type="button" data-alert-level="WARNING" class="alert-level-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">WARNING</button>
+            </div>
+            <input id="alerts_keyword_input" type="search" placeholder="구성요소 · 키워드 검색" class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500 w-44" />
+          </div>
+        </div>
       <!-- 원문 로그는 아래 표에서 textContent로 렌더링하고, 이 영역은 반복 사건의 우선순위만 요약한다. -->
       <div id="alert_incident_summary" class="flex flex-wrap gap-2 mb-3 text-xs" aria-live="polite"></div>
       <div class="overflow-x-auto rounded-xl border border-slate-800/80 max-h-96 overflow-y-auto">
@@ -849,7 +866,8 @@
           </tbody>
         </table>
       </div>
-    </div>
+      </div>
+    </details>
 
     <!-- Strategy Policy Guide & Architecture Summary (접이식 아코디언) -->
     <details id="dashboard-policy-guide" class="card-glass p-4 sm:p-5 text-xs text-slate-400 bg-slate-900/40 group">

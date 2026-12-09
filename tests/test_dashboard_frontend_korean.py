@@ -20,28 +20,28 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         )
         with open(app_js_path, "r", encoding="utf-8") as f:
             cls.app_js_content = f.read()
-        sanitize_js_path = os.path.abspath(
-            os.path.join(os.path.dirname(__file__), "..", "dashboard", "src", "utils", "sanitize.js")
-        )
-        with open(sanitize_js_path, "r", encoding="utf-8") as f:
-            cls.sanitize_js_content = f.read()
+        import glob
+        src_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "dashboard", "src"))
+        cls._js_sources = [cls.app_js_content]
+        for pattern in (os.path.join(src_root, "utils", "*.js"), os.path.join(src_root, "modules", "*.js")):
+            for p in sorted(glob.glob(pattern)):
+                with open(p, "r", encoding="utf-8") as f:
+                    cls._js_sources.append(f.read())
 
     def _extract_function(self, func_name: str) -> str:
-        source = self.app_js_content
-        idx = source.find(f"function {func_name}(")
-        if idx == -1:
-            source = self.sanitize_js_content
+        for source in self._js_sources:
             idx = source.find(f"function {func_name}(")
-        self.assertNotEqual(idx, -1, f"{func_name} function must exist in app.js or sanitize.js")
-        start_brace = source.find("{", idx)
-        depth = 0
-        for i in range(start_brace, len(source)):
-            if source[i] == "{":
-                depth += 1
-            elif source[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    return source[idx : i + 1]
+            if idx != -1:
+                start_brace = source.find("{", idx)
+                depth = 0
+                for i in range(start_brace, len(source)):
+                    if source[i] == "{":
+                        depth += 1
+                    elif source[i] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            return source[idx : i + 1]
+        self.fail(f"{func_name} function must exist in app.js or dashboard/src/{{utils,modules}}/*.js")
         raise ValueError(f"Braces not closed for {func_name}")
 
     def test_strategy_analytics_rejects_wrong_exchange_and_failed_response(self):

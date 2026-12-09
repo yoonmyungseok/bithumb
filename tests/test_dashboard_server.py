@@ -408,12 +408,15 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertIn("최근 24시간 내 완료된 거래 기록이 없습니다.", index_html)
         self.assertIn("최근 24시간 내 주문 저널 기록이 없습니다.", index_html)
 
-        # 2. dashboard/src/app.js 필터링 및 사건 요약 로직 검증
+        # 2. dashboard/src/app.js 및 formatters.js 필터링·사건 요약 로직 검증
         app_js_path = os.path.join(project_root, "dashboard", "src", "app.js")
         with open(app_js_path, "r", encoding="utf-8") as f:
             app_js = f.read()
-        self.assertIn("function parseTimestampToMs", app_js)
-        self.assertIn("function isWithinLast24Hours", app_js)
+        formatters_js_path = os.path.join(project_root, "dashboard", "src", "modules", "formatters.js")
+        with open(formatters_js_path, "r", encoding="utf-8") as f:
+            formatters_js = f.read()
+        self.assertIn("function parseTimestampToMs", formatters_js)
+        self.assertIn("function isWithinLast24Hours", formatters_js)
         self.assertIn("function extractIncidentHeadline", app_js)
         self.assertIn("isWithinLast24Hours(t.timestamp", app_js)
         self.assertIn("isWithinLast24Hours(o.timestamp", app_js)
