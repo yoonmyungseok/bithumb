@@ -12,13 +12,20 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from web_common import read_json_body, resolve_cors_origin, resolve_safe_path
+from web_common import (
+    list_dated_markdown_reports,
+    read_dated_markdown_report,
+    read_json_body,
+    resolve_cors_origin,
+    resolve_safe_path,
+)
 
 logger = logging.getLogger(__name__)
 
 # 일일 퀀트 보고서 상수
 default_reports_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "reports"))
 DAILY_REPORT_FILENAME_PATTERN = re.compile(r"^daily_quant_report_(\d{8})\.md$")
+MARKET_CONTEXT_REPORT_FILENAME_PATTERN = re.compile(r"^market_context_report_(\d{8})\.md$")
 DAILY_REPORT_DATE_PATTERN = re.compile(r"^\d{4}-?\d{2}-?\d{2}$")
 
 # 24h 종목 시세 흐름 분석 보고서 패턴 및 경로 설정
@@ -191,6 +198,26 @@ class DashboardWebServer:
         except Exception as e:
             logger.error(f"보고서 파일 읽기 실패 ({target_file}): {e}")
             return {"success": False, "message": f"보고서 파일을 읽는 중 오류가 발생했습니다: {e}"}
+
+    def get_market_context_reports(self) -> dict[str, Any]:
+        """통합형 외부 시장 환경 + 봇 대응 복기 보고서 파일 목록을 최신순으로 반환"""
+        return list_dated_markdown_reports(
+            self.reports_dir,
+            MARKET_CONTEXT_REPORT_FILENAME_PATTERN,
+            "통합형 외부 시장 환경 + 봇 대응 복기 리포트",
+        )
+
+    def get_market_context_report_content(self, target: str | None = None) -> dict[str, Any]:
+        """지정된 날짜 또는 파일명의 통합형 외부 시장 환경 + 봇 대응 복기 보고서 내용 반환"""
+        return read_dated_markdown_report(
+            self.reports_dir,
+            MARKET_CONTEXT_REPORT_FILENAME_PATTERN,
+            DAILY_REPORT_DATE_PATTERN,
+            "market_context_report_",
+            "통합형 외부 시장 환경 + 봇 대응 복기 리포트",
+            "생성된 외부 시장 + 봇 대응 복기 보고서가 없습니다.",
+            target=target,
+        )
 
     def get_analysis_24h_reports(self, only_latest: bool = True, auto_sync: bool = True) -> dict[str, Any]:
         """24h 종목 시세 흐름 분석 보고서 파일 목록 반환 (기본값: 가장 최신 날짜의 보고서만 반환)"""
@@ -437,6 +464,33 @@ class DashboardWebServer:
                         query_params = urllib.parse.parse_qs(parsed_url.query)
                         target = query_params.get("date", query_params.get("filename", [""]))[0]
                         data = server_self.get_daily_report_content(target)
+                        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200 if data.get("success") else 404)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    # 1-3b. 통합형 외부 시장 환경 + 봇 대응 복기 보고서 목록/내용 조회 API
+                    if path == "/api/market-context-reports":
+                        data = server_self.get_market_context_reports()
+                        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if path == "/api/market-context-report":
+                        query_params = urllib.parse.parse_qs(parsed_url.query)
+                        target = query_params.get("date", query_params.get("filename", [""]))[0]
+                        data = server_self.get_market_context_report_content(target)
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200 if data.get("success") else 404)
                         self.send_header("Content-Type", "application/json; charset=utf-8")

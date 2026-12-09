@@ -7,6 +7,8 @@
 - **통합형 시장 환경·봇 복기 리포터 (`src/market_context_reporter.py`, `scripts/generate_market_context_report.py`)**:
   - 읽기 전용 관찰자 모듈로서 BTC 24시간 변동, 해외 시세·원/달러 환율·김치 프리미엄, 거시경제 일정 캘린더, 공포·탐욕 지수, 글로벌 선물 펀딩비·미결제약정(OI)과 거래소별 격리된 `market_intelligence.json`, `strategy_decisions` 차단 사유, `trade_memory` 확정 체결을 결합해 `reports/market_context_report_{YYYYMMDD}.md`로 원자 저장한다.
   - Gemini Flash → Groq → 로컬 Ollama → 확정 수치 기반 템플릿 순의 안전 폴백을 적용하고, 기존 `daily_quant_report` 및 대시보드 응답 계약은 변경하지 않았다.
+- **대시보드 연동 (`src/web_common.py`, `src/dashboard_server.py`, `src/web_server.py`, `dashboard/index.html`, `dashboard/src/app.js`, `dashboard/reports.html`)**:
+  - `/api/market-context-reports` 및 `/api/market-context-report` 읽기 전용 엔드포인트를 추가하고, 대시보드 리포트 뷰 및 독립 리포트 페이지에 `일일 퀀트 매매` / `외부 시장 + 봇 복기` 유형 전환 버튼을 추가했다.
 - **단위 테스트 (`tests/test_market_context_reporter.py`)**:
   - 차단 사유 정규화, `strategy_decisions` 기간 집계, 거래소 격리 및 템플릿 폴백 저장을 검증하는 단위 테스트를 추가했다.
 

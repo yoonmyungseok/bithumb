@@ -31,7 +31,14 @@ from confirmed_fill_performance import merge_exchange_reports
 from external_macro_briefing import ExternalMacroBriefingService
 from market_intelligence import MarketIntelligenceService
 from runtime_config import COMMON_CONFIG_SCHEMA, CommonConfigManager, ConfigPresetStore
-from web_common import TTLCache, read_json_body, resolve_cors_origin, resolve_safe_path
+from web_common import (
+    TTLCache,
+    list_dated_markdown_reports,
+    read_dated_markdown_report,
+    read_json_body,
+    resolve_cors_origin,
+    resolve_safe_path,
+)
 
 # UTF-8 표준 출력 보장
 if sys.platform == "win32":
@@ -91,6 +98,7 @@ ALERT_TARGET_PER_SOURCE = 20  # 소스당 최소 확보 목표 경고 건수
 # 일일 퀀트 보고서 패턴 및 경로 설정
 default_reports_dir = os.path.join(project_root, "reports")
 DAILY_REPORT_FILENAME_PATTERN = re.compile(r"^daily_quant_report_(\d{8})\.md$")
+MARKET_CONTEXT_REPORT_FILENAME_PATTERN = re.compile(r"^market_context_report_(\d{8})\.md$")
 DAILY_REPORT_DATE_PATTERN = re.compile(r"^\d{4}-?\d{2}-?\d{2}$")
 
 # 24h 종목 시세 흐름 분석 보고서 패턴 및 경로 설정
@@ -587,6 +595,26 @@ class UnifiedDashboardServer:
         except Exception as e:
             logger.error(f"보고서 파일 읽기 실패 ({target_file}): {e}")
             return {"success": False, "message": f"보고서 파일을 읽는 중 오류가 발생했습니다: {e}"}
+
+    def get_market_context_reports(self) -> dict[str, Any]:
+        """통합형 외부 시장 환경 + 봇 대응 복기 보고서 파일 목록을 최신순으로 반환"""
+        return list_dated_markdown_reports(
+            self.reports_dir,
+            MARKET_CONTEXT_REPORT_FILENAME_PATTERN,
+            "통합형 외부 시장 환경 + 봇 대응 복기 리포트",
+        )
+
+    def get_market_context_report_content(self, target: str | None = None) -> dict[str, Any]:
+        """지정된 날짜 또는 파일명의 통합형 외부 시장 환경 + 봇 대응 복기 보고서 내용 반환"""
+        return read_dated_markdown_report(
+            self.reports_dir,
+            MARKET_CONTEXT_REPORT_FILENAME_PATTERN,
+            DAILY_REPORT_DATE_PATTERN,
+            "market_context_report_",
+            "통합형 외부 시장 환경 + 봇 대응 복기 리포트",
+            "생성된 외부 시장 + 봇 대응 복기 보고서가 없습니다.",
+            target=target,
+        )
 
     def get_analysis_24h_reports(self, only_latest: bool = True, auto_sync: bool = True) -> dict[str, Any]:
         """24h 종목 시세 흐름 분석 보고서 파일 목록 반환 (60초 TTL 캐시로 외부 I/O 지연 방지)"""
@@ -1782,6 +1810,33 @@ class UnifiedDashboardServer:
                         query_params = urllib.parse.parse_qs(parsed_url.query)
                         target = query_params.get("date", query_params.get("filename", [""]))[0]
                         data = server_self.get_daily_report_content(target)
+                        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200 if data.get("success") else 404)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    # 2-3b. 통합형 외부 시장 환경 + 봇 대응 복기 보고서 목록/내용 조회 API
+                    if path == "/api/market-context-reports":
+                        data = server_self.get_market_context_reports()
+                        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if path == "/api/market-context-report":
+                        query_params = urllib.parse.parse_qs(parsed_url.query)
+                        target = query_params.get("date", query_params.get("filename", [""]))[0]
+                        data = server_self.get_market_context_report_content(target)
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200 if data.get("success") else 404)
                         self.send_header("Content-Type", "application/json; charset=utf-8")

@@ -30,8 +30,9 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     alertKeyword: '',
     cachedAlerts: [],
     pendingAction: null,
-    // 일일 퀀트 보고서 상태
+    // 일일 퀀트/외부 시장 보고서 상태
     currentView: 'dashboard',
+    currentReportType: 'quant',
     reportList: [],
     currentReportDate: '',
     currentReportData: null,
@@ -4272,9 +4273,46 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     }
   }
 
+  function getReportEndpoints(reportType) {
+    if (reportType === 'market_context') {
+      return {
+        listPath: '/api/market-context-reports',
+        itemPath: '/api/market-context-report',
+        defaultTitle: '통합형 외부 시장 환경 + 봇 대응 복기 리포트',
+        emptyMsg: '현재 확인 가능한 외부 시장 + 봇 대응 복기 보고서 파일이 없습니다.',
+      };
+    }
+    return {
+      listPath: '/api/reports',
+      itemPath: '/api/report',
+      defaultTitle: '암호화폐 퀀트 매매 성과 분석 보고서',
+      emptyMsg: '현재 확인 가능한 일일 퀀트 보고서 파일이 없습니다.',
+    };
+  }
+
+  function updateReportTypeButtons() {
+    const quantBtn = document.getElementById('report-type-quant-btn');
+    const marketBtn = document.getElementById('report-type-market-btn');
+    const activeCls = 'px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white transition';
+    const inactiveCls = 'px-2.5 py-1 rounded-lg text-xs font-bold text-slate-300 hover:text-white transition';
+    if (quantBtn) quantBtn.className = state.currentReportType === 'quant' ? activeCls : inactiveCls;
+    if (marketBtn) marketBtn.className = state.currentReportType === 'market_context' ? activeCls : inactiveCls;
+  }
+
+  function setReportType(reportType, selectDate) {
+    const normalized = reportType === 'market_context' ? 'market_context' : 'quant';
+    state.currentReportType = normalized;
+    state.currentReportDate = '';
+    state.currentReportData = null;
+    updateReportTypeButtons();
+    fetchReportList(selectDate || '');
+  }
+
   async function fetchReportList(selectDate) {
+    updateReportTypeButtons();
+    const cfg = getReportEndpoints(state.currentReportType);
     try {
-      const res = await fetch(getApiBaseUrl() + '/api/reports');
+      const res = await fetch(getApiBaseUrl() + cfg.listPath);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       state.reportList = data.reports || [];
@@ -4283,7 +4321,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
       if (selectEl) {
         selectEl.innerHTML = '';
         if (state.reportList.length === 0) {
-          selectEl.innerHTML = '<option value="">등록된 일일 보고서가 없습니다</option>';
+          selectEl.innerHTML = '<option value="">등록된 보고서가 없습니다</option>';
         } else {
           state.reportList.forEach((rep, idx) => {
             const opt = document.createElement('option');
@@ -4306,7 +4344,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
         const errorMsg = document.getElementById('report-error-msg');
         if (loadingEl) loadingEl.classList.add('hidden');
         if (errorEl) errorEl.classList.remove('hidden');
-        if (errorMsg) errorMsg.textContent = '현재 확인 가능한 일일 퀀트 보고서 파일이 없습니다.';
+        if (errorMsg) errorMsg.textContent = cfg.emptyMsg;
       }
     } catch (err) {
       console.error('보고서 목록 로드 오류:', err);
@@ -4333,9 +4371,10 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
     if (errorEl) errorEl.classList.add('hidden');
     if (bodyEl) bodyEl.classList.add('hidden');
 
+    const cfg = getReportEndpoints(state.currentReportType);
     try {
       const param = target ? `?date=${encodeURIComponent(target)}` : '';
-      const res = await fetch(getApiBaseUrl() + '/api/report' + param);
+      const res = await fetch(getApiBaseUrl() + cfg.itemPath + param);
       const data = await res.json();
 
       if (!res.ok || !data.success) {
@@ -4356,7 +4395,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
       const sizeEl = document.getElementById('report-meta-size');
       const mtimeEl = document.getElementById('report-meta-mtime');
 
-      if (titleEl) titleEl.textContent = data.title || '암호화폐 퀀트 매매 성과 분석 보고서';
+      if (titleEl) titleEl.textContent = data.title || cfg.defaultTitle;
       if (dateEl) dateEl.textContent = data.date || '-';
       if (filenameEl) {
         filenameEl.textContent = data.filename || '-';
@@ -4396,7 +4435,8 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
 
       // URL 해시 갱신
       if (state.currentView === 'report') {
-        history.replaceState(null, '', `#report?date=${state.currentReportDate}`);
+        const typeSuffix = state.currentReportType === 'market_context' ? '&type=market_context' : '';
+        history.replaceState(null, '', `#report?date=${state.currentReportDate}${typeSuffix}`);
       }
 
     } catch (err) {
@@ -4448,8 +4488,11 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
   }
 
   function openReportInNewTab() {
-    const dateParam = state.currentReportDate ? `?date=${encodeURIComponent(state.currentReportDate)}` : '';
-    window.open(`/reports.html${dateParam}`, '_blank');
+    const query = [];
+    if (state.currentReportDate) query.push(`date=${encodeURIComponent(state.currentReportDate)}`);
+    if (state.currentReportType === 'market_context') query.push('type=market_context');
+    const qs = query.length > 0 ? `?${query.join('&')}` : '';
+    window.open(`/reports.html${qs}`, '_blank');
   }
 
   // --- 24h 종목 시세 흐름 및 전략 분석 보고서 관련 로직 ---
@@ -4889,8 +4932,12 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
       const target = match ? decodeURIComponent(match[1]) : '';
       switchView('analysis-24h', target);
     } else if (hash.startsWith('#report')) {
-      const match = hash.match(/date=([^&]+)/);
-      const targetDate = match ? decodeURIComponent(match[1]) : '';
+      const dateMatch = hash.match(/date=([^&]+)/);
+      const typeMatch = hash.match(/type=([^&]+)/);
+      const targetDate = dateMatch ? decodeURIComponent(dateMatch[1]) : '';
+      const targetType = typeMatch && decodeURIComponent(typeMatch[1]) === 'market_context' ? 'market_context' : 'quant';
+      state.currentReportType = targetType;
+      updateReportTypeButtons();
       switchView('report', targetDate);
     } else if (state.currentView === 'report' || state.currentView === 'analysis-24h') {
       switchView('dashboard');
@@ -4899,6 +4946,7 @@ import { sanitizeHtml } from '/src/utils/sanitize.js';
 
   // 전역 노출 바인딩
   window.switchView = switchView;
+  window.setReportType = setReportType;
   window.onReportDateSelect = (val) => loadReport(val);
   window.navigateReport = navigateReport;
   window.refreshCurrentReport = () => loadReport(state.currentReportDate);

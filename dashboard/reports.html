@@ -54,6 +54,14 @@
     <!-- Report Top Control & Date Navigator Bar -->
     <div class="card-glass p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+        <div class="inline-flex rounded-xl bg-slate-900/90 p-1 border border-slate-700/80" role="group" aria-label="보고서 유형 선택">
+          <button id="report-type-quant-btn" onclick="setReportType('quant')" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white transition">
+            📊 일일 퀀트 매매
+          </button>
+          <button id="report-type-market-btn" onclick="setReportType('market_context')" class="px-2.5 py-1 rounded-lg text-xs font-bold text-slate-300 hover:text-white transition">
+            🌐 외부 시장 + 봇 복기
+          </button>
+        </div>
         <div class="flex items-center gap-1.5">
           <span class="text-xs font-semibold text-slate-400">📅 분석 기준일:</span>
           <select id="report-date-select" onchange="onReportDateChange(this.value)" class="bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-1.5 text-xs sm:text-sm font-semibold focus:outline-none focus:border-indigo-500 cursor-pointer">
@@ -159,9 +167,42 @@
       'use strict';
 
       const state = {
+        reportType: 'quant',
         reportList: [],
         currentReportDate: '',
         currentReportData: null,
+      };
+
+      function getEndpoints() {
+        if (state.reportType === 'market_context') {
+          return {
+            listPath: '/api/market-context-reports',
+            itemPath: '/api/market-context-report',
+            defaultTitle: '통합형 외부 시장 환경 + 봇 대응 복기 리포트',
+          };
+        }
+        return {
+          listPath: '/api/reports',
+          itemPath: '/api/report',
+          defaultTitle: '암호화폐 퀀트 매매 성과 분석 보고서',
+        };
+      }
+
+      function updateTypeButtons() {
+        const quantBtn = document.getElementById('report-type-quant-btn');
+        const marketBtn = document.getElementById('report-type-market-btn');
+        const activeCls = 'px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white transition';
+        const inactiveCls = 'px-2.5 py-1 rounded-lg text-xs font-bold text-slate-300 hover:text-white transition';
+        if (quantBtn) quantBtn.className = state.reportType === 'quant' ? activeCls : inactiveCls;
+        if (marketBtn) marketBtn.className = state.reportType === 'market_context' ? activeCls : inactiveCls;
+      }
+
+      window.setReportType = (type) => {
+        state.reportType = type === 'market_context' ? 'market_context' : 'quant';
+        state.currentReportDate = '';
+        state.currentReportData = null;
+        updateTypeButtons();
+        fetchReportList('');
       };
 
       function formatFileSize(bytes) {
@@ -303,8 +344,10 @@
       }
 
       async function fetchReportList(selectDate) {
+        updateTypeButtons();
+        const cfg = getEndpoints();
         try {
-          const res = await fetch('/api/reports');
+          const res = await fetch(cfg.listPath);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
           state.reportList = data.reports || [];
@@ -355,9 +398,10 @@
         if (errorEl) errorEl.classList.add('hidden');
         if (bodyEl) bodyEl.classList.add('hidden');
 
+        const cfg = getEndpoints();
         try {
           const param = target ? `?date=${encodeURIComponent(target)}` : '';
-          const res = await fetch('/api/report' + param);
+          const res = await fetch(cfg.itemPath + param);
           const data = await res.json();
 
           if (!res.ok || !data.success) {
@@ -377,7 +421,7 @@
           const sizeEl = document.getElementById('report-meta-size');
           const mtimeEl = document.getElementById('report-meta-mtime');
 
-          if (titleEl) titleEl.textContent = data.title || '암호화폐 퀀트 매매 성과 분석 보고서';
+          if (titleEl) titleEl.textContent = data.title || cfg.defaultTitle;
           if (dateEl) dateEl.textContent = data.date || '-';
           if (filenameEl) {
             filenameEl.textContent = data.filename || '-';
@@ -464,6 +508,8 @@
       document.addEventListener('DOMContentLoaded', () => {
         const params = new URLSearchParams(window.location.search);
         const initialDate = params.get('date') || '';
+        const initialType = params.get('type') === 'market_context' ? 'market_context' : 'quant';
+        state.reportType = initialType;
         fetchReportList(initialDate);
       });
     })();

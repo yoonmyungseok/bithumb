@@ -150,6 +150,47 @@ class TestMarketContextReporter(unittest.TestCase):
             self.assertIn("BULL_TREND", outcome.content)
             self.assertIn("정상 (+0.63%)", outcome.content)
 
+    def test_web_common_dated_markdown_reports_and_traversal_guard(self) -> None:
+        import re
+        from web_common import list_dated_markdown_reports, read_dated_markdown_report
+
+        pattern = re.compile(r"^market_context_report_(\d{8})\.md$")
+        date_pattern = re.compile(r"^\d{4}-?\d{2}-?\d{2}$")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            reports_dir = Path(tmpdir) / "reports"
+            reports_dir.mkdir()
+            (reports_dir / "market_context_report_20261209.md").write_text("# 테스트 리포트", encoding="utf-8")
+            (reports_dir / "daily_quant_report_20261209.md").write_text("# 퀀트 리포트", encoding="utf-8")
+
+            listed = list_dated_markdown_reports(str(reports_dir), pattern, "외부 시장 + 봇 복기")
+            self.assertTrue(listed["success"])
+            self.assertEqual(listed["total"], 1)
+            self.assertEqual(listed["reports"][0]["raw_date"], "20261209")
+
+            loaded = read_dated_markdown_report(
+                str(reports_dir),
+                pattern,
+                date_pattern,
+                "market_context_report_",
+                "외부 시장 + 봇 복기",
+                "없음",
+                target="2026-12-09",
+            )
+            self.assertTrue(loaded["success"])
+            self.assertEqual(loaded["content"], "# 테스트 리포트")
+
+            blocked = read_dated_markdown_report(
+                str(reports_dir),
+                pattern,
+                date_pattern,
+                "market_context_report_",
+                "외부 시장 + 봇 복기",
+                "없음",
+                target="../secret.md",
+            )
+            self.assertFalse(blocked["success"])
+
 
 if __name__ == "__main__":
     unittest.main()

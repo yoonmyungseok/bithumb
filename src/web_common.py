@@ -99,3 +99,97 @@ class TTLCache:
         with self._lock:
             self._has_value = False
             self._expires_at = 0.0
+
+
+def list_dated_markdown_reports(
+    reports_dir: str,
+    filename_pattern: Any,
+    title_prefix: str,
+) -> dict[str, Any]:
+    """지정된 디렉터리에서 날짜 기반 마크다운 보고서 목록을 최신순으로 반환한다."""
+    if not os.path.isdir(reports_dir):
+        return {"success": True, "reports": [], "total": 0}
+
+    reports: list[dict[str, Any]] = []
+    try:
+        entries = os.listdir(reports_dir)
+    except OSError:
+        return {"success": False, "reports": [], "total": 0, "error": "보고서 디렉터리 접근 실패"}
+
+    for entry in entries:
+        match = filename_pattern.match(entry)
+        if not match:
+            continue
+        raw_date = match.group(1)
+        formatted_date = f"{raw_date[:4]}-{raw_date[4:6]}-{raw_date[6:]}"
+        file_path = os.path.join(reports_dir, entry)
+        try:
+            stat = os.stat(file_path)
+            reports.append({
+                "filename": entry,
+                "date": formatted_date,
+                "raw_date": raw_date,
+                "title": f"{title_prefix} ({formatted_date})",
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+            })
+        except OSError:
+            continue
+
+    reports.sort(key=lambda r: r["raw_date"], reverse=True)
+    return {"success": True, "reports": reports, "total": len(reports)}
+
+
+def read_dated_markdown_report(
+    reports_dir: str,
+    filename_pattern: Any,
+    date_pattern: Any,
+    filename_prefix: str,
+    title_prefix: str,
+    empty_message: str,
+    target: str | None = None,
+) -> dict[str, Any]:
+    """지정된 날짜 또는 파일명의 마크다운 보고서 내용을 경로 검증 후 반환한다."""
+    if not os.path.isdir(reports_dir):
+        return {"success": False, "message": "보고서 디렉터리가 존재하지 않습니다."}
+
+    target_file = None
+    if not target or not str(target).strip():
+        list_res = list_dated_markdown_reports(reports_dir, filename_pattern, title_prefix)
+        reports = list_res.get("reports", [])
+        if not reports:
+            return {"success": False, "message": empty_message}
+        target_file = reports[0]["filename"]
+    else:
+        cleaned = str(target).strip()
+        if filename_pattern.match(cleaned):
+            target_file = cleaned
+        elif date_pattern.match(cleaned):
+            raw_digits = cleaned.replace("-", "")
+            target_file = f"{filename_prefix}{raw_digits}.md"
+        else:
+            return {"success": False, "message": "유효하지 않은 보고서 파일명 또는 날짜 형식입니다."}
+
+    norm_target = resolve_safe_path(reports_dir, target_file)
+    if not norm_target or not os.path.isfile(norm_target):
+        return {"success": False, "message": f"보고서 파일을 찾을 수 없습니다: {target_file}"}
+
+    try:
+        with open(norm_target, "r", encoding="utf-8") as f:
+            content = f.read()
+        stat = os.stat(norm_target)
+        match = filename_pattern.match(target_file)
+        raw_date = match.group(1) if match else ""
+        formatted_date = f"{raw_date[:4]}-{raw_date[4:6]}-{raw_date[6:]}" if len(raw_date) == 8 else ""
+        return {
+            "success": True,
+            "filename": target_file,
+            "date": formatted_date,
+            "raw_date": raw_date,
+            "title": f"{title_prefix} ({formatted_date})" if formatted_date else target_file,
+            "content": content,
+            "size": stat.st_size,
+            "mtime": stat.st_mtime,
+        }
+    except Exception as e:
+        return {"success": False, "message": f"보고서 파일을 읽는 중 오류가 발생했습니다: {e}"}
