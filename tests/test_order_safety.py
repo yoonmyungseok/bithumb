@@ -358,6 +358,27 @@ class OrderSafetyTests(unittest.TestCase):
         # 무관한 SUI 진입 허용 검증
         self.assertTrue(self.journal.is_entry_ready("KRW-SUI"))
 
+    def test_buy_orderbook_impact_checks_spread_and_tick_ratio(self):
+        """호가 스프레드 상한 초과 시 차단하고 인접 호가 기반 tick_ratio를 정확히 계산한다."""
+        from order_safety.orderbook import calculate_tick_ratio, evaluate_buy_orderbook_impact
+
+        ob = {
+            "orderbook_units": [
+                {"ask_price": 85.4, "ask_size": 5000.0, "bid_price": 85.0, "bid_size": 5000.0},
+                {"ask_price": 85.5, "ask_size": 5000.0, "bid_price": 84.9, "bid_size": 5000.0},
+            ]
+        }
+        tick_ratio = calculate_tick_ratio(85.0, ob)
+        self.assertAlmostEqual(tick_ratio, 0.1 / 85.0, places=6)
+
+        # 스프레드 = (85.4 - 85.0) / 85.0 ≈ 0.47% > 0.25%
+        allowed, reason, details = evaluate_buy_orderbook_impact(
+            ob, order_krw=100_000.0, reference_price=85.0, max_slippage_bps=100.0, max_spread_pct=0.0025
+        )
+        self.assertFalse(allowed)
+        self.assertIn("스프레드", reason)
+        self.assertGreater(details["spread_pct"], 0.004)
+
 
 if __name__ == "__main__":
     unittest.main()

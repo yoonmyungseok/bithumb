@@ -776,12 +776,15 @@ class QuantBacktester:
 
                 if hit_tp:
                     pos["partial_tp_done"] = True
-                    sell_vol, is_full_exit = calculate_partial_take_profit_volume(
-                        pos["vol"],
-                        partial_ratio=StrategyPolicy.PARTIAL_TP_1_RATIO,
+                    sell_vol = calculate_partial_take_profit_volume(
+                        is_swing=False,
+                        stage=1,
+                        available_volume=pos["vol"],
+                        scalp_stage_ratio=StrategyPolicy.PARTIAL_TP_1_RATIO,
                         current_price=pos["active_target"],
                         min_order_krw=StrategyPolicy.MIN_ORDER_KRW,
                     )
+                    is_full_exit = (pos["vol"] - sell_vol) <= 1e-12
                     exit_price = pos["active_target"] * (1.0 - self.slippage_rate)
                     realized_val = sell_vol * exit_price * (1.0 - self.fee_rate)
                     realized_profit = realized_val - (sell_vol * pos["entry_price"])
@@ -876,6 +879,7 @@ class QuantBacktester:
                         p["vol"] * float(sorted_map[pm][i].get("trade_price", p["entry_price"]))
                         for pm, p in positions.items()
                     )
+                    alloc_multiplier = float(cand.get("alloc_multiplier", 1.0) or 1.0)
                     trade_budget = min(
                         cash,
                         calculate_risk_position_size(
@@ -885,7 +889,7 @@ class QuantBacktester:
                             risk_fraction=self.risk_fraction,
                             fee_rate=self.fee_rate,
                             slippage_rate=self.slippage_rate,
-                            max_position_pct=0.35,
+                            max_position_pct=0.35 * max(0.1, min(1.0, alloc_multiplier)),
                             min_order_krw=StrategyPolicy.MIN_ORDER_KRW,
                         ),
                     )

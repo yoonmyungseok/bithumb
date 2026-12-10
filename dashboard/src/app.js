@@ -297,6 +297,30 @@ import {
     }
   }
 
+  // 비정상 운영 로그의 구성요소 표시명에서 불필요한 [upbit]·업비트 접두어를 제거한다.
+  function formatAlertSource(rawSource) {
+    let source = String(rawSource || '').trim();
+    source = source.replace(/\[upbit\]\s*/gi, '').trim();
+    source = source.replace(/^업비트\s+/, '').trim();
+    return source || '-';
+  }
+
+  // 비정상 운영 로그 내용에서 일시 컬럼과 중복되는 선두 시각과 [upbit] 태그를 제거한다.
+  // 워치독·대시보드 등 예외 출처는 내용 앞에 태그를 붙여 구분한다.
+  function formatAlertMessage(rawMsg, rawSource = '') {
+    let msg = String(rawMsg || '').trim();
+    msg = msg.replace(/^\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[,\.]\d+)?\]?\s*/, '');
+    msg = msg.replace(/\[upbit\]\s*/gi, '');
+    msg = msg.replace(/\s{2,}/g, ' ').trim();
+    const text = msg || '-';
+    const source = rawSource ? formatAlertSource(rawSource) : '';
+    if (source && source !== '-' && source !== '봇') {
+      const tag = source === '통합 대시보드' ? '대시보드' : source;
+      return `[${tag}] ${text}`;
+    }
+    return text;
+  }
+
   // 비정상 로그 원문에서 사건 유형(Incident Headline)을 정규화하여 추출
   function extractIncidentHeadline(rawMsg) {
     let msg = String(rawMsg || '').trim();
@@ -304,8 +328,9 @@ import {
     msg = msg.replace(/^\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[,\.]\d+)?\]?\s*/, '');
     // 2. 로그 레벨 제거 [WARNING], [ERROR], [CRITICAL], [INFO]
     msg = msg.replace(/^\[(WARNING|ERROR|CRITICAL|INFO)\]\s*/i, '');
-    // 3. 소스 파일 및 라인 번호 제거 (예: [trading_orchestrator.py:50])
+    // 3. 소스 파일, 라인 번호 및 [upbit] 태그 제거 (예: [trading_orchestrator.py:50], [upbit])
     msg = msg.replace(/^\[[\w\.-]+:\d+\]\s*/, '');
+    msg = msg.replace(/\[upbit\]\s*/gi, '');
     // 4. 선두 이모지 및 특수기호 제거 (⚠️, ⚡, 🛑, 🚨, 🔔 등)
     msg = msg.replace(/^[\u26a0\ufe0f\u26a1\ud83d\uded1\ud83d\udea8\ud83d\udd14\s]+/, '');
     // 5. 종목 코드 태그 제거 (예: [KRW-EDGEX], [KRW-BTC] 등) -> 종목이 달라도 같은 유형 사건으로 통합
@@ -411,7 +436,7 @@ import {
       tbody.replaceChildren();
       const row = document.createElement('tr');
       const cell = document.createElement('td');
-      cell.colSpan = 4;
+      cell.colSpan = 3;
       cell.className = 'p-4 text-center text-rose-400';
       cell.textContent = `비정상 로그 조회 실패: ${err.message}`;
       row.appendChild(cell);
@@ -432,7 +457,7 @@ import {
       if (tbody) {
         const row = document.createElement('tr');
         const cell = document.createElement('td');
-        cell.colSpan = 4;
+        cell.colSpan = 3;
         cell.className = 'p-4 text-center text-emerald-400';
         cell.textContent = '최근 24시간 내 WARNING 이상 비정상 로그가 없습니다.';
         row.appendChild(cell);
@@ -451,14 +476,14 @@ import {
     alerts.forEach(alert => {
       const level = String(alert.level || '').toUpperCase();
       const levelClass = level === 'WARNING' ? 'text-amber-300' : 'text-rose-400';
+      const displayMessage = formatAlertMessage(alert.message, alert.source);
       if (tbody) {
         const row = document.createElement('tr');
         row.className = 'hover:bg-slate-800/30 border-b border-slate-800/60';
         const cells = [
           { value: alert.timestamp || '-', className: 'p-2.5 whitespace-nowrap text-slate-400 font-mono' },
-          { value: alert.source || '-', className: 'p-2.5 whitespace-nowrap text-slate-200' },
           { value: level || '-', className: `p-2.5 whitespace-nowrap font-bold ${levelClass}` },
-          { value: alert.message || '-', className: 'p-2.5 text-slate-300 break-all whitespace-pre-wrap' }
+          { value: displayMessage, className: 'p-2.5 text-slate-300 break-all whitespace-pre-wrap' }
         ];
         cells.forEach(({ value, className }) => {
           const cell = document.createElement('td');
@@ -481,15 +506,11 @@ import {
         tsEl.textContent = String(alert.timestamp || '-');
         top.append(lvlEl, tsEl);
 
-        const srcEl = document.createElement('div');
-        srcEl.className = 'text-[11px] font-semibold text-slate-200';
-        srcEl.textContent = String(alert.source || '-');
-
         const msgEl = document.createElement('div');
         msgEl.className = 'text-[11px] text-slate-300 break-all whitespace-pre-wrap';
-        msgEl.textContent = String(alert.message || '-');
+        msgEl.textContent = displayMessage;
 
-        card.append(top, srcEl, msgEl);
+        card.append(top, msgEl);
         cardsContainer.appendChild(card);
       }
     });
@@ -513,7 +534,7 @@ import {
 
     const incidents = new Map();
     alerts.forEach(alert => {
-      const source = String(alert && alert.source || '알 수 없는 구성요소');
+      const source = alert && alert.source ? formatAlertSource(alert.source) : '알 수 없는 구성요소';
       const level = String(alert && alert.level || 'WARNING').toUpperCase();
       const headline = extractIncidentHeadline(alert && alert.message);
       const key = `${source}|${level}|${headline}`;
@@ -521,7 +542,7 @@ import {
         source,
         level,
         headline,
-        sampleMsg: alert && alert.message,
+        sampleMsg: formatAlertMessage(alert && alert.message, alert && alert.source),
         count: 0
       };
       saved.count += 1;
@@ -538,8 +559,11 @@ import {
           ? 'px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 flex items-center gap-1.5'
           : 'px-2.5 py-1 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-100 flex items-center gap-1.5';
         
-        // 칩 텍스트: 출처 · 사건 제목 (수준 N건) 형식으로 명확히 표시
-        chip.textContent = `${incident.source} · ${incident.headline} (${incident.level} ${incident.count}건)`;
+        // 칩 텍스트: 기본 봇은 출처 표기를 생략하고, 워치독·대시보드 등 예외 출처만 접두어로 표시한다.
+        const sourceTag = incident.source === '통합 대시보드' ? '대시보드' : incident.source;
+        chip.textContent = (sourceTag && sourceTag !== '봇' && sourceTag !== '알 수 없는 구성요소')
+          ? `${sourceTag} · ${incident.headline} (${incident.level} ${incident.count}건)`
+          : `${incident.headline} (${incident.level} ${incident.count}건)`;
         chip.title = incident.sampleMsg || incident.headline;
         container.appendChild(chip);
       });
@@ -2083,7 +2107,7 @@ import {
       if (tbody) {
         const tr = document.createElement('tr');
         const td = document.createElement('td');
-        td.colSpan = 7;
+        td.colSpan = 6;
         td.className = 'p-5 text-center text-slate-500';
         td.textContent = '조건에 해당하는 의사결정 내역이 없습니다.';
         tr.appendChild(td);
@@ -2099,8 +2123,6 @@ import {
     }
 
     filtered.forEach((item) => {
-      const exKey = String(item.exchange || activeExchange || '').toLowerCase();
-      const exLabel = exKey === 'upbit' ? '🔵 업비트' : (exKey === 'bithumb' ? '🟡 빗썸' : '-');
       const market = String(item.market || '-');
       const kName = String(item.korean_name || '');
       const marketLabel = kName ? `${kName} (${market})` : market;
@@ -2117,10 +2139,6 @@ import {
         const tdTime = document.createElement('td');
         tdTime.className = 'p-2.5 font-mono text-slate-400 whitespace-nowrap';
         tdTime.textContent = String(item.time_str || '-');
-
-        const tdEx = document.createElement('td');
-        tdEx.className = 'p-2.5 whitespace-nowrap';
-        tdEx.textContent = exLabel;
 
         const tdMarket = document.createElement('td');
         tdMarket.className = 'p-2.5 font-medium text-slate-200 whitespace-nowrap';
@@ -2145,7 +2163,7 @@ import {
         tdRegime.className = 'p-2.5 text-slate-400 whitespace-nowrap';
         tdRegime.textContent = regimeText;
 
-        tr.append(tdTime, tdEx, tdMarket, tdAction, tdStage, tdReason, tdRegime);
+        tr.append(tdTime, tdMarket, tdAction, tdStage, tdReason, tdRegime);
         tbody.appendChild(tr);
       }
 
@@ -2157,7 +2175,7 @@ import {
         head.className = 'flex items-center justify-between gap-2';
         const mEl = document.createElement('span');
         mEl.className = 'font-bold text-slate-200 truncate';
-        mEl.textContent = `${exLabel} · ${marketLabel}`;
+        mEl.textContent = marketLabel;
         const badge = document.createElement('span');
         badge.className = `inline-block rounded-md border px-2 py-0.5 text-[10px] font-semibold shrink-0 ${badgeInfo.cls}`;
         badge.textContent = badgeInfo.text;

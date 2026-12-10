@@ -329,6 +329,14 @@ class StrategyPolicy:
     RISK_OFF_MAX_ALT_ALLOC_PCT: float = 0.12      # RISK_OFF 시 알트 최대 비중 12% (단타 적극 매수 허용)
     RISK_OFF_MAX_ALT_BUDGET_KRW: float = 200000.0  # RISK_OFF 시 알트 1종목 최대 매수 금액 20만 원 캡
     RISK_OFF_MIN_ORDERBOOK_RATIO: float = 1.00    # RISK_OFF 시 최소 요구 호가 잔량비 (매수벽 >= 매도벽)
+    RISK_OFF_MACD_SOFT_PASS_ALPHA: int = int(os.getenv("RISK_OFF_MACD_SOFT_PASS_ALPHA", "80"))  # RISK_OFF 고알파(80+)·1H지지 시 MACD 기울기 완화
+    RISK_OFF_MACD_SOFT_PASS_ALLOC_RATIO: float = float(os.getenv("RISK_OFF_MACD_SOFT_PASS_ALLOC_RATIO", "0.70"))  # MACD 완화 진입 시 비중 보정 계수
+    RISK_OFF_ALLOW_RS_LEADER_BREAKOUT: bool = os.getenv("RISK_OFF_ALLOW_RS_LEADER_BREAKOUT", "false").strip().lower() in {"1", "true", "yes", "on"}
+    RISK_OFF_RS_LEADER_BREAKOUT_MIN_ALPHA: int = 82  # RISK_OFF RS 주도주 제한적 돌파 최소 알파 점수
+    RISK_OFF_RS_LEADER_BREAKOUT_ALLOC_RATIO: float = 0.35  # RISK_OFF RS 주도주 제한적 돌파 비중 계수
+    PULLBACK_SOFT_PASS_MIN_ALPHA: int = int(os.getenv("PULLBACK_SOFT_PASS_MIN_ALPHA", "999"))  # 기본 비활성(백테스트 상 전고점 0.6% 마진 유지가 유리)
+    PULLBACK_SOFT_PASS_MAX_PCT_B: float = 0.70
+    PULLBACK_SOFT_PASS_ALLOC_RATIO: float = 0.75
     NORMAL_MIN_ORDERBOOK_RATIO: float = 0.95      # NORMAL 시 최소 요구 호가 잔량비 (매도벽 우위 진입 차단)
     BULL_MIN_ORDERBOOK_RATIO: float = 0.95        # BULL_TREND 시 최소 요구 호가 잔량비 (매도벽 우위 진입 차단)
     MIN_ENTRY_ATR_PCT: float = 0.25               # 비메이저 알트코인 최소 진입 변동성 (ATR% < 0.25% 극저탄력 횡보 배제)
@@ -390,15 +398,27 @@ class StrategyPolicy:
     REENTRY_FILTER_EXPIRY_SEC: float = 2700.0  # 직전 청산가 갭 필터 유지 시간 (45분)
 
     @classmethod
-    def get_effective_breakeven_min_pct(cls, current_price: float, fee_rate: float = 0.0005) -> float:
+    def get_effective_breakeven_min_pct(
+        cls,
+        current_price: float,
+        fee_rate: float = 0.0005,
+        tick_ratio: float = 0.0,
+    ) -> float:
         """
-        종목 단가 및 왕복 거래 수수료를 감안한 실질 본전 최소 수익률(단위: 비율, 예: 0.0035 = +0.35%)을 반환한다.
-        초저가주(10원 미만)는 호가 틱 갭 및 슬리피지를 방어하기 위해 더 높은 완충 마진(+0.55%)을 요구한다.
+        종목 단가 및 왕복 거래 수수료, 호가 틱 비율을 감안한 실질 본전 최소 수익률(단위: 비율, 예: 0.0035 = +0.35%)을 반환한다.
+        초저가주(10원 미만) 및 1호가 비율이 큰 종목은 호가 틱 갭·슬리피지를 방어하기 위해 더 높은 완충 마진을 요구한다.
         """
         round_trip_fee = max(0.0, float(fee_rate or 0.0)) * 2.0
-        if current_price > 0 and current_price < cls.PENNY_STOCK_PRICE_THRESHOLD:
-            return max(cls.PENNY_STOCK_BEP_MIN_PNL_PCT, round_trip_fee + 0.0030)
-        return max(cls.DEFAULT_BEP_MIN_PNL_PCT, round_trip_fee + 0.0015)
+        base = (
+            max(cls.PENNY_STOCK_BEP_MIN_PNL_PCT, round_trip_fee + 0.0030)
+            if (current_price > 0 and current_price < cls.PENNY_STOCK_PRICE_THRESHOLD)
+            else max(cls.DEFAULT_BEP_MIN_PNL_PCT, round_trip_fee + 0.0015)
+        )
+        safe_tick_ratio = max(0.0, float(tick_ratio or 0.0))
+        if safe_tick_ratio > 0:
+            # 최소 2호가 슬리피지 + 수수료 + 여유 버퍼(0.10%)를 확보해 마이너스 본전방어를 방지한다.
+            base = max(base, round_trip_fee + safe_tick_ratio * 2.0 + 0.0010)
+        return base
 
 
     # 4. 하드 안전 게이트 (Hard Safety Gates) & 상대 강도(RS) 임계값
@@ -1868,6 +1888,8 @@ def entry_signal(
         mtf_reason = f"1H {current_1h:.1f} {'>=' if mtf_allowed else '<'} EMA20 {ema20_1h:.1f} (기준 {mtf_ratio:.3f})"
 
     # 2. [과제 B] 하드 안전 게이트 (Hard Safety Gates - 알파 점수로 우회 불가)
+    total_score = int(alpha_res.get("total_score", 0) or 0)
+    alloc_multiplier = 1.0
     hard_gate_btc = regime_upper not in ("CRASH", "BEAR_VOLATILE")
     hard_gate_mtf = mtf_allowed
     # 알트코인 독립 매수: RSI 하드 게이트 범위를 42~70으로 통일
@@ -1915,8 +1937,9 @@ def entry_signal(
     if market and (not is_major_market(market)) and atr_pct_val > 0.0:
         hard_gate_atr = (atr_pct_val >= StrategyPolicy.MIN_ENTRY_ATR_PCT)
 
-    # 2-4. RISK_OFF 약세장 시 MACD 가속도(Slope > 0) 양수 필수 검증 (NEUTRAL / NEGATIVE 차단)
+    # 2-4. RISK_OFF 약세장 시 MACD 가속도(Slope > 0) 검증 (고알파 80+ & 1H 추세 유지 시 비중 축소로 완화)
     hard_gate_macd_risk_off = True
+    macd_soft_passed = False
     macd_fb = alpha_res.get("factor_breakdown", {})
     macd_slope = float(macd_fb.get("macd_slope", 0.0) or 0.0)
     macd_is_acc = bool(macd_fb.get("macd_is_accelerating", False))
@@ -1925,7 +1948,16 @@ def entry_signal(
             m_acc = calculate_macd_acceleration(prices)
             macd_slope = float(m_acc.get("slope", 0.0) or 0.0)
             macd_is_acc = bool(m_acc.get("is_accelerating", False))
-        hard_gate_macd_risk_off = (macd_slope > 0 or macd_is_acc)
+        macd_raw_passed = (macd_slope > 0 or macd_is_acc)
+        if macd_raw_passed:
+            hard_gate_macd_risk_off = True
+        elif total_score >= StrategyPolicy.RISK_OFF_MACD_SOFT_PASS_ALPHA and hard_gate_mtf:
+            # 고알파·상위추세 유지 후보는 5분봉 MACD 기울기 미전환만으로 봉쇄하지 않고 비중을 축소해 허용한다.
+            hard_gate_macd_risk_off = True
+            macd_soft_passed = True
+            alloc_multiplier = min(alloc_multiplier, StrategyPolicy.RISK_OFF_MACD_SOFT_PASS_ALLOC_RATIO)
+        else:
+            hard_gate_macd_risk_off = False
 
     hard_gates_passed = (
         hard_gate_btc and hard_gate_mtf and hard_gate_rsi and hard_gate_bb
@@ -1963,7 +1995,6 @@ def entry_signal(
     distance_from_recent_low = ((current / recent_low) - 1.0) if recent_low > 0 else float("inf")
     distance_below_recent_high = ((recent_high / current) - 1.0) if current > 0 else 0.0
     previous_close = float(candles[1].get("trade_price", current) or current)
-    total_score = int(alpha_res.get("total_score", 0) or 0)
     # 확정봉의 양봉 전환(current >= open_0)은 필수 유지하여 하락 중 무계획 물타기를 막는다.
     # 직전 종가 회복은 0.2% 미세 버퍼를 허용하거나, 알파 점수가 우수한 종목(>= 55)은 양봉 전환만으로도 인정한다.
     rebound_confirmed = current >= open_0 and (
@@ -1973,13 +2004,25 @@ def entry_signal(
     pullback_zone = pct_b_min <= pct_b <= pct_b_max
     near_recent_low = 0.0 <= distance_from_recent_low <= pullback_max_distance
     # 전고점 안전 마진 버퍼: 전고점(직전 12개봉 최고가) 턱밑 상투 매수 원천 차단
-    # 알파 점수가 아무리 높아도 전고점 정수리(0.0%) 추격매수는 절대 불허 (RS 주도주도 최소 0.3% 마진 필요)
+    # 고알파(78+)·비과열(%B<=0.70)·반등확인 통과 시에는 RS 주도주와 동일하게 0.3% 마진 + 비중 축소로 허용한다.
+    pullback_soft_eligible = (
+        (not is_leader)
+        and total_score >= StrategyPolicy.PULLBACK_SOFT_PASS_MIN_ALPHA
+        and pct_b <= StrategyPolicy.PULLBACK_SOFT_PASS_MAX_PCT_B
+        and rebound_confirmed
+    )
     min_dist_high = (
         StrategyPolicy.PULLBACK_MIN_DISTANCE_BELOW_HIGH * 0.5
-        if is_leader
+        if (is_leader or pullback_soft_eligible)
         else StrategyPolicy.PULLBACK_MIN_DISTANCE_BELOW_HIGH
     )
     not_near_recent_high = distance_below_recent_high >= min_dist_high
+    if (
+        pullback_soft_eligible
+        and not_near_recent_high
+        and distance_below_recent_high < StrategyPolicy.PULLBACK_MIN_DISTANCE_BELOW_HIGH
+    ):
+        alloc_multiplier = min(alloc_multiplier, StrategyPolicy.PULLBACK_SOFT_PASS_ALLOC_RATIO)
     signal_5m = (
         ma5 >= ma20 * StrategyPolicy.PULLBACK_MA_ALIGNMENT_RATIO
         and rsi_min <= rsi <= rsi_max
@@ -2051,12 +2094,27 @@ def entry_signal(
         )
 
     if normalized_entry_type == "MOMENTUM_BREAKOUT":
-        # 약세장(RISK_OFF)에서는 알트코인 돌파의 대부분이 페이크 돌파(Bull Trap) 후 급락하므로 돌파 매수 차단
+        # 약세장(RISK_OFF)에서는 원칙적으로 돌파 매수를 차단하되, 옵션 활성화 시 초고알파 RS 주도주만 소액 허용한다.
         if regime_upper == "RISK_OFF":
-            allowed = False
-            momentum_breakout_passed = False
-            momentum_breakout_reason = "RISK_OFF 약세장에서는 페이크 돌파 윗꼬리 급락 방지를 위해 모멘텀 돌파 진입 차단"
-            entry_alpha_threshold = 999
+            allow_rs_breakout = (
+                StrategyPolicy.RISK_OFF_ALLOW_RS_LEADER_BREAKOUT
+                and is_leader
+                and upper_shadow_ratio <= 0.25
+                and total_score >= StrategyPolicy.RISK_OFF_RS_LEADER_BREAKOUT_MIN_ALPHA
+            )
+            if allow_rs_breakout:
+                entry_alpha_threshold = StrategyPolicy.RISK_OFF_RS_LEADER_BREAKOUT_MIN_ALPHA
+                hard_gate_disparity_momentum = current <= (ma20 * StrategyPolicy.MAX_MA20_DISPARITY_MOMENTUM)
+                momentum_safety_passed = hard_gate_btc and momentum_mtf_allowed and hard_gate_disparity_momentum and hard_gate_shadow and hard_gate_orderbook
+                allowed = momentum_safety_passed and momentum_breakout_passed
+                if allowed:
+                    alloc_multiplier = min(alloc_multiplier, StrategyPolicy.RISK_OFF_RS_LEADER_BREAKOUT_ALLOC_RATIO)
+                    momentum_breakout_reason = f"[RISK_OFF RS주도주 소액돌파] {momentum_breakout_reason}"
+            else:
+                allowed = False
+                momentum_breakout_passed = False
+                momentum_breakout_reason = "RISK_OFF 약세장에서는 페이크 돌파 윗꼬리 급락 방지를 위해 모멘텀 돌파 진입 차단"
+                entry_alpha_threshold = 999
         else:
             entry_alpha_threshold = get_momentum_breakout_alpha_threshold(
                 btc_regime, night_active, relative_strength=relative_strength, is_weekend=is_weekend
@@ -2165,7 +2223,10 @@ def entry_signal(
         mtf_reason,
     ]
     if regime_upper == "RISK_OFF":
-        reasons.append(f"MACD가속도 {'양수통과' if hard_gate_macd_risk_off else '비양수차단'}")
+        if macd_soft_passed:
+            reasons.append("MACD가속도 고알파완화(비중축소)")
+        else:
+            reasons.append(f"MACD가속도 {'양수통과' if hard_gate_macd_risk_off else '비양수차단'}")
     if normalized_entry_type == "MOMENTUM_BREAKOUT":
         reasons.append(f"모멘텀 돌파 {momentum_breakout_reason}")
     elif normalized_entry_type == "SHAKEOUT_SWEEP":
@@ -2184,6 +2245,7 @@ def entry_signal(
         "rsi": rsi,
         "pct_b": pct_b,
         "alpha_score": alpha_res["total_score"],
+        "alloc_multiplier": round(alloc_multiplier, 3),
         "entry_type": normalized_entry_type,
         "is_rs_leader": is_leader,
         "momentum_breakout_passed": momentum_breakout_passed,

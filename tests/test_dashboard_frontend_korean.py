@@ -886,6 +886,190 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         self.assertEqual(parsed["errors"], "TIMEOUT 1")
         self.assertEqual(parsed["taskCount"], 2)
 
+    def test_alert_display_strips_duplicate_timestamp_and_upbit_prefix(self):
+        """비정상 운영 로그 렌더링 시 내용의 중복 시각과 구성요소/내용의 [upbit] 표기를 제거한다."""
+        fn_source = self._extract_function("formatAlertSource")
+        fn_msg = self._extract_function("formatAlertMessage")
+        fn_headline = self._extract_function("extractIncidentHeadline")
+        fn_filter = self._extract_function("filterAlertItems")
+        fn_render = self._extract_function("renderAlertLogs")
+        fn_summary = self._extract_function("renderAlertIncidentSummary")
+        js_code = f"""
+        const assert = require('node:assert/strict');
+        function makeEl(tag = 'div') {{
+          return {{
+            tagName: tag,
+            className: '',
+            textContent: '',
+            title: '',
+            colSpan: 1,
+            children: [],
+            appendChild(child) {{ this.children.push(child); return child; }},
+            append(...items) {{ items.forEach(item => this.children.push(item)); }},
+            replaceChildren(...items) {{ this.children = [...items]; }},
+          }};
+        }}
+        const elements = {{
+          alerts_tbody: makeEl('tbody'),
+          alerts_cards: makeEl('div'),
+          alert_incident_summary: makeEl('div'),
+        }};
+        const document = {{
+          getElementById: (id) => elements[id] || null,
+          createElement: (tag) => makeEl(tag),
+        }};
+        {fn_source}
+        {fn_msg}
+        {fn_headline}
+        {fn_filter}
+        {fn_summary}
+        {fn_render}
+
+        assert.equal(formatAlertSource('업비트 봇'), '봇');
+        assert.equal(formatAlertSource('업비트 워치독'), '워치독');
+        assert.equal(formatAlertSource('[upbit] 업비트 봇'), '봇');
+        assert.equal(formatAlertSource('통합 대시보드'), '통합 대시보드');
+
+        assert.equal(
+          formatAlertMessage('2026-12-10 19:58:36,695 [WARNING] Retrying /v1/accounts'),
+          '[WARNING] Retrying /v1/accounts'
+        );
+        assert.equal(
+          formatAlertMessage('2026-12-10 20:00:47,092 [WARNING] [upbit] gemini-3.5-flash-lite 쿨다운 등록'),
+          '[WARNING] gemini-3.5-flash-lite 쿨다운 등록'
+        );
+        assert.equal(
+          formatAlertMessage('2026-12-10 20:00:47,092 [WARNING] [upbit] gemini-3.5-flash-lite 쿨다운 등록', '업비트 봇'),
+          '[WARNING] gemini-3.5-flash-lite 쿨다운 등록'
+        );
+        assert.equal(
+          formatAlertMessage('2026-12-10 20:00:47,092 [WARNING] 프로세스 재시작', '업비트 워치독'),
+          '[워치독] [WARNING] 프로세스 재시작'
+        );
+        assert.equal(
+          formatAlertMessage('2026-12-10 20:00:47,092 [ERROR] 서버 오류', '통합 대시보드'),
+          '[대시보드] [ERROR] 서버 오류'
+        );
+        assert.equal(
+          formatAlertMessage('[2026-12-10 19:21:38] [ERROR] fin=1 opcode=8 - goodbye'),
+          '[ERROR] fin=1 opcode=8 - goodbye'
+        );
+
+        const alerts = [
+          {{
+            timestamp: '2026-12-10 20:00:47',
+            source: '업비트 봇',
+            level: 'WARNING',
+            message: '2026-12-10 20:00:47,092 [WARNING] [upbit] gemini-3.5-flash-lite 쿨다운 등록',
+          }},
+          {{
+            timestamp: '2026-12-10 20:01:00',
+            source: '업비트 워치독',
+            level: 'WARNING',
+            message: '2026-12-10 20:01:00,000 [WARNING] 재시작 감지',
+          }},
+        ];
+        assert.equal(filterAlertItems(alerts, 'ALL', '봇').length, 1);
+        renderAlertLogs(alerts);
+
+        const botRowCells = elements.alerts_tbody.children[0].children;
+        assert.equal(botRowCells.length, 3);
+        assert.equal(botRowCells[0].textContent, '2026-12-10 20:00:47');
+        assert.equal(botRowCells[1].textContent, 'WARNING');
+        assert.equal(botRowCells[2].textContent, '[WARNING] gemini-3.5-flash-lite 쿨다운 등록');
+
+        const wdRowCells = elements.alerts_tbody.children[1].children;
+        assert.equal(wdRowCells.length, 3);
+        assert.equal(wdRowCells[2].textContent, '[워치독] [WARNING] 재시작 감지');
+
+        const botCardChildren = elements.alerts_cards.children[0].children;
+        assert.equal(botCardChildren.length, 2);
+        assert.equal(botCardChildren[1].textContent, '[WARNING] gemini-3.5-flash-lite 쿨다운 등록');
+
+        const wdCardChildren = elements.alerts_cards.children[1].children;
+        assert.equal(wdCardChildren.length, 2);
+        assert.equal(wdCardChildren[1].textContent, '[워치독] [WARNING] 재시작 감지');
+
+        const chipTexts = elements.alert_incident_summary.children.map(c => c.textContent);
+        assert.ok(chipTexts.some(t => t.startsWith('gemini-3') && !t.includes('봇 ·') && !t.includes('[upbit]')));
+        assert.ok(chipTexts.some(t => t.startsWith('워치독 · 재시작 감지')));
+        """
+        proc = subprocess.run(
+            ["node", "-e", js_code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, f"Node error: {proc.stderr}")
+
+    def test_decision_feed_omits_exchange_column(self):
+        """AI·필터 의사결정 피드 테이블(6열)과 모바일 카드에서 거래소 항목이 제외되는지 검증"""
+        fn_badge = self._extract_function("formatDecisionActionBadge")
+        fn_stage = self._extract_function("formatPolicyModeLabel")
+        fn_render = self._extract_function("renderDecisionFeed")
+        js_code = f"""
+        const assert = require('node:assert/strict');
+        function makeEl(tag = 'div') {{
+          return {{
+            tagName: tag,
+            className: '',
+            textContent: '',
+            colSpan: 1,
+            children: [],
+            appendChild(child) {{ this.children.push(child); return child; }},
+            append(...items) {{ items.forEach(item => this.children.push(item)); }},
+            replaceChildren(...items) {{ this.children = [...items]; }},
+          }};
+        }}
+        const elements = {{
+          decision_feed_tbody: makeEl('tbody'),
+          decision_feed_cards: makeEl('div'),
+          decision_summary_text: makeEl('p'),
+          decision_top_reasons: makeEl('div'),
+        }};
+        const state = {{ decisionFilter: 'ALL' }};
+        const document = {{
+          getElementById: (id) => elements[id] || null,
+          createElement: (tag) => makeEl(tag),
+        }};
+        {fn_badge}
+        {fn_stage}
+        {fn_render}
+
+        renderDecisionFeed(
+          [{{
+            exchange: 'upbit',
+            time_str: '20:10:00',
+            market: 'KRW-BTC',
+            korean_name: '비트코인',
+            action: 'HOLD',
+            policy_mode: 'QUANT_FILTER',
+            block_reasons: ['알파스코어 부족'],
+            btc_regime: 'CAUTION',
+          }}],
+          {{ total_count: 1, entered_count: 0, blocked_count: 1, hold_count: 1, top_block_reasons: [] }},
+          'upbit'
+        );
+
+        const rowCells = elements.decision_feed_tbody.children[0].children;
+        assert.equal(rowCells.length, 6);
+        assert.equal(rowCells[0].textContent, '20:10:00');
+        assert.equal(rowCells[1].textContent, '비트코인 (KRW-BTC)');
+        assert.equal(rowCells[3].textContent, 'QUANT_FILTER');
+        assert.equal(rowCells[4].textContent, '알파스코어 부족');
+        assert.equal(rowCells[5].textContent, 'CAUTION');
+
+        const cardHead = elements.decision_feed_cards.children[0].children[0];
+        assert.equal(cardHead.children[0].textContent, '비트코인 (KRW-BTC)');
+        """
+        proc = subprocess.run(
+            ["node", "-e", js_code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, f"Node error: {proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

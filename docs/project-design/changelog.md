@@ -2,6 +2,19 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-10 업비트 전략 진입 병목 완화 · 호가 틱 비용 방어 · 대시보드 로그 UI 정제
+
+- **약세장(`RISK_OFF`) 고알파 진입 병목 완화 및 비중 보정 (`src/strategy_engine.py`, `src/trading_runtime.py`)**:
+  - `RISK_OFF`에서 알파 80점 이상·1H MTF·반등확인을 동시 충족한 후보는 5분봉 MACD 비양수 시 하드 차단 대신 `alloc_multiplier=0.70`으로 비중 축소 진입을 허용했다.
+  - 전고점 0.3% 완화(`PULLBACK_SOFT_PASS_MIN_ALPHA`)는 최근 1000봉 업비트 포트폴리오 백테스트에서 상투 추격 증가(32→51건, -2.75%→-5.31%)가 확인되어 기본값 `999`(비활성, 0.6% 마진 유지)로 보호했다.
+- **호가 슬리피지 강제 차단 및 저가 코인 틱 비용 방어 (`src/order_safety/orderbook.py`, `src/market_screener.py`, `src/strategy_engine.py`, `.env`)**:
+  - `calculate_tick_ratio()`와 `evaluate_buy_orderbook_impact(..., max_spread_pct)`를 추가하고 `.env`의 `ORDERBOOK_SLIPPAGE_ENFORCEMENT=true`를 활성화했다.
+  - `MarketScreener`에서 1호가 비율(`MAX_TICK_RATIO=0.0030`) 초과 종목을 제외하고 `get_effective_breakeven_min_pct()`에 `tick_ratio`를 반영해 마이너스 본전방어를 예방했다.
+- **백테스트 포트폴리오 분할익절 호출 정합성 수정 (`src/backtest.py`)**:
+  - `run_portfolio_backtest()`의 `calculate_partial_take_profit_volume()` 키워드 인자 불일치를 현재 시그니처에 맞게 수정하고 `alloc_multiplier`를 반영했다.
+- **대시보드 비정상 운영 로그·의사결정 피드 UI 정제 (`dashboard/index.html`, `dashboard/src/app.js`)**:
+  - 비정상 운영 로그에서 `구성요소` 열과 중복 선두 시각·`[upbit]` 표기를 제거해 `일시 | 수준 | 내용` 3열로 정리(`워치독`·`대시보드`만 태그 표시)하고, AI·필터 의사결정 피드에서 `거래소` 열을 제거했다.
+
 ## 2026-12-10 대시보드 중복 코드 통합 · 비핵심 UI 축소 · 경량 폴백 정리
 
 - **공용 마크다운/새니타이저 모듈 통합 (`dashboard/src/utils/markdown.js`, `dashboard/src/app.js`, `dashboard/reports.html`, `dashboard/analysis_24h.html`)**:

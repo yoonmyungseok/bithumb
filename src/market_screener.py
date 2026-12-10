@@ -1,6 +1,7 @@
 import datetime
 import logging
 import math
+import os
 import time
 from typing import Any
 
@@ -8,6 +9,7 @@ import requests
 
 from bithumb_api import BithumbAPI
 from market_policy import get_excluded_markets
+from order_safety.orderbook import calculate_tick_ratio
 from strategy_engine import (
     StrategyPolicy,
     classify_listing_maturity,
@@ -111,7 +113,17 @@ class MarketScreener:
         self.min_trade_value_krw = min_trade_value_krw
         self.min_change_rate = min_change_rate
         self.max_change_rate = max_change_rate
+        env_max_spread = os.getenv("MAX_SPREAD_PCT", "").strip()
+        if env_max_spread and max_spread_pct == 0.0035:
+            try:
+                max_spread_pct = float(env_max_spread)
+            except ValueError:
+                pass
         self.max_spread_pct = max_spread_pct
+        try:
+            self.max_tick_ratio = float(os.getenv("MAX_TICK_RATIO", "0.0030"))
+        except ValueError:
+            self.max_tick_ratio = 0.0030
         # 모멘텀 돌파는 확인형 후보와 분리해 소수 슬롯에서만 평가한다.
         self.enable_early_breakout = enable_early_breakout
         self.early_breakout_min_change_rate = max(0.0, early_breakout_min_change_rate)
@@ -489,6 +501,11 @@ class MarketScreener:
 
                     spread = (top_ask - top_bid) / top_bid
                     if spread > self.max_spread_pct:
+                        continue
+
+                    # 1호가 비율(tick_size / price)이 과도한 저가 호가 종목은 1~2호가 밀림만으로 수수료+본전 마진을 잠식하므로 제외한다.
+                    tick_ratio = calculate_tick_ratio(top_bid, ob)
+                    if self.max_tick_ratio > 0 and tick_ratio > self.max_tick_ratio:
                         continue
 
                     top5_bid_krw = sum(float(u.get("bid_price", 0.0)) * float(u.get("bid_size", 0.0)) for u in units[:5])

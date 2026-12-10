@@ -2170,6 +2170,11 @@ class TradingCycleEngine:
         elif alpha_val < 75 and action == "BUY":
             alloc_pct = dyn_max_pos_pct * 0.7
 
+        entry_alloc_multiplier = float(selected_entry.get("alloc_multiplier", 1.0) or 1.0)
+        if action == "BUY" and 0.0 < entry_alloc_multiplier < 1.0:
+            alloc_pct = alloc_pct * entry_alloc_multiplier
+            reason = f"[타이밍 비중보정 {int(entry_alloc_multiplier * 100)}%] {reason}"
+
         if btc_regime == "RISK_OFF" and StrategyPolicy.RISK_OFF_ALLOC_RATIO < 1.0 and action == "BUY":
             alloc_ratio = StrategyPolicy.RISK_OFF_ALLOC_RATIO
             if alpha_val >= 80 or bool(selected_entry.get("is_rs_leader", False)):

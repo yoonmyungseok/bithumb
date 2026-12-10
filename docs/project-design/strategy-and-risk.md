@@ -222,6 +222,10 @@
   - **전 레짐 호가 잔량비 게이트 (`StrategyPolicy.get_min_orderbook_ratio`)**: `RISK_OFF`(`1.00`)뿐 아니라 `BULL_TREND` 및 `NORMAL` 레짐에서도 최소 호가 잔량비를 `0.95`로 상향(`NORMAL_MIN_ORDERBOOK_RATIO`, `BULL_MIN_ORDERBOOK_RATIO`)해 매도벽 우위 추격 매수를 차단한다.
   - **비메이저 알트 최소 진입 변동성 (`MIN_ENTRY_ATR_PCT = 0.25%`)**: 메이저(`BTC`/`ETH`/`SOL`)를 제외한 알트코인의 `atr_pct < 0.25%` 극저변동성 횡보 진입을 차단해 수수료 대비 기대수익 부족과 `타임스탑 추세이탈청산`을 억제한다.
   - **타임스탑 추세 이탈 정교화**: `BULL_TREND`에서 1H 추세가 살아있고 정상 눌림목(`pnl_pct > -1.5%`) 구간이면 `effective_max_hold` 도래 전 5분봉 단기 이탈만으로 성급히 손실 청산하지 않도록 보호하며, `NORMAL`/`RISK_OFF`에서 5분봉과 1H 추세가 동시에 훼손되면 `effective_time_stop * 0.5` 경과 후 조기 탈출한다.
+- **약세장(`RISK_OFF`) 고알파 진입 병목 완화 및 호가·틱 비용 방어 (2026-12-10)**:
+  - **`RISK_OFF` 고알파 MACD 완화 및 비중 보정 (`StrategyPolicy.RISK_OFF_MACD_SOFT_PASS_ALPHA = 80`)**: `RISK_OFF` 레짐에서 알파 80점 이상이고 `1H MTF` 추세 및 `rebound_confirmed`를 동시에 충족한 후보는 5분봉 MACD 기울기 미전환만으로 봉쇄하지 않고 `alloc_multiplier = 0.70`으로 비중을 축소해 진입을 허용한다. (80점 미만은 기존 하드 게이트 유지; RS 주도주 제한적 돌파 `RISK_OFF_ALLOW_RS_LEADER_BREAKOUT`는 기본 `False` 유지)
+  - **전고점 0.6% 안전 마진 유지**: 백테스트 검증 결과 전고점 마진 완화(0.3%) 시 상투 추격 빈도 증가로 손실이 확대되어 `PULLBACK_SOFT_PASS_MIN_ALPHA` 기본값은 `999`(비활성)로 유지한다.
+  - **호가 스프레드·틱 비율(Tick-to-Price) 방어**: `order_safety/orderbook.py`의 `calculate_tick_ratio()` 및 `evaluate_buy_orderbook_impact(..., max_spread_pct)`로 스프레드·슬리피지(`ORDERBOOK_SLIPPAGE_ENFORCEMENT=true`)를 강제 검증하고, `MarketScreener`에서 `MAX_TICK_RATIO`(기본 `0.0030`) 초과 저가 호가 종목을 제외하며, `StrategyPolicy.get_effective_breakeven_min_pct()`에 `tick_ratio` 기반 최소 본전 마진(`round_trip_fee + tick_ratio * 2 + 0.001`)을 반영한다.
 
 
 
