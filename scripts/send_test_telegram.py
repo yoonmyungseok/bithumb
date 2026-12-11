@@ -69,10 +69,33 @@ def send_test_report(exchange_name: str):
     return success
 
 
-if __name__ == "__main__":
-    target = sys.argv[1].lower() if len(sys.argv) > 1 else "both"
+def _resolve_target_exchanges(raw_target: str | None) -> list[str]:
+    """CLI 인자가 없으면 .env의 ENABLED_EXCHANGES를 기준으로 테스트 발송 대상을 결정한다."""
+    if raw_target:
+        target = raw_target.strip().lower()
+        if target in ("both", "all"):
+            return ["Bithumb", "Upbit"]
+        if target == "bithumb":
+            return ["Bithumb"]
+        if target == "upbit":
+            return ["Upbit"]
+        return []
 
-    if target in ["bithumb", "both"]:
-        send_test_report("Bithumb")
-    if target in ["upbit", "both"]:
-        send_test_report("Upbit")
+    load_dotenv(ROOT_DIR / ".env")
+    raw_env = str(os.getenv("ENABLED_EXCHANGES", "") or "").strip()
+    if not raw_env:
+        return ["Bithumb", "Upbit"]
+    targets: list[str] = []
+    for token in raw_env.split(","):
+        ex = token.strip().lower()
+        if ex == "bithumb" and "Bithumb" not in targets:
+            targets.append("Bithumb")
+        elif ex == "upbit" and "Upbit" not in targets:
+            targets.append("Upbit")
+    return targets or ["Bithumb", "Upbit"]
+
+
+if __name__ == "__main__":
+    raw_arg = sys.argv[1] if len(sys.argv) > 1 else None
+    for exchange_label in _resolve_target_exchanges(raw_arg):
+        send_test_report(exchange_label)

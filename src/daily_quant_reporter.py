@@ -71,14 +71,13 @@ def get_enabled_exchanges(raw_value: str | None = None) -> list[str]:
             parsed.append(ex)
     return parsed if parsed else list(DEFAULT_ENABLED_EXCHANGES)
 
-# Gemini 모델: Pro 모델 제외, 실제 안정 응답이 확인된 Flash-Lite 및 Hydrogen/Flash 모델군 배치
+# Gemini 모델: Pro 모델 제외, 실제 가용한 5종 Flash-Lite 및 Hydrogen/Flash 모델군 배치
 GEMINI_FLASH_CANDIDATE_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-4-hydrogen",
-    "gemini-3.5-flash",
     "gemini-3.8-flash",
-    "gemini-flash-latest",
+    "gemini-3.6-flash",
 ]
 
 # Groq 모델: 고성능 및 신속한 텍스트 생성 모델군

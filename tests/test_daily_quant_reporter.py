@@ -29,7 +29,10 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
         """Pro 모델이 후보 목록에서 완전히 배제되었는지 검증."""
         for model in GEMINI_FLASH_CANDIDATE_MODELS:
             self.assertNotIn("pro", model.lower(), f"Pro 모델이 포함되어 있습니다: {model}")
-            self.assertIn("flash", model.lower(), f"Flash 계열이 아닙니다: {model}")
+            self.assertTrue(
+                "flash" in model.lower() or "hydrogen" in model.lower(),
+                f"Flash/Hydrogen 계열이 아닙니다: {model}",
+            )
 
     @patch("src.daily_quant_reporter.analyze_exchange_data")
     @patch("src.daily_quant_reporter.fetch_btc_macro")

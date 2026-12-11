@@ -426,8 +426,8 @@ class TrailingStopTracker:
 
     def __init__(
         self,
-        start_profit_pct: float = 0.030,
-        trailing_drop_pct: float = 0.020,
+        start_profit_pct: float = 0.050,
+        trailing_drop_pct: float = 0.045,
         data_dir: str | None = None,
         exchange: str | None = None,
     ):
@@ -733,13 +733,11 @@ class TrailingStopTracker:
                 elif is_major:
                     active_drop_pct = min(base_drop_pct, 0.010)  # 메이저: 1.0% 밀착
                 elif is_bull:
-                    active_drop_pct = StrategyPolicy.BULL_TRAILING_DROP_PCT  # 상승장 트레일링 드롭 (2.5% 버퍼)
-                elif peak_profit_pct >= 20.0:
-                    active_drop_pct = 0.012  # +20% 이상 폭등 구간: 1.2% 고점 추적
-                elif peak_profit_pct >= 10.0:
-                    active_drop_pct = 0.015  # +10% 이상 대세 상승: 1.5% 추적
+                    active_drop_pct = StrategyPolicy.BULL_TRAILING_DROP_PCT  # 상승장 트레일링 드롭 (5.0% 버퍼)
+                elif peak_profit_pct >= 15.0:
+                    active_drop_pct = max(base_drop_pct, 0.055)  # +15% 이상 급등 러너 구간: 5.5% 버퍼 유지
                 elif peak_profit_pct >= 5.0:
-                    active_drop_pct = 0.018  # +5% 이상: 1.8% 추적
+                    active_drop_pct = base_drop_pct  # +5% 이상 구간: 기본 트레일링 버퍼(4.5%) 유지
                 else:
                     active_drop_pct = base_drop_pct  # 기본 버퍼
 

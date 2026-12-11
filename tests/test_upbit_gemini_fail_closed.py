@@ -145,7 +145,7 @@ class UpbitGeminiFailClosedTests(unittest.TestCase):
         provider = GeminiProvider("upbit-test-key")
         macro_models = provider.models_for("macro")
 
-        self.assertEqual(macro_models, ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"])
+        self.assertEqual(macro_models, ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"])
         self.assertNotIn("gemini-2.5-pro", macro_models)
 
     @patch("ai_provider.requests.get")
@@ -163,7 +163,7 @@ class UpbitGeminiFailClosedTests(unittest.TestCase):
         provider = GeminiProvider("upbit-test-key")
         briefing_models = provider.models_for("briefing")
 
-        self.assertEqual(briefing_models, ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"])
+        self.assertEqual(briefing_models, ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"])
         self.assertNotIn("gemini-2.5-pro", briefing_models)
 
     @patch("ai_provider.requests.post")

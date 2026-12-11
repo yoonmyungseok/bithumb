@@ -96,7 +96,7 @@ def quota_limit_for_bucket(bucket: str) -> int:
         return 0
     if "flash-lite" in bucket:
         return 500
-    if bucket.endswith("-flash"):
+    if bucket.endswith("-flash") or "hydrogen" in bucket:
         return 20
     return 0
 

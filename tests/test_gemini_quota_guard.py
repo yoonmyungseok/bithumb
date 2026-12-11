@@ -84,10 +84,18 @@ class TestGeminiQuotaGuard(unittest.TestCase):
         self.assertLessEqual(max_rpm, 10.0)
 
     def test_hydrogen_model_telemetry_bucket_and_call_guard(self):
-        """gemini-4-hydrogen 모델이 전용 버킷으로 매핑되고 호출 가드를 통과하는지 검증"""
-        from gemini_telemetry import quota_bucket_for_model
+        """gemini-4-hydrogen 모델이 전용 버킷과 20 RPD 한도로 매핑되고 95% 안전선에서 차단되는지 검증"""
+        from gemini_telemetry import quota_bucket_for_model, quota_limit_for_bucket
         self.assertEqual(quota_bucket_for_model("gemini-4-hydrogen"), "gemini-4-hydrogen")
+        self.assertEqual(quota_limit_for_bucket("gemini-4-hydrogen"), 20)
         self.assertTrue(GeminiTelemetry.can_call_model("gemini-4-hydrogen", for_emergency_exit=False))
+
+        for _ in range(19):
+            GeminiTelemetry.record_api_success("gemini-4-hydrogen", "TEST")
+        self.assertFalse(GeminiTelemetry.can_call_model("gemini-4-hydrogen", for_emergency_exit=False))
+        self.assertTrue(GeminiTelemetry.can_call_model("gemini-4-hydrogen", for_emergency_exit=True))
+        GeminiTelemetry.record_api_success("gemini-4-hydrogen", "TEST")
+        self.assertFalse(GeminiTelemetry.can_call_model("gemini-4-hydrogen", for_emergency_exit=True))
 
 
 if __name__ == "__main__":

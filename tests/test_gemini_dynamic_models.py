@@ -110,7 +110,7 @@ class GeminiDynamicModelsTests(unittest.TestCase):
         self.assertEqual(models, GeminiAnalyzer.FALLBACK_MODELS)
         self.assertEqual(models[0], "gemini-3.5-flash-lite")
         for m in models:
-            self.assertIn("flash-lite", m)
+            self.assertTrue("flash-lite" in m or "hydrogen" in m)
 
     def test_auto_blacklist_on_deprecated_model(self):
         """404 Not Found 또는 지원 종료 모델 감지 시 24시간 블랙리스트 등록 검증"""
@@ -165,9 +165,9 @@ class GeminiDynamicModelsTests(unittest.TestCase):
         self.assertEqual(models1, models2)
 
     def test_fallback_models_are_strictly_lite(self):
-        """기본 Fallback 모델 목록이 100% Flash-Lite 계열로만 구성되어 있는지 검증 (20 RPD Flash 원천 차단)"""
+        """기본 Fallback 모델 목록이 Flash-Lite 또는 Hydrogen 계열로만 구성되어 있는지 검증 (일반 20 RPD Flash 원천 차단)"""
         for model in GeminiAnalyzer.FALLBACK_MODELS:
-            self.assertIn("flash-lite", model.lower())
+            self.assertTrue("flash-lite" in model.lower() or "hydrogen" in model.lower())
             self.assertNotIn("-flash\b", model.lower())
 
     @patch("time.sleep")
@@ -450,6 +450,78 @@ class GeminiDynamicModelsTests(unittest.TestCase):
         # 재시도 payload에 thinkingConfig가 제거되었는지 확인
         retry_payload = mock_post.call_args_list[1][1]["json"]
         self.assertNotIn("thinkingConfig", retry_payload["generationConfig"])
+
+    @patch("requests.get")
+    def test_fetch_models_excludes_deprecated_below_v3(self, mock_get):
+        """ListModels에서 gemini-2.5-flash-lite 등 3.0 미만 구형/종료 모델이 사전 제외되는지 검증"""
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "models": [
+                {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.0-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-flash-lite-latest", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+            ]
+        }
+        mock_get.return_value = mock_resp
+
+        trading_models = GeminiAnalyzer.fetch_available_models(api_key="fake-key")
+        self.assertNotIn("gemini-2.5-flash-lite", trading_models)
+        self.assertIn("gemini-3.5-flash-lite", trading_models)
+        self.assertIn("gemini-flash-lite-latest", trading_models)
+
+        briefing_models = GeminiAnalyzer.fetch_available_briefing_models(api_key="fake-key")
+        self.assertNotIn("gemini-2.5-flash-lite", briefing_models)
+        self.assertNotIn("gemini-2.5-flash", briefing_models)
+        self.assertNotIn("gemini-2.0-flash", briefing_models)
+        self.assertIn("gemini-3.8-flash", briefing_models)
+
+        macro_models = GeminiAnalyzer.fetch_available_macro_models(api_key="fake-key")
+        self.assertNotIn("gemini-2.5-flash-lite", macro_models)
+        self.assertNotIn("gemini-2.5-flash", macro_models)
+        self.assertIn("gemini-3.8-flash", macro_models)
+
+    @patch("requests.post")
+    def test_http_404_registers_24h_cooldown_and_blacklist(self, mock_post):
+        """HTTP 404(미지원/종료 모델) 발생 시 24시간 쿨다운과 _MODEL_BLACKLIST에 즉시 등록되는지 검증"""
+        from ai_provider import BaseGeminiProvider
+
+        BaseGeminiProvider.clear_cooldowns()
+        provider = BaseGeminiProvider(api_key="fake-key")
+        GeminiAnalyzer._CACHED_MODELS = ["gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite"]
+        GeminiAnalyzer._MODELS_CACHED_AT = time.time()
+
+        resp_404 = MagicMock()
+        resp_404.status_code = 404
+        resp_404.json.return_value = {"error": {"status": "NOT_FOUND", "code": 404}}
+        resp_404.text = "Not Found"
+
+        resp_200 = MagicMock()
+        resp_200.status_code = 200
+        resp_200.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]
+        }
+        mock_post.side_effect = [resp_404, resp_200]
+
+        result = provider.complete_json(
+            "test",
+            ["gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite"],
+            {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
+            context="test_404",
+            timeout=5.0,
+            max_tokens=100,
+        )
+
+        self.assertEqual(result.value, {"ok": True})
+        self.assertEqual(result.model, "gemini-3.5-flash-lite")
+        self.assertTrue(provider.is_model_cooling_down("gemini-3.1-flash-lite-preview"))
+        exp_ts = BaseGeminiProvider._COOLDOWNS_BY_EXCHANGE["base"]["gemini-3.1-flash-lite-preview"]
+        self.assertGreater(exp_ts - time.time(), 86000.0)
+        self.assertGreater(GeminiAnalyzer._MODEL_BLACKLIST.get("gemini-3.1-flash-lite-preview", 0.0), time.time() + 86000.0)
+        self.assertNotIn("gemini-3.1-flash-lite-preview", GeminiAnalyzer.get_available_models(api_key="fake-key"))
 
 
 if __name__ == "__main__":

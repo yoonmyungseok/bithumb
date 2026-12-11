@@ -104,8 +104,8 @@ def load_runtime_risk_settings() -> RuntimeRiskSettings:
     return RuntimeRiskSettings(
         btc_crash_threshold_pct=get_fraction_setting("BTC_CRASH_THRESHOLD_PCT", 0.015),
         max_daily_loss_pct=get_fraction_setting("MAX_DAILY_LOSS_PCT", 0.05),
-        trailing_start_pct=get_fraction_setting("TRAILING_START_PCT", 0.035),
-        trailing_stop_pct=get_fraction_setting("TRAILING_STOP_PCT", 0.020),
+        trailing_start_pct=get_fraction_setting("TRAILING_START_PCT", 0.050),
+        trailing_stop_pct=get_fraction_setting("TRAILING_STOP_PCT", 0.045),
     )
 
 
@@ -133,7 +133,7 @@ COMMON_CONFIG_SCHEMA: dict[str, ConfigFieldDef] = {
     "TRAILING_START_PCT": ConfigFieldDef(
         key="TRAILING_START_PCT",
         type_name="percent",
-        default=0.035,
+        default=0.050,
         min_val=0.005,
         max_val=0.20,
         category="risk",
@@ -144,7 +144,7 @@ COMMON_CONFIG_SCHEMA: dict[str, ConfigFieldDef] = {
     "TRAILING_STOP_PCT": ConfigFieldDef(
         key="TRAILING_STOP_PCT",
         type_name="percent",
-        default=0.020,
+        default=0.045,
         min_val=0.005,
         max_val=0.10,
         category="risk",
@@ -367,7 +367,7 @@ COMMON_CONFIG_SCHEMA: dict[str, ConfigFieldDef] = {
     "MAX_ALT_ALLOC_PCT": ConfigFieldDef(
         key="MAX_ALT_ALLOC_PCT",
         type_name="percent",
-        default=0.15,
+        default=0.30,
         min_val=0.05,
         max_val=0.50,
         category="portfolio",
@@ -378,9 +378,9 @@ COMMON_CONFIG_SCHEMA: dict[str, ConfigFieldDef] = {
     "MIN_ALT_ALLOC_PCT": ConfigFieldDef(
         key="MIN_ALT_ALLOC_PCT",
         type_name="percent",
-        default=0.10,
+        default=0.20,
         min_val=0.05,
-        max_val=0.30,
+        max_val=0.35,
         category="portfolio",
         label="알트코인 단일 최소 비중 (하한 캡)",
         description="알트코인 진입 시 수수료 대비 실익을 확보하기 위한 최소 비중 하한선입니다.",

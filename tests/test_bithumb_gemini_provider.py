@@ -236,7 +236,7 @@ class BithumbGeminiProviderTests(unittest.TestCase):
         response = MagicMock(status_code=200)
         response.json.return_value = {"models": [
             {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
         ]}
@@ -244,7 +244,7 @@ class BithumbGeminiProviderTests(unittest.TestCase):
         provider = BithumbGeminiProvider("bithumb-only-key")
         briefing_models = provider.models_for("briefing")
 
-        self.assertEqual(briefing_models, ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"])
+        self.assertEqual(briefing_models, ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"])
         self.assertNotIn("gemini-2.5-pro", briefing_models)
 
     @patch("ai_provider.requests.post")

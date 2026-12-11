@@ -52,8 +52,7 @@ python -m pip install -r requirements-dev.txt
 | --- | --- |
 | `./status_all.sh` | 활성 거래소와 통합 대시보드의 상태 확인 |
 | `./start_all.sh` | 활성 거래소 봇과 통합 대시보드 시작 |
-| `./stop_all.sh` | 양 거래소 봇과 통합 대시보드 종료 |
-| `./restart_bithumb.sh` | 빗썸 봇과 워치독 재시작 |
+| `./stop_all.sh` | 활성 거래소 봇과 통합 대시보드 종료 |
 | `./restart_upbit.sh` | 업비트 봇과 워치독 재시작 |
 | `./restart_dashboard.sh` | 통합 대시보드 재시작 |
 | `./restart_all.sh` | 전체 종료 후 활성 거래소와 대시보드 시작 |

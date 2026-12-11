@@ -201,8 +201,8 @@ class TestTradeImprovementGuards(unittest.TestCase):
         """전일 매매 분석 기반 개선 상수 설정 검증"""
         self.assertEqual(StrategyPolicy.SWING_ENTRY_EMA20_BUFFER_RATIO, 1.005)
         self.assertEqual(StrategyPolicy.SWING_TREND_EXIT_BUFFER_RATIO, 0.985)
-        self.assertEqual(StrategyPolicy.RISK_OFF_MAX_ALT_ALLOC_PCT, 0.12)
-        self.assertEqual(StrategyPolicy.RISK_OFF_MAX_ALT_BUDGET_KRW, 200000.0)
+        self.assertEqual(StrategyPolicy.RISK_OFF_MAX_ALT_ALLOC_PCT, 0.25)
+        self.assertEqual(StrategyPolicy.RISK_OFF_MAX_ALT_BUDGET_KRW, 400000.0)
         self.assertEqual(StrategyPolicy.RISK_OFF_MIN_ORDERBOOK_RATIO, 1.00)
 
     def test_swing_entry_ema20_buffer_and_exit_margin(self):
@@ -238,26 +238,26 @@ class TestTradeImprovementGuards(unittest.TestCase):
         self.assertEqual(res["factor_breakdown"]["orderbook_raw_ratio"], 0.7)
 
     def test_alt_position_sizing_risk_off_cap(self):
-        """RISK_OFF 약세장에서 알트코인 매수 예산이 12% 및 200,000원 이하로 캡핑되는지 검증"""
+        """RISK_OFF 약세장에서 알트코인 매수 예산이 25% 및 400,000원 이하로 캡핑되는지 검증"""
         total_equity = 1_200_000.0  # 시드 120만 원
         krw_available = 1_000_000.0
-        requested_budget = 167_000.0  # 비중 확대 요청 금액
+        requested_budget = 350_000.0  # 비중 확대 요청 금액
 
         # 1. RISK_OFF 레짐 시:
-        max_alt_alloc = StrategyPolicy.RISK_OFF_MAX_ALT_ALLOC_PCT  # 0.12
+        max_alt_alloc = StrategyPolicy.RISK_OFF_MAX_ALT_ALLOC_PCT  # 0.25
         max_alt_budget = min(
             total_equity * max_alt_alloc,
-            StrategyPolicy.RISK_OFF_MAX_ALT_BUDGET_KRW,  # 200,000원
+            StrategyPolicy.RISK_OFF_MAX_ALT_BUDGET_KRW,  # 400,000원
         )
-        self.assertEqual(max_alt_budget, 144000.0)  # 120만 * 0.12 = 144,000원
+        self.assertEqual(max_alt_budget, 300000.0)  # 120만 * 0.25 = 300,000원
         clamped_risk_off = min(krw_available, max(5000.0, min(requested_budget, max_alt_budget)))
-        self.assertEqual(clamped_risk_off, 144000.0)
+        self.assertEqual(clamped_risk_off, 300000.0)
 
         # 2. NORMAL 레짐 시:
-        max_alt_alloc_normal = StrategyPolicy.MAX_ALT_ALLOC_PCT  # 0.15
-        max_alt_budget_normal = total_equity * max_alt_alloc_normal  # 180,000원
-        clamped_normal = min(krw_available, max(120000.0, min(requested_budget, max_alt_budget_normal)))
-        self.assertEqual(clamped_normal, 167000.0)  # 요청 금액 유지
+        max_alt_alloc_normal = StrategyPolicy.MAX_ALT_ALLOC_PCT  # 0.30
+        max_alt_budget_normal = total_equity * max_alt_alloc_normal  # 360,000원
+        clamped_normal = min(krw_available, max(240000.0, min(requested_budget, max_alt_budget_normal)))
+        self.assertEqual(clamped_normal, 350000.0)  # 요청 금액 유지
 
 
 if __name__ == "__main__":

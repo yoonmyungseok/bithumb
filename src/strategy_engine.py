@@ -73,14 +73,14 @@ class StrategyPolicy:
     MAJOR_TIME_STOP_SECONDS_NORMAL: int = 7200   # 메이저 정상장 120분 타임스탑
     MAJOR_TIME_STOP_SECONDS_RISK_OFF: int = 3600 # 메이저 약세장 60분 타임스탑
 
-    # 1-2. 대세 상승장(BULL_TREND) 전용 파라미터 (손익비 정상화 및 휩소 방어)
+    # 1-2. 대세 상승장(BULL_TREND) 전용 파라미터 (추세추종 러너 극대화)
     BULL_STOP_LOSS_PCT: float = 0.035            # 상승장 손절 -3.5% (알트 휩소 노이즈 방어 및 반등 여유 확보)
-    BULL_PARTIAL_TP_1_PCT: float = 0.050         # 상승장 1차 분할 익절 +5.0% (수익 실현 후 Break-Even 락인)
-    BULL_PARTIAL_TP_2_PCT: float = 0.100         # 상승장 2차 분할 익절 +10.0% (대세 상승 추세 수익 극대화)
-    BULL_TRAILING_START_PCT: float = 0.050       # +5.0% 도달 시 트레일링 스탑 개시
-    BULL_TRAILING_DROP_PCT: float = 0.025        # 최고점 대비 2.5% 하락 시 청산 (상승장 눌림목 허용)
-    BULL_TIME_STOP_SECONDS: int = 14400          # 상승장 240분 (4시간) 타임스탑 (자금 잠김 방어 및 충분한 추세 형성 대기)
-    BULL_TIME_STOP_MAX_HOLD_SECONDS: int = 21600 # 지지선 유지 시 최대 360분 (6시간) 홀딩 유예
+    BULL_PARTIAL_TP_1_PCT: float = 0.080         # 상승장 1차 분할 익절 +8.0% (수익 일부 확정 후 러너 유지)
+    BULL_PARTIAL_TP_2_PCT: float = 0.200         # 상승장 2차 분할 익절 +20.0% (대세 급등 추세 수익 극대화)
+    BULL_TRAILING_START_PCT: float = 0.070       # +7.0% 도달 시 트레일링 스탑 개시
+    BULL_TRAILING_DROP_PCT: float = 0.050        # 최고점 대비 5.0% 하락 시 청산 (급등 중 눌림목 버퍼 확대)
+    BULL_TIME_STOP_SECONDS: int = 21600          # 상승장 360분 (6시간) 타임스탑 (추세 랠리 충분한 대기)
+    BULL_TIME_STOP_MAX_HOLD_SECONDS: int = 28800 # 지지선 유지 시 최대 480분 (8시간) 홀딩 유예
     ALPHA_BUY_THRESHOLD_BULL: int = 72           # 상승장 알파 승인 점수 (잡매매 방지 72점 대폭 상향)
     ALPHA_BUY_THRESHOLD_NIGHT_BULL: int = 75     # 상승장 심야 알파 승인 점수 (75점 상향)
     MOMENTUM_BREAKOUT_ALPHA_THRESHOLD_BULL: int = 75       # 상승장 모멘텀 돌파 알파 (75점 대폭 상향)
@@ -210,11 +210,11 @@ class StrategyPolicy:
     DYNAMIC_SLOTS_ENABLED: bool = True           # 레짐 연동 동적 슬롯 모드 기본 활성화
     DYNAMIC_SLOT_SAFETY_MAX_POSITIONS: int = 8   # 동적 슬롯 모드 물리적 안전 상한선 (최대 동시 보유 8종목)
 
-    # 레짐별 최대 총 투자 노출도 (Max Total Exposure)
+    # 레짐별 최대 총 투자 노출도 (Max Total Exposure) - 25~30% 비중 3종목 이상 동시 보유 허용
     REGIME_MAX_EXPOSURE: dict[str, float] = {
-        "BULL_TREND": 0.85,  # 강세장: 자산의 최대 85%까지 적극 투자 (현금 15% 버퍼)
-        "NORMAL": 0.55,      # 횡보/일반: 자산의 55% 투자 (현금 45% 확보)
-        "RISK_OFF": 0.50,    # 조정/약세: 자산의 최대 50%까지 적극 매수 허용 (현금 50% 버퍼)
+        "BULL_TREND": 0.90,  # 강세장: 자산의 최대 90%까지 적극 투자 (현금 10% 버퍼)
+        "NORMAL": 0.80,      # 횡보/일반: 자산의 최대 80% 투자 (현금 20% 확보)
+        "RISK_OFF": 0.70,    # 조정/약세: 자산의 최대 70%까지 주도주 집중 매수 허용 (현금 30% 버퍼)
         "CRASH": 0.00,       # 급락/위기: 신규 매수 0% 차단
     }
 
@@ -305,29 +305,29 @@ class StrategyPolicy:
             return cls.NEW_LISTING_MIN_TRADE_VALUE_24H_RISK_OFF
         return cls.NEW_LISTING_MIN_TRADE_VALUE_24H
 
-    # 2. 익절 및 트레일링 스탑 (2~3단계 분할 익절 & 2차 러너 추세 추종)
-    PARTIAL_TP_PCT: float = 0.035        # 기본 1차 익절 기준 호환 별칭 (+3.5%)
-    PARTIAL_TP_1_PCT: float = 0.040      # 1차 +4.0% 도달 시 분할 익절 (손익비 개선)
-    PARTIAL_TP_1_RATIO: float = 0.60     # 1차 익절 비중 60% (확실한 수익 실현 및 푼돈 익절 방지)
-    PARTIAL_TP_2_PCT: float = 0.080      # 2차 +8.0% 도달 시 분할 익절
-    PARTIAL_TP_2_RATIO: float = 0.30     # 2차 익절 비중 (원금의 30%)
+    # 2. 익절 및 트레일링 스탑 (추세추종 러너 전략: 1차 30% 익절 + 잔여 70% 랠리 추종)
+    PARTIAL_TP_PCT: float = 0.050        # 기본 1차 익절 기준 호환 별칭 (+5.0%)
+    PARTIAL_TP_1_PCT: float = 0.060      # 1차 +6.0% 도달 시 분할 익절 (초기 수익 일부만 확정)
+    PARTIAL_TP_1_RATIO: float = 0.30     # 1차 익절 비중 30% (70% 러너 물량 유지)
+    PARTIAL_TP_2_PCT: float = 0.150      # 2차 +15.0% 도달 시 분할 익절
+    PARTIAL_TP_2_RATIO: float = 0.30     # 2차 익절 비중 (원금의 30%, 나머지 40% 끝까지 추종)
     BREAKEVEN_STOP_PCT: float = 0.005    # 1차 익절 완료 후 본전 보장 스탑 (+0.5% 안전 마진)
     BREAKEVEN_MIN_PROFIT_PCT: float = 0.020 # 본전/상향 스탑(TIGHTEN_STOP) 발동에 필요한 최소 수익률 (+2.0%)
-    TRAILING_START_PCT: float = 0.035    # +3.5% 트레일링 스탑 활성화
-    TRAILING_DROP_PCT: float = 0.020     # 최고점 대비 2.0% 하락 시 시장가 청산 (알트 숨고르기 허용)
+    TRAILING_START_PCT: float = 0.050    # +5.0% 트레일링 스탑 활성화
+    TRAILING_DROP_PCT: float = 0.045     # 최고점 대비 4.5% 하락 시 시장가 청산 (급등 중 흔들기 버퍼)
     TRAILING_ATR_MULTIPLIER: float = 1.5 # 트레일링 스탑 노이즈 방어용 ATR 승수 (1.5배)
     MIN_TRAILING_GAP_PCT: float = 0.015  # 트레일링/상향 손절가 최소 여유 마진 (+1.5%)
-    MIN_PROFIT_BUFFER_PCT: float = 0.015 # 최소 보장 마진 (+1.5%로 상향하여 조기 털림 방지)
+    MIN_PROFIT_BUFFER_PCT: float = 0.015 # 최소 보장 마진 (+1.5%)
 
-    # 2-1. 알트코인 포지션 사이징 균등화 정책 (몰빵 및 극소액 정찰병 방지)
-    DEFAULT_ALT_ALLOC_PCT: float = 0.12  # 알트코인 기본 목표 배분 비중 12% (120만원 기준 약 14~15만원)
-    MAX_ALT_ALLOC_PCT: float = 0.15      # 알트코인 단일 종목 최대 비중 상한 15% (120만원 기준 18만원 한도)
-    MIN_ALT_ALLOC_PCT: float = 0.10      # 알트코인 단일 종목 최소 비중 하한 10% (120만원 기준 12만원 미만 극소액 방지)
-    NIGHT_SESSION_MAX_ALLOC_PCT: float = 0.10 # 심야 세션(00:00~06:00) 최대 비중 10% 하드 캡 (약 12만원)
+    # 2-1. 알트코인 포지션 사이징 집중화 정책 (종목당 시드의 20~30% 집중 투입)
+    DEFAULT_ALT_ALLOC_PCT: float = 0.25  # 알트코인 기본 목표 배분 비중 25%
+    MAX_ALT_ALLOC_PCT: float = 0.30      # 알트코인 단일 종목 최대 비중 상한 30%
+    MIN_ALT_ALLOC_PCT: float = 0.20      # 알트코인 단일 종목 최소 비중 하한 20%
+    NIGHT_SESSION_MAX_ALLOC_PCT: float = 0.20 # 심야 세션(00:00~06:00) 최대 비중 20% 캡
 
-    # 2-2. RISK_OFF 레짐 하 알트코인 리스크 통제 정책 (단타 적극 매수)
-    RISK_OFF_MAX_ALT_ALLOC_PCT: float = 0.12      # RISK_OFF 시 알트 최대 비중 12% (단타 적극 매수 허용)
-    RISK_OFF_MAX_ALT_BUDGET_KRW: float = 200000.0  # RISK_OFF 시 알트 1종목 최대 매수 금액 20만 원 캡
+    # 2-2. RISK_OFF 레짐 하 알트코인 리스크 통제 정책 (주도주 집중 매수)
+    RISK_OFF_MAX_ALT_ALLOC_PCT: float = 0.25      # RISK_OFF 시 알트 최대 비중 25%
+    RISK_OFF_MAX_ALT_BUDGET_KRW: float = 400000.0 # RISK_OFF 시 알트 1종목 최대 매수 금액 40만 원 캡
     RISK_OFF_MIN_ORDERBOOK_RATIO: float = 1.00    # RISK_OFF 시 최소 요구 호가 잔량비 (매수벽 >= 매도벽)
     RISK_OFF_MACD_SOFT_PASS_ALPHA: int = int(os.getenv("RISK_OFF_MACD_SOFT_PASS_ALPHA", "80"))  # RISK_OFF 고알파(80+)·1H지지 시 MACD 기울기 완화
     RISK_OFF_MACD_SOFT_PASS_ALLOC_RATIO: float = float(os.getenv("RISK_OFF_MACD_SOFT_PASS_ALLOC_RATIO", "0.70"))  # MACD 완화 진입 시 비중 보정 계수
@@ -378,13 +378,13 @@ class StrategyPolicy:
     # 3. 시간 기반 청산 (타임스탑) & 15분 모멘텀 조기 탈출 & 쿨다운
     MOMENTUM_EARLY_EXIT_SECONDS: int = 2700 # 45분 모멘텀 소멸 조기 본전 탈출 (2700초로 유예 확대)
     MOMENTUM_EARLY_EXIT_BARS_5M: int = 9   # 5분봉 9개 캔들
-    TIME_STOP_SECONDS: int = 7200        # 120분 타임스탑 (기본 정상장, 실거래 초 단위)
-    TIME_STOP_SECONDS_NORMAL: int = 7200 # 정상장 120분 타임스탑
-    TIME_STOP_SECONDS_RISK_OFF: int = 7200 # 알트코인 독립 매수: RISK_OFF 약세장에서도 정상장과 동일한 120분 타임스탑 유지
-    TIME_STOP_MAX_HOLD_SECONDS: int = 14400 # 지지선 유지 시 최대 240분(4시간) 반등 대기 유예 (조기 털림 방지)
-    TIME_STOP_BARS_5M: int = 24          # 5분봉 24개 = 120분 (백테스트 캔들 단위)
-    TIME_STOP_BARS_5M_RISK_OFF: int = 24 # 알트코인 독립 매수: RISK_OFF 백테스트 캔들 단위 정상장(24봉) 일원화
-    TIME_STOP_MAX_HOLD_BARS_5M: int = 48 # 최대 유예 48봉 (240분)
+    TIME_STOP_SECONDS: int = 14400        # 240분(4시간) 타임스탑 (추세 랠리 대기 시간 확대)
+    TIME_STOP_SECONDS_NORMAL: int = 14400 # 정상장 240분 타임스탑
+    TIME_STOP_SECONDS_RISK_OFF: int = 14400 # RISK_OFF 약세장에서도 240분 타임스탑 유지
+    TIME_STOP_MAX_HOLD_SECONDS: int = 21600 # 지지선 유지 시 최대 360분(6시간) 유예
+    TIME_STOP_BARS_5M: int = 48           # 5분봉 48개 = 240분 (백테스트 캔들 단위)
+    TIME_STOP_BARS_5M_RISK_OFF: int = 48  # RISK_OFF 백테스트 캔들 단위 (48봉)
+    TIME_STOP_MAX_HOLD_BARS_5M: int = 72  # 최대 유예 72봉 (360분)
     TIME_STOP_BREAKEVEN_MIN_PNL_PCT: float = 0.003  # 타임스탑 실질 본전 기본 기준 (+0.30% 완충 마진 확보)
     PENNY_STOCK_PRICE_THRESHOLD: float = 10.0      # 단가 10원 미만 초저가 코인 기준
     PENNY_STOCK_BEP_MIN_PNL_PCT: float = 0.0055   # 초저가주 수수료/슬리피지 방어 실질 본전 (+0.55%)
@@ -429,9 +429,9 @@ class StrategyPolicy:
     MIN_TRADE_VALUE_RISK_OFF: float = 1_000_000_000.0  # 약세장 최소 24시간 거래대금 10억 원 (기존 20억 -> 10억 하향)
     MIN_ASSET_PRICE_KRW: float = float(os.getenv("MIN_ASSET_PRICE_KRW", "0.0001"))  # 초저가 코인 제한 전면 해제 (기본 0.0001원, 0원 이하만 차단)
     RSI_MIN_NORMAL: float = 42.0         # 정상장 저점 반등 확인용 RSI 최소치
-    RSI_MAX_NORMAL: float = 68.0         # 정상장 과열 추격 방지용 RSI 최대치 (상투 매수 방지)
+    RSI_MAX_NORMAL: float = 75.0         # 정상장 과열 추격 완화용 RSI 최대치 (강한 수급 구간 허용)
     RSI_MIN_RISK_OFF: float = 42.0       # RISK_OFF 저점 반등 확인용 RSI 최소치
-    RSI_MAX_RISK_OFF: float = 62.0       # RISK_OFF 고점 추격 방지용 RSI 최대치 (약세장 상투 방지 62.0)
+    RSI_MAX_RISK_OFF: float = 70.0       # RISK_OFF 추격 허용 RSI 최대치 (주도주 반등 수용)
     PCT_B_MIN: float = 0.20              # 볼린저 밴드 %B 최소치
     PCT_B_MAX: float = 0.70              # NORMAL/BULL_TREND 상단권 과열 차단 상한 (0.70으로 상투 차단)
     PCT_B_MAX_RISK_OFF: float = 0.65     # RISK_OFF 상단 과열 차단 상한 (0.65로 하향하여 상투 차단)
@@ -442,8 +442,8 @@ class StrategyPolicy:
     PULLBACK_LOOKBACK_BARS: int = 12      # 최근 지지 저점 산정에 사용하는 5분봉 수
     PULLBACK_MAX_DISTANCE_NORMAL: float = 0.035  # 정상장 최근 저점 대비 최대 허용 거리 (+3.5% 이내 눌림)
     PULLBACK_MAX_DISTANCE_RISK_OFF: float = 0.045  # RISK_OFF 최근 저점 대비 최대 허용 거리 (+4.5% 이내 눌림, 6.5% 과열 차단)
-    MAX_MA20_DISPARITY: float = 1.035    # MA20 대비 최대 이격도 +3.5% (기본 눌림목/반등형)
-    MAX_MA20_DISPARITY_MOMENTUM: float = 1.050 # MA20 대비 모멘텀 돌파 최대 이격도 +5.0% (급등 돌파 캔들 수용)
+    MAX_MA20_DISPARITY: float = 1.050    # MA20 대비 최대 이격도 +5.0% (추세 초입 진입 폭 확대)
+    MAX_MA20_DISPARITY_MOMENTUM: float = 1.080 # MA20 대비 모멘텀 돌파 최대 이격도 +8.0% (급등 돌파 캔들 수용)
     MAX_UPPER_SHADOW_RATIO: float = 0.35 # 캔들 윗꼬리 최대 허용 비율 (피뢰침 덤핑 차단 35%로 엄격화)
     MA_ALIGNMENT_RATIO: float = 0.995    # MA5 >= MA20 * 0.995
     PULLBACK_MA_ALIGNMENT_RATIO: float = 0.990  # 저점 반등은 MA20 아래 1% 이내 회복까지 허용
@@ -467,7 +467,7 @@ class StrategyPolicy:
     AI_DIRECT_ENTRY_ALLOC_RATIO: float = 0.50
     AI_DIRECT_ENTRY_MIN_ALPHA: int = 50  # 로컬 관망 종목이 AI 분석 대상이 되기 위한 최소 싹수 점수 (기본 50점)
     AI_DIRECT_OVERRIDE_MIN_SCORE: int = 75  # AI가 로컬 룰을 뒤집고 단독 승인하기 위한 최소 AI 스코어 (75점)
-    AI_DIRECT_ENTRY_MAX_24H_GAIN_PCT: float = 0.08  # 당일 상승률 +8.0% 초과 종목은 고점 과열 추격 매수 원천 차단
+    AI_DIRECT_ENTRY_MAX_24H_GAIN_PCT: float = 0.20  # 당일 상승률 +20.0%까지 급등 추세 추종 허용
 
     # 4-0-2. BTC 매크로 쇼크 필터 (Macro Shock Filter)
     # BTC 15분 -0.8% 급락 또는 실제 1시간 -1.2% 급락 발생 시 알트코인 휩소 진입을 차단하는 30분 쿨다운
@@ -675,20 +675,20 @@ class StrategyPolicy:
     MOMENTUM_BREAKOUT_VOLUME_RATIO_MIN: float = 1.20  # 가짜 돌파 방어: 거래량 1.20배 이상 유의미한 증가 시에만 돌파 매수 허용
     MOMENTUM_BREAKOUT_LOOKBACK_BARS: int = 12         # 직전 12봉(60분 = 1시간) 전고점 돌파 확인
     MOMENTUM_BREAKOUT_RSI_MIN: float = 52.0
-    MOMENTUM_BREAKOUT_RSI_MAX: float = 78.0
+    MOMENTUM_BREAKOUT_RSI_MAX: float = 82.0
     MOMENTUM_BREAKOUT_RS_MIN: float = 0.008
     MOMENTUM_BREAKOUT_MTF_EMA20_RATIO: float = 0.970
-    MOMENTUM_BREAKOUT_ALLOC_RATIO: float = 0.50  # 모멘텀 돌파 기본 진입 비중 상향 (기존 0.25 -> 0.50, 슬롯의 50% 투입)
+    MOMENTUM_BREAKOUT_ALLOC_RATIO: float = 1.00  # 모멘텀 돌파 진입 시 슬롯 100% 풀 비중 투입
     # 확장 후반 추격은 수익 기회를 열되, 초입보다 작은 금액으로만 첫 주문을 허용한다.
     MOMENTUM_EXTENDED_ALPHA_THRESHOLD_RISK_OFF: int = 70
     MOMENTUM_EXTENDED_ALPHA_THRESHOLD_NIGHT_RISK_OFF: int = 75
-    MOMENTUM_EXTENDED_ALLOC_RATIO: float = 0.30  # 확장 후반 진입 비중 상향 (기존 0.15 -> 0.30)
-    # 모멘텀은 초입에서만 첫 주문을 허용한다. 확장 구간은 관찰·보유 관리용으로 남긴다.
-    MOMENTUM_EARLY_MAX_CHANGE_RATE: float = 0.035
+    MOMENTUM_EXTENDED_ALLOC_RATIO: float = 0.60  # 확장 후반 진입 비중 상향 (기존 0.30 -> 0.60)
+    # 모멘텀 초입 허용 구간 확대 (+8.0% 이하)
+    MOMENTUM_EARLY_MAX_CHANGE_RATE: float = 0.080
 
     # RS 주도주(독자 강세 종목) 특례 정책
-    RS_LEADER_MIN_RS: float = 0.020                 # BTC 대비 상대강도 +2.0% 이상 (기존 +3.0% 완화)
-    RS_LEADER_EARLY_MAX_CHANGE_RATE: float = 0.050  # 주도주 모멘텀 초입(+5.0% 이하) 확장 허용
+    RS_LEADER_MIN_RS: float = 0.020                 # BTC 대비 상대강도 +2.0% 이상
+    RS_LEADER_EARLY_MAX_CHANGE_RATE: float = 0.150  # 주도주 모멘텀 초입(+15.0% 이하) 확장 허용
     RS_LEADER_BREAKOUT_TOLERANCE: float = 0.992     # 직전 고점 99.2% 이상 근접 지지 양봉 허용
     RS_LEADER_ALPHA_THRESHOLD_RISK_OFF: int = 50    # 알트코인 독립 매수: RISK_OFF 시 RS 주도주 임계값 50점 일원화 (적극 매수)
 

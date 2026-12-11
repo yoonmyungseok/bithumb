@@ -202,11 +202,11 @@ class StrategyPolicySSOTTests(unittest.TestCase):
         self.assertEqual(get_momentum_extended_alpha_threshold("NORMAL", is_night=False), 80)
 
     def test_momentum_breakout_alloc_ratio_and_env_override(self):
-        """모멘텀 돌파 기본 비중이 0.50(50%)이며 환경 변수 오버라이드가 정상 작동하는지 검증."""
-        self.assertEqual(StrategyPolicy.MOMENTUM_BREAKOUT_ALLOC_RATIO, 0.50)
-        self.assertEqual(StrategyPolicy.MOMENTUM_EXTENDED_ALLOC_RATIO, 0.30)
-        self.assertEqual(StrategyPolicy.get_momentum_breakout_alloc_ratio(), 0.50)
-        self.assertEqual(StrategyPolicy.get_momentum_extended_alloc_ratio(), 0.30)
+        """모멘텀 돌파 기본 비중이 1.00(100%)이며 환경 변수 오버라이드가 정상 작동하는지 검증."""
+        self.assertEqual(StrategyPolicy.MOMENTUM_BREAKOUT_ALLOC_RATIO, 1.00)
+        self.assertEqual(StrategyPolicy.MOMENTUM_EXTENDED_ALLOC_RATIO, 0.60)
+        self.assertEqual(StrategyPolicy.get_momentum_breakout_alloc_ratio(), 1.00)
+        self.assertEqual(StrategyPolicy.get_momentum_extended_alloc_ratio(), 0.60)
 
         with patch.dict(os.environ, {"MOMENTUM_BREAKOUT_ALLOC_RATIO": "0.75", "MOMENTUM_EXTENDED_ALLOC_RATIO": "0.40"}):
             self.assertEqual(StrategyPolicy.get_momentum_breakout_alloc_ratio(), 0.75)
@@ -356,26 +356,26 @@ class StrategyPolicySSOTTests(unittest.TestCase):
         self.assertNotEqual(completed[0]["trade_price"], window_desc[0]["trade_price"])
 
     def test_bull_trend_policy_risk_reward_parameters(self):
-        """BULL_TREND 레짐에서 손익비(Risk/Reward)가 1.0을 초과하고 휩소 방어 손절선이 유지되는지 검증"""
+        """BULL_TREND 레짐에서 러너 추세추종 손익비(Risk/Reward)와 휩소 방어 손절선이 유지되는지 검증"""
         self.assertEqual(StrategyPolicy.BULL_STOP_LOSS_PCT, 0.035)
-        self.assertEqual(StrategyPolicy.BULL_PARTIAL_TP_1_PCT, 0.050)
-        self.assertEqual(StrategyPolicy.BULL_PARTIAL_TP_2_PCT, 0.100)
-        self.assertEqual(StrategyPolicy.BULL_TRAILING_START_PCT, 0.050)
-        self.assertEqual(StrategyPolicy.BULL_TRAILING_DROP_PCT, 0.025)
-        self.assertEqual(StrategyPolicy.BULL_TIME_STOP_SECONDS, 14400)
-        self.assertEqual(StrategyPolicy.BULL_TIME_STOP_MAX_HOLD_SECONDS, 21600)
+        self.assertEqual(StrategyPolicy.BULL_PARTIAL_TP_1_PCT, 0.080)
+        self.assertEqual(StrategyPolicy.BULL_PARTIAL_TP_2_PCT, 0.200)
+        self.assertEqual(StrategyPolicy.BULL_TRAILING_START_PCT, 0.070)
+        self.assertEqual(StrategyPolicy.BULL_TRAILING_DROP_PCT, 0.050)
+        self.assertEqual(StrategyPolicy.BULL_TIME_STOP_SECONDS, 21600)
+        self.assertEqual(StrategyPolicy.BULL_TIME_STOP_MAX_HOLD_SECONDS, 28800)
         self.assertEqual(StrategyPolicy.AUTO_BREAKEVEN_TRIGGER_PCT, 0.030)
 
-        # 손익비(Risk/Reward) 검증: 1차 분할익절 기준 1.42 이상, 2차 분할익절 기준 2.85 이상
+        # 손익비(Risk/Reward) 검증: 1차 분할익절 기준 2.28 이상, 2차 분할익절 기준 5.71 이상
         rr_stage1 = StrategyPolicy.BULL_PARTIAL_TP_1_PCT / StrategyPolicy.BULL_STOP_LOSS_PCT
         rr_stage2 = StrategyPolicy.BULL_PARTIAL_TP_2_PCT / StrategyPolicy.BULL_STOP_LOSS_PCT
-        self.assertGreater(rr_stage1, 1.40)
-        self.assertGreater(rr_stage2, 2.80)
+        self.assertGreater(rr_stage1, 2.20)
+        self.assertGreater(rr_stage2, 5.50)
 
         # 백테스트 타임스탑 봉 수 연동 검증
         bull_profit_bars, bull_max_bars = get_time_stop_bars_5m("BULL_TREND")
-        self.assertEqual(bull_profit_bars, 48)  # 14400 // 300 = 48봉 (4시간)
-        self.assertEqual(bull_max_bars, 72)     # 21600 // 300 = 72봉 (6시간)
+        self.assertEqual(bull_profit_bars, 72)  # 21600 // 300 = 72봉 (6시간)
+        self.assertEqual(bull_max_bars, 96)     # 28800 // 300 = 96봉 (8시간)
 
 
 if __name__ == "__main__":

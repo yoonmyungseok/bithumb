@@ -4,15 +4,9 @@ set -euo pipefail
 # 호출한 위치와 무관하게 이 스크립트가 있는 프로젝트에서 실행한다.
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
+source "scripts/_common.sh"
 
-PYTHON_BIN="$PROJECT_DIR/venv/bin/python3"
-if [ ! -x "$PYTHON_BIN" ]; then
-    PYTHON_BIN="$PROJECT_DIR/venv/bin/python"
-fi
-if [ ! -x "$PYTHON_BIN" ]; then
-    echo "[오류] 프로젝트 가상환경의 Python을 찾을 수 없습니다. venv를 먼저 준비하세요." >&2
-    exit 1
-fi
+resolve_project_python false
 
 echo "[대시보드] 기존 서버를 종료합니다."
 "$PYTHON_BIN" src/process_manager.py dashboard stop

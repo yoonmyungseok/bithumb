@@ -226,6 +226,10 @@
   - **`RISK_OFF` 고알파 MACD 완화 및 비중 보정 (`StrategyPolicy.RISK_OFF_MACD_SOFT_PASS_ALPHA = 80`)**: `RISK_OFF` 레짐에서 알파 80점 이상이고 `1H MTF` 추세 및 `rebound_confirmed`를 동시에 충족한 후보는 5분봉 MACD 기울기 미전환만으로 봉쇄하지 않고 `alloc_multiplier = 0.70`으로 비중을 축소해 진입을 허용한다. (80점 미만은 기존 하드 게이트 유지; RS 주도주 제한적 돌파 `RISK_OFF_ALLOW_RS_LEADER_BREAKOUT`는 기본 `False` 유지)
   - **전고점 0.6% 안전 마진 유지**: 백테스트 검증 결과 전고점 마진 완화(0.3%) 시 상투 추격 빈도 증가로 손실이 확대되어 `PULLBACK_SOFT_PASS_MIN_ALPHA` 기본값은 `999`(비활성)로 유지한다.
   - **호가 스프레드·틱 비율(Tick-to-Price) 방어**: `order_safety/orderbook.py`의 `calculate_tick_ratio()` 및 `evaluate_buy_orderbook_impact(..., max_spread_pct)`로 스프레드·슬리피지(`ORDERBOOK_SLIPPAGE_ENFORCEMENT=true`)를 강제 검증하고, `MarketScreener`에서 `MAX_TICK_RATIO`(기본 `0.0030`) 초과 저가 호가 종목을 제외하며, `StrategyPolicy.get_effective_breakeven_min_pct()`에 `tick_ratio` 기반 최소 본전 마진(`round_trip_fee + tick_ratio * 2 + 0.001`)을 반영한다.
+- **급등 추세추종 + 러너 전략 및 25~30% 집중 사이징 개편 (2026-12-11)**:
+  - **포지션 집중화 및 노출 확대**: `MIN_ALT_ALLOC_PCT=0.20`, `MAX_ALT_ALLOC_PCT=0.30`, `NIGHT_SESSION_MAX_ALLOC_PCT=0.20`, `RISK_OFF_MAX_ALT_ALLOC_PCT=0.25`(`RISK_OFF_MAX_ALT_BUDGET_KRW=400000`)로 상향하고, `REGIME_MAX_EXPOSURE`를 `RISK_OFF 0.70 / NORMAL 0.80 / BULL_TREND 0.90`으로 확대해 25~30% 비중으로 3종목 이상 동시 보유가 가능하도록 조정한다.
+  - **모멘텀·이격·RSI 진입 필터 완화**: `MOMENTUM_EARLY_MAX_CHANGE_RATE=0.080`, `RS_LEADER_EARLY_MAX_CHANGE_RATE=0.150`, `MAX_MA20_DISPARITY=1.050`, `MAX_MA20_DISPARITY_MOMENTUM=1.080`, `RSI_MAX_NORMAL=75.0`, `RSI_MAX_RISK_OFF=70.0`, `MOMENTUM_BREAKOUT_RSI_MAX=82.0`, `AI_DIRECT_ENTRY_MAX_24H_GAIN_PCT=0.20`, `MOMENTUM_BREAKOUT_ALLOC_RATIO=1.00`, `MOMENTUM_EXTENDED_ALLOC_RATIO=0.60`으로 조정해 급등 초입 및 주도주 돌파 진입을 허용한다.
+  - **익절 축소 및 러너 트레일링(+20~50% 랠리 추종)**: `PARTIAL_TP_1_PCT=0.060`/`PARTIAL_TP_1_RATIO=0.30`, `PARTIAL_TP_2_PCT=0.150`/`PARTIAL_TP_2_RATIO=0.30`, `TRAILING_START_PCT=0.050`, `TRAILING_DROP_PCT=0.045`(상승장 `BULL_PARTIAL_TP_1_PCT=0.080`, `BULL_PARTIAL_TP_2_PCT=0.200`, `BULL_TRAILING_START_PCT=0.070`, `BULL_TRAILING_DROP_PCT=0.050`)로 개편한다. `TrailingStopTracker`의 +15% 이상 고수익 러너 구간은 드롭폭을 `-5.5%` 이상으로 유지해 급등 중 눌림목 조기 청산을 방지하고, `TIME_STOP_SECONDS_NORMAL`/`RISK_OFF=14400`(240분), `BULL_TIME_STOP_SECONDS=21600`(360분)으로 타임스탑을 완화한다.
 
 
 

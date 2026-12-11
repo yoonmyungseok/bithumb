@@ -2,6 +2,41 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-11 업비트 단일 운영 기준 스크립트 및 프로세스 매니저 정리
+
+- **프로세스 매니저 `ENABLED_EXCHANGES` 일관성 강화 (`src/process_manager.py`)**:
+  - `stop_action("all")`이 `bithumb`을 무조건 포함하던 동작을 `get_enabled_exchanges()` 기준으로 변경해 활성 거래소(현재 `upbit`)와 `dashboard`만 종료하도록 정리했다.
+  - CLI 거래소 미지정 시 기본값을 `bithumb` 하드코딩 대신 `get_enabled_exchanges()`의 첫 번째 활성 거래소(fallback `upbit`)로 변경했다.
+- **루트 쉘 스크립트 정리 (`restart_bithumb.sh` 삭제, `restart_upbit.sh`, `restart_dashboard.sh`)**:
+  - 미사용 `restart_bithumb.sh`를 제거하고, `restart_upbit.sh`·`restart_dashboard.sh`가 `scripts/_common.sh`의 `resolve_project_python`을 공통 사용하도록 통합했다.
+- **유틸리티 CLI 스크립트 `ENABLED_EXCHANGES` 반영 (`scripts/generate_24h_reports.py`, `scripts/send_test_telegram.py`)**:
+  - `--exchange` 또는 대상 인자를 생략할 때 `.env`의 `ENABLED_EXCHANGES` 설정을 읽어 활성 거래소만 대상으로 실행하도록 개선했다(명시적 인자 지정 시 기존 동작 유지).
+- **문서 갱신 (`README.md`, `docs/project-design/operations-and-observability.md`)**:
+  - `restart_bithumb.sh` 제거 및 `ENABLED_EXCHANGES` 기준 운영 스크립트 동작을 반영했다.
+
+## 2026-12-11 Gemini 가용 5종 모델 동기화 · 20 RPD 한도 보호 · 구형 모델 사전 배제
+
+- **구형/종료 Gemini 모델 동적 탐색 사전 배제 (`src/gemini_analyzer.py`)**:
+  - `GeminiAnalyzer._is_supported_model_generation()`을 추가하여 `ListModels` 기반 모델 탐색(`fetch_available_models`, `fetch_available_briefing_models`, `fetch_available_macro_models`)에서 `gemini-2.5-flash-lite` 등 버전 `3.0` 미만 구형/종료 모델을 사전 제외하도록 개선했다(`latest` 별칭은 유지).
+- **HTTP 404 미지원/종료 모델 24시간 블랙리스트 등록 (`src/ai_provider.py`)**:
+  - `BaseGeminiProvider._register_unsupported_model_404()`를 추가하여 `complete_json()`·`complete_text()`에서 HTTP 404 발생 시 기존 30분(1800초) 단기 쿨다운 대신 24시간(86400초) 쿨다운을 등록하고 `GeminiAnalyzer._MODEL_BLACKLIST`에도 동기화해 반복 호출을 차단했다.
+- **`gemini-4-hydrogen` 20 RPD 일일 한도 보호 및 Fallback 목록 5종 정리 (`src/gemini_telemetry.py`, `src/ai_provider.py`, `src/gemini_analyzer.py`, `src/daily_quant_reporter.py`)**:
+  - `quota_limit_for_bucket("gemini-4-hydrogen")` 및 빗썸 한도 체크(`can_call_model_safety`)에서 `hydrogen` 모델 한도를 `20` RPD로 반영해 95% 선제 차단이 동작하도록 수정했다.
+  - `MACRO_FALLBACK_MODELS`, `BRIEFING_FALLBACK_MODELS`, `GEMINI_FLASH_CANDIDATE_MODELS`에서 미지원 모델(`gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3-flash`, `gemini-flash-latest`)을 제거하고 실제 가용 5종(`gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) 기준으로 통일했다.
+- **회귀 테스트 추가·갱신 (`tests/test_gemini_dynamic_models.py`, `tests/test_gemini_quota_guard.py`, `tests/test_bithumb_gemini_provider.py`, `tests/test_upbit_gemini_fail_closed.py`, `tests/test_gemini_macro_flash.py`, `tests/test_daily_quant_reporter.py`)**:
+  - 3.0 미만 모델 사전 배제, HTTP 404 24시간 블랙리스트 등록, `gemini-4-hydrogen` 20 RPD 한도 검증을 추가하고 5종 모델 목록에 맞게 기존 테스트를 동기화했다.
+
+## 2026-12-11 급등 추세추종 + 러너 전략 및 25~30% 집중 사이징 개편
+
+- **포지션 집중 비중 및 레짐 총 노출 상향 (`src/strategy_engine.py`, `src/runtime_config.py`, `.env`)**:
+  - `MIN_ALT_ALLOC_PCT=0.20`, `MAX_ALT_ALLOC_PCT=0.30`, `NIGHT_SESSION_MAX_ALLOC_PCT=0.20`, `RISK_OFF_MAX_ALT_ALLOC_PCT=0.25`(`RISK_OFF_MAX_ALT_BUDGET_KRW=400000`)로 상향하고 `REGIME_MAX_EXPOSURE`(`RISK_OFF 0.70`, `NORMAL 0.80`, `BULL_TREND 0.90`)를 확대했다.
+- **급등 초입·주도주 진입 필터 완화 (`src/strategy_engine.py`, `src/gemini_analyzer.py`, `src/ai_provider.py`)**:
+  - `MOMENTUM_EARLY_MAX_CHANGE_RATE=0.080`, `RS_LEADER_EARLY_MAX_CHANGE_RATE=0.150`, `MAX_MA20_DISPARITY=1.050`/`1.080`, `RSI_MAX=75.0`/`70.0`/`82.0`, `AI_DIRECT_ENTRY_MAX_24H_GAIN_PCT=0.20`, `MOMENTUM_BREAKOUT_ALLOC_RATIO=1.00`을 반영하고 업비트/빗썸 Gemini 프롬프트·`SYSTEM_INSTRUCTION`을 동기화했다.
+- **익절 축소·러너 트레일링·타임스탑 완화 (`src/strategy_engine.py`, `src/risk_manager.py`, `.env`)**:
+  - 1차 분할익절(`+6.0%`, 30%)·2차 분할익절(`+15.0%`, 30%) 이후 잔여 40% 러너 물량이 `-4.5%`(상승장 `-5.0%`, +15% 이상 고수익 구간 `-5.5%`) 버퍼로 랠리를 추종하도록 개편하고, 타임스탑을 `240분`(상승장 `360분`)으로 확대했다.
+- **회귀 테스트 갱신 및 추가 (`tests/test_runner_trend_strategy.py`, `tests/test_strategy_policy_ssot.py`, `tests/test_bull_trend_strategy.py`, `tests/test_trade_improvement_guards.py`, `tests/test_relative_strength.py`)**:
+  - 신규 러너 전략 단위 테스트를 추가하고 관련 SSOT·사이징 테스트를 새 기준에 맞게 갱신했다.
+
 ## 2026-12-10 업비트 전략 진입 병목 완화 · 호가 틱 비용 방어 · 대시보드 로그 UI 정제
 
 - **약세장(`RISK_OFF`) 고알파 진입 병목 완화 및 비중 보정 (`src/strategy_engine.py`, `src/trading_runtime.py`)**:

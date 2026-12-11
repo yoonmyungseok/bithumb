@@ -115,10 +115,7 @@ class GeminiAnalyzer:
     BRIEFING_FALLBACK_MODELS: ClassVar[list[str]] = [
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
-        "gemini-3.7-flash",
         "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-3-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
     ]
@@ -126,10 +123,7 @@ class GeminiAnalyzer:
     # 거시 레짐(Macro Regime) 정밀 진단 전용 Fallback 모델 (안정 응답 Flash 우선 ➜ Flash-Lite 순차 폴백, 503·타임아웃 빈발 모델 후순위)
     MACRO_FALLBACK_MODELS: ClassVar[list[str]] = [
         "gemini-3.8-flash",
-        "gemini-3.7-flash",
         "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-3-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
         "gemini-4-hydrogen",
@@ -253,6 +247,17 @@ class GeminiAnalyzer:
             GeminiTelemetry.record_local_fallback(market, reason)
 
     @classmethod
+    def _is_supported_model_generation(cls, model_name: str) -> bool:
+        """
+        구형/종료 세대 모델(Gemini 2.5 이하)을 ListModels 탐색 단계에서 사전 배제합니다.
+        버전 번호가 명시되지 않은 별칭(예: gemini-flash-lite-latest)은 허용합니다.
+        """
+        version_match = re.search(r"gemini-(\d+(?:\.\d+)?)", model_name.lower())
+        if version_match:
+            return float(version_match.group(1)) >= 3.0
+        return True
+
+    @classmethod
     def _model_priority_key(cls, name: str) -> tuple[int, float, int, int, str]:
         """
         Gemini 모델 우선순위 점수 산출 함수 (내림차순 정렬용)
@@ -369,6 +374,8 @@ class GeminiAnalyzer:
                         ]
                         if any(bad in m_name.lower() for bad in bad_keywords):
                             continue
+                        if not cls._is_supported_model_generation(m_name):
+                            continue
                         valid_models.append(m_name)
 
                 if valid_models:
@@ -451,6 +458,8 @@ class GeminiAnalyzer:
                             continue
                         # Flash 또는 Hydrogen 계열 모델만 허용
                         if "flash" not in m_name.lower() and "hydrogen" not in m_name.lower():
+                            continue
+                        if not cls._is_supported_model_generation(m_name):
                             continue
                         valid_models.append(m_name)
 
@@ -546,6 +555,8 @@ class GeminiAnalyzer:
                         if any(bad in m_name.lower() for bad in bad_keywords):
                             continue
                         if "flash" not in m_name.lower() and "hydrogen" not in m_name.lower():
+                            continue
+                        if not cls._is_supported_model_generation(m_name):
                             continue
                         valid_models.append(m_name)
 
@@ -1320,7 +1331,7 @@ class GeminiAnalyzer:
 - 현재 체결가: {current_price:,.2f} KRW
 - 캔들 패턴: {candle_pattern}
 - 이동평균선: MA5={ma5:,.2f} | MA20={ma20:,.2f} | MA60={ma60:,.2f}
-- MA20 이격도(Disparity): {disparity_ma20:.2f}% ({'⚠️ 과열 이격' if disparity_ma20 >= 104.0 else ('🟢 눌림목 적정' if 98.0 <= disparity_ma20 <= 102.5 else '과매도 이격')})
+- MA20 이격도(Disparity): {disparity_ma20:.2f}% ({'⚠️ 과열 이격' if disparity_ma20 >= 106.0 else ('🟢 추세/눌림 적정' if 98.0 <= disparity_ma20 <= 104.5 else '과매도 이격')})
 - 모멘텀(RSI 14): {rsi_val}
 - MACD 가속도: 상태={macd_acc['momentum_state']} | Slope={macd_acc['slope']} | Hist={macd_acc['hist']} ({'🟢 모멘텀 확장 가속' if macd_acc['is_accelerating'] else '모멘텀 둔화/하락'})
 - 볼린저 밴드(20, 2.0): 상단={bb['upper']:,.2f} | 중심={bb['middle']:,.2f} | 하단={bb['lower']:,.2f} | 위치(%B)={bb['pct_b']}
@@ -1338,8 +1349,8 @@ class GeminiAnalyzer:
 1. [MTF 1H 추세] 1시간봉 대세 하락장이 아니거나, 1시간봉이 약세/조정이더라도 5분봉 지지선 안착 및 기술적 반등 시그널이 확보될 것 (단, 약세장 RISK_OFF 시 1H EMA20 대비 -2.0% 초과 이탈한 극심한 역추세는 배제).
 2. [VWAP 기관 수급] 현재가가 VWAP 상단에 안착 지지 또는 돌파할 것.
 3. [MACD 가속도] 히스토그램 기울기가 양의 방향으로 가속 확장 중이거나, 음의 모멘텀이 둔화되어 반등 전환 조짐일 것 (단, 약세장 RISK_OFF 시 히스토그램 기울기(Slope) > 0 양수(POSITIVE) 필수, NEUTRAL/NEGATIVE는 매수 승인 절대 금지).
-4. [RSI 골든존] 5분봉 RSI가 35 ~ 72 사이일 것 (RSI 40~65 최적).
-5. [볼린저 밴드 & 이격] MA20 이격도 97.0%~103.5% 및 %B <= 0.85 (약세장 RISK_OFF 시 %B <= 0.80).
+4. [RSI 골든존] 5분봉 RSI가 35 ~ 75 사이일 것 (모멘텀 돌파는 최대 82 이하 허용).
+5. [볼린저 밴드 & 이격] MA20 이격도 97.0%~105.0%(모멘텀 돌파 최대 108.0%) 및 %B <= 0.85 (약세장 RISK_OFF 시 %B <= 0.80).
 6. [수급 & 호가창] 호가 갭 <= 0.50%, 호가 잔량비 >= 0.95 (약세장 RISK_OFF 시 >= 1.00), 비메이저 알트 변동성 ATR% >= 0.25%, 체결강도 75% 이상 또는 고래 유입.
 7. [기대 손익비 & 수수료 완충] (목표가 - 진입가) >= 1.3 * (진입가 - 손절가) 수학적 보장. 특히 단가 10원 미만 초저가 코인은 수수료·슬리피지 방어를 위해 최소 +0.55% 이상의 완충 마진을 확보할 것.
 

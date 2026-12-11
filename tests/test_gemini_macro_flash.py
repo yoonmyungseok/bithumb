@@ -138,7 +138,7 @@ class GeminiMacroFlashTests(unittest.TestCase):
         first_url = mock_post.call_args_list[0].args[0]
         second_url = mock_post.call_args_list[1].args[0]
         self.assertIn("gemini-3.8-flash", first_url)
-        self.assertIn("gemini-3.7-flash", second_url)
+        self.assertIn("gemini-3.6-flash", second_url)
 
     @patch("ai_provider.requests.get")
     def test_bithumb_gemini_provider_models_for_purpose(self, mock_get):

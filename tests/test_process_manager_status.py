@@ -128,6 +128,21 @@ class BackgroundProcessTests(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(calls, ["upbit", "dashboard"])
 
+    def test_stop_all_respects_enabled_exchanges(self):
+        """ENABLED_EXCHANGES=upbit 설정 시 all 종료가 대시보드와 업비트만 대상으로 하는지 검증"""
+        with patch.dict(os.environ, {"ENABLED_EXCHANGES": "upbit"}):
+            calls = []
+            original_stop = process_manager.stop_action
+
+            def fake_stop(exchange="upbit"):
+                if exchange == "all":
+                    return original_stop("all")
+                calls.append(exchange)
+
+            with patch.object(process_manager, "stop_action", side_effect=fake_stop):
+                original_stop("all")
+            self.assertEqual(calls, ["dashboard", "upbit"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -233,7 +233,7 @@ def _write_pid_file(path: str, pid: int, exchange: str) -> None:
     os.replace(temporary_path, path)
 
 
-def find_bot_processes(exchange: str = "bithumb") -> list[str]:
+def find_bot_processes(exchange: str = "upbit") -> list[str]:
     """PID 파일, 워치독 소유자 파일, 하트비트로 관리되는 워치독 및 봇 PID를 반환한다."""
     ex = exchange.lower()
     if ex == "dashboard":
@@ -286,7 +286,7 @@ def inspect_runtime_status(exchange: str, *, now: float | None = None) -> dict[s
     }
 
 
-def status_action(exchange: str = "bithumb"):
+def status_action(exchange: str = "upbit"):
     ex = exchange.lower()
     if ex == "all":
         for active_ex in get_enabled_exchanges():
@@ -521,12 +521,12 @@ def _wait_for_db_unlocked(exchange: str, timeout: float = 12.0) -> bool:
     return False
 
 
-def stop_action(exchange: str = "bithumb"):
+def stop_action(exchange: str = "upbit"):
     ex = exchange.lower()
     if ex == "all":
         stop_action("dashboard")
-        stop_action("bithumb")
-        stop_action("upbit")
+        for active_ex in get_enabled_exchanges():
+            stop_action(active_ex)
         return
 
     if ex == "dashboard":
@@ -656,7 +656,7 @@ def stop_action(exchange: str = "bithumb"):
     time.sleep(1)
 
 
-def logs_action(exchange: str = "bithumb"):
+def logs_action(exchange: str = "upbit"):
     ex_name = "업비트 (Upbit)" if exchange.lower() == "upbit" else "빗썸 (Bithumb)"
     log_filename = "trading_upbit.log" if exchange.lower() == "upbit" else "trading.log"
     log_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
@@ -720,7 +720,7 @@ def _spawn_background_process(python_exe: str, script_path: str, cwd: str) -> in
         return None
 
 
-def start_action(exchange: str = "bithumb", background: bool = True) -> bool:
+def start_action(exchange: str = "upbit", background: bool = True) -> bool:
     """프로세스 안전 시작 (bithumb | upbit | dashboard | all)"""
     ex = exchange.lower()
     if ex == "all":
@@ -849,7 +849,8 @@ def main():
     else:
         action = first if first else "status"
         if not exchange:
-            exchange = "bithumb"
+            enabled = get_enabled_exchanges()
+            exchange = enabled[0] if enabled else "upbit"
 
     is_bg = not args.foreground
 

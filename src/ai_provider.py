@@ -835,10 +835,7 @@ class BaseGeminiProvider:
     # 거시 레짐은 503·타임아웃 빈발 모델(gemini-4-hydrogen)을 후순위로 내려 3.8-flash 계열과 Flash-Lite 폴백 도달률을 높인다.
     MACRO_FALLBACK_MODELS = [
         "gemini-3.8-flash",
-        "gemini-3.7-flash",
         "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-3-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
         "gemini-4-hydrogen",
@@ -846,10 +843,7 @@ class BaseGeminiProvider:
     BRIEFING_FALLBACK_MODELS = [
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
-        "gemini-3.7-flash",
         "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-3-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
     ]
@@ -938,6 +932,23 @@ class BaseGeminiProvider:
             self.exchange, model, reason, remaining,
         )
 
+    def _register_unsupported_model_404(self, model: str) -> None:
+        """HTTP 404(미지원/종료 모델) 발생 시 24시간 쿨다운 및 동적 라우터 블랙리스트에 즉시 등록합니다."""
+        duration_sec = 86400.0
+        self.set_model_cooldown(
+            model, duration_sec=duration_sec,
+            reason="HTTP 404 미지원/종료 모델",
+        )
+        try:
+            from gemini_analyzer import GeminiAnalyzer
+            expire_at = time.time() + duration_sec
+            with GeminiAnalyzer._CLASS_LOCK:
+                prev_exp = GeminiAnalyzer._MODEL_BLACKLIST.get(model, 0.0)
+                if expire_at > prev_exp:
+                    GeminiAnalyzer._MODEL_BLACKLIST[model] = expire_at
+        except Exception:
+            pass
+
     def clear_model_cooldown(self, model: str) -> None:
         """지정된 모델의 쿨다운을 거래소 캐시 및 GeminiAnalyzer에서 해제합니다."""
         with self._COOLDOWN_LOCK:
@@ -981,7 +992,7 @@ class BaseGeminiProvider:
         elif self.exchange == "bithumb":
             stat = AIProviderTelemetry.get_model_stat(self.name, self.exchange, model)
             calls = stat.get("calls", 0)
-            limit = 500 if "flash-lite" in model else (20 if "-flash" in model else 0)
+            limit = 500 if "flash-lite" in model else (20 if ("-flash" in model or "hydrogen" in model) else 0)
             if limit > 0:
                 threshold = min(limit, max(int(limit * 0.95) + 1, int(limit * 0.98))) if for_emergency_exit else int(limit * 0.95)
                 if calls >= threshold:
@@ -1282,10 +1293,7 @@ class BaseGeminiProvider:
                             reason=f"HTTP {status_code} 서버 일시 장애 ({error_code or 'UNAVAILABLE'})",
                         )
                     elif status_code == 404:
-                        self.set_model_cooldown(
-                            model, duration_sec=1800.0,
-                            reason="HTTP 404 미지원/종료 모델",
-                        )
+                        self._register_unsupported_model_404(model)
                     last_result = ProviderResult(None, model, error_kind, status_code, error_code)
                     failed_models.append(model)
                     continue
@@ -1414,10 +1422,7 @@ class BaseGeminiProvider:
                             reason=f"HTTP {status_code} 서버 일시 장애 ({error_code or 'UNAVAILABLE'})",
                         )
                     elif status_code == 404:
-                        self.set_model_cooldown(
-                            model, duration_sec=1800.0,
-                            reason="HTTP 404 미지원/종료 모델",
-                        )
+                        self._register_unsupported_model_404(model)
                     last_error = error_kind
                     last_status_code = status_code
                     last_error_code = error_code
@@ -1463,7 +1468,7 @@ class GeminiProvider(BaseGeminiProvider):
 업비트에서 제공한 데이터만 사용하고 빗썸·다른 거래소 데이터, API 키, 계좌, 주문 상태를 절대로 혼합하지 마세요. 제공된 수치 외에는 추측하지 마세요.
 ACK는 체결이 아닙니다. REST 또는 Private WebSocket의 확정 체결 전에는 포지션·손익·쿨다운·주문 완료를 단정하지 마세요.
 불확실하거나 데이터가 누락·모순되면 BUY가 아닌 HOLD를 선택하세요. 주문 실행·취소·체결 확정 권한은 없습니다.
-현재 레짐, 후보 경로(SCALP, SWING, MOMENTUM_BREAKOUT, RECOVERY_REBOUND, NEW_LISTING, SHAKEOUT_SWEEP), RS 주도주(RS >= +2.0%) 특례 규정, 신규상장 정책과 안전 차단 조건을 준수하세요. 10% 이상 급등한 종목은 절대로 추격 매수하지 않으며(상투 금지), 오르기 전 수렴(횡보) 구간이나 전저점 확실한 지지, 1차 파동 후 눌림목(Pullback) 구간에서만 선취매(바닥 매수)를 승인하세요. 모멘텀 돌파라도 급등 초입에서만 접근하며, 볼린저밴드 과열 시 즉시 배제합니다. BUY 승인 시 진입가(ENTRY_PRICE)는 현재가 추격을 지양하고 5분봉 VWAP, MA20 또는 전저점 지지선 부근의 저점 눌림목 지정가(현재가 이하)로 산출하여 안전마진을 확보하세요. 알트코인은 비트코인 급락(CRASH)이 아닌 이상 자체 수급(호가 잔량비 >= 0.95, 약세장 >= 1.00, 비메이저 ATR% >= 0.25%)이 양호하고 손익비가 확보되면 5분봉 지지선 안착을 확인하여 독립적으로 매수를 승인하되, 폭락(CRASH)에서는 신규 진입을 제안하지 마세요. 스크리너 단계 신규상장 사전 필터로 `classify_listing_maturity()` + `is_new_listing_eligible()` SSOT에 따라 자격 미충족 NEW_LISTING 후보는 AI 입력 전에 제외됩니다.
+현재 레짐, 후보 경로(SCALP, SWING, MOMENTUM_BREAKOUT, RECOVERY_REBOUND, NEW_LISTING, SHAKEOUT_SWEEP), RS 주도주(RS >= +2.0%) 특례 규정, 신규상장 정책과 안전 차단 조건을 준수하세요. 당일 과열 상투(일반 모멘텀 +8.0% 초과, RS 주도주 +15.0% 초과)의 무리한 추격 매수는 지양하고, 수렴 돌파 초입이나 전저점 지지, 1차 파동 후 눌림목(Pullback) 및 거래량이 동반된 추세추종 러너 구간에서 승인하세요. 볼린저밴드 극단적 과열 및 윗꼬리 매도벽 덤핑 시에는 배제합니다. BUY 승인 시 진입가(ENTRY_PRICE)는 현재가 추격을 지양하고 5분봉 VWAP, MA20 또는 전저점 지지선 부근의 저점 눌림목 지정가(현재가 이하)로 산출하여 안전마진을 확보하세요. 알트코인은 비트코인 급락(CRASH)이 아닌 이상 자체 수급(호가 잔량비 >= 0.95, 약세장 >= 1.00, 비메이저 ATR% >= 0.25%)이 양호하고 손익비가 확보되면 5분봉 지지선 안착을 확인하여 독립적으로 매수를 승인하되, 폭락(CRASH)에서는 신규 진입을 제안하지 마세요. 스크리너 단계 신규상장 사전 필터로 `classify_listing_maturity()` + `is_new_listing_eligible()` SSOT에 따라 자격 미충족 NEW_LISTING 후보는 AI 입력 전에 제외됩니다.
 API 키, 시크릿, 토큰, 계좌 또는 주문 식별자를 요구·출력·재현하지 마세요. JSON 요청에는 마크다운 없는 유효 JSON만 반환하고, 모든 설명 텍스트는 자연스러운 한국어로만 작성하세요."""
 
     # 텍스트 시황 브리핑 전용 지침 (거래소 격리·제공 데이터만 사용·ACK 비체결·불확실 신규 BUY 금지·비밀정보 비출력 원칙 준수)
@@ -1511,7 +1516,7 @@ class BithumbGeminiProvider(BaseGeminiProvider):
 빗썸에서 제공한 데이터만 사용하고 업비트·다른 거래소 데이터, API 키, 계좌, 주문 상태를 절대로 혼합하지 마세요. 제공된 수치 외에는 추측하지 마세요.
 ACK는 체결이 아닙니다. REST 또는 Private WebSocket의 확정 체결 전에는 포지션·손익·쿨다운·주문 완료를 단정하지 마세요.
 불확실하거나 데이터가 누락·모순되면 BUY가 아닌 HOLD를 선택하세요. 주문 실행·취소·체결 확정 권한은 없습니다.
-현재 레짐, 후보 경로(SCALP, SWING, MOMENTUM_BREAKOUT, RECOVERY_REBOUND, NEW_LISTING, SHAKEOUT_SWEEP), RS 주도주(RS >= +2.0%) 특례 규정, 신규상장 정책과 안전 차단 조건을 준수하세요. 10% 이상 급등한 종목은 절대로 추격 매수하지 않으며(상투 금지), 오르기 전 수렴(횡보) 구간이나 전저점 확실한 지지, 1차 파동 후 눌림목(Pullback) 구간에서만 선취매(바닥 매수)를 승인하세요. 모멘텀 돌파라도 급등 초입에서만 접근하며, 볼린저밴드 과열 시 즉시 배제합니다. BUY 승인 시 진입가(ENTRY_PRICE)는 현재가 추격을 지양하고 5분봉 VWAP, MA20 또는 전저점 지지선 부근의 저점 눌림목 지정가(현재가 이하)로 산출하여 안전마진을 확보하세요. 1시간봉 EMA20 대비 과도하게 이탈한 역추세 하락 종목은 배제하고, 단가 10원 미만 초저가 코인은 실질 BEP 완충 마진(+0.55% 이상)을 확인하세요. 알트코인은 비트코인 급락(CRASH)이 아닌 이상 자체 수급(호가 잔량비 >= 0.95, 약세장 >= 1.00, 비메이저 ATR% >= 0.25%)이 양호하고 손익비가 확보되면 5분봉 지지선 안착을 확인하여 독립적으로 매수를 승인하되, 폭락(CRASH)에서는 신규 진입을 제안하지 마세요. 스크리너 단계 신규상장 사전 필터로 `classify_listing_maturity()` + `is_new_listing_eligible()` SSOT에 따라 자격 미충족 NEW_LISTING 후보는 AI 입력 전에 제외됩니다.
+현재 레짐, 후보 경로(SCALP, SWING, MOMENTUM_BREAKOUT, RECOVERY_REBOUND, NEW_LISTING, SHAKEOUT_SWEEP), RS 주도주(RS >= +2.0%) 특례 규정, 신규상장 정책과 안전 차단 조건을 준수하세요. 당일 과열 상투(일반 모멘텀 +8.0% 초과, RS 주도주 +15.0% 초과)의 무리한 추격 매수는 지양하고, 수렴 돌파 초입이나 전저점 지지, 1차 파동 후 눌림목(Pullback) 및 거래량이 동반된 추세추종 러너 구간에서 승인하세요. 볼린저밴드 극단적 과열 및 윗꼬리 매도벽 덤핑 시에는 배제합니다. BUY 승인 시 진입가(ENTRY_PRICE)는 현재가 추격을 지양하고 5분봉 VWAP, MA20 또는 전저점 지지선 부근의 저점 눌림목 지정가(현재가 이하)로 산출하여 안전마진을 확보하세요. 1시간봉 EMA20 대비 과도하게 이탈한 역추세 하락 종목은 배제하고, 단가 10원 미만 초저가 코인은 실질 BEP 완충 마진(+0.55% 이상)을 확인하세요. 알트코인은 비트코인 급락(CRASH)이 아닌 이상 자체 수급(호가 잔량비 >= 0.95, 약세장 >= 1.00, 비메이저 ATR% >= 0.25%)이 양호하고 손익비가 확보되면 5분봉 지지선 안착을 확인하여 독립적으로 매수를 승인하되, 폭락(CRASH)에서는 신규 진입을 제안하지 마세요. 스크리너 단계 신규상장 사전 필터로 `classify_listing_maturity()` + `is_new_listing_eligible()` SSOT에 따라 자격 미충족 NEW_LISTING 후보는 AI 입력 전에 제외됩니다.
 API 키, 시크릿, 토큰, 계좌 또는 주문 식별자를 요구·출력·재현하지 마세요. JSON 요청에는 마크다운 없는 유효 JSON만 반환하고, 모든 설명 텍스트는 자연스러운 한국어로만 작성하세요."""
 
     # 텍스트 시황 브리핑 전용 지침 (거래소 격리·제공 데이터만 사용·ACK 비체결·불확실 신규 BUY 금지·비밀정보 비출력 원칙 준수)

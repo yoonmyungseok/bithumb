@@ -27,13 +27,30 @@ load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 from src.analysis_24h_generator import Analysis24hGenerator
 
 
+def _resolve_exchange_scope(raw_exchange: str | None) -> str:
+    """CLI 인자가 없으면 ENABLED_EXCHANGES 환경변수를 기준으로 거래소 범위를 결정한다."""
+    if raw_exchange:
+        return raw_exchange
+    raw_env = str(os.getenv("ENABLED_EXCHANGES", "") or "").strip()
+    if not raw_env:
+        return "all"
+    parsed: list[str] = []
+    for token in raw_env.split(","):
+        ex = token.strip().lower()
+        if ex in ("upbit", "bithumb") and ex not in parsed:
+            parsed.append(ex)
+    if len(parsed) == 1:
+        return parsed[0]
+    return "all"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="수동 매수 종목 24시간 Groq 분석 보고서 생성 도구")
     parser.add_argument(
         "--exchange",
         choices=["upbit", "bithumb", "all"],
-        default="all",
-        help="대상 거래소 범위 (기본: all)",
+        default=None,
+        help="대상 거래소 범위 (미지정 시 ENABLED_EXCHANGES 환경변수 기준)",
     )
     parser.add_argument(
         "--symbol",
@@ -68,8 +85,9 @@ def main() -> int:
         handlers=[logging.StreamHandler(sys.stdout)],
     )
 
+    exchange_scope = _resolve_exchange_scope(args.exchange)
     generator = Analysis24hGenerator(
-        exchange_scope=args.exchange,
+        exchange_scope=exchange_scope,
         output_dir=args.output_dir,
         min_eval_krw=args.min_eval,
     )
