@@ -208,6 +208,7 @@ class MarketIntelligenceService:
                 prompt,
                 schema=MARKET_INTELLIGENCE_SCHEMA,
                 timeout=7.0,
+                task="market_intelligence",
             )
 
             if result.success and isinstance(result.value, dict):

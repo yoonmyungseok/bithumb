@@ -336,6 +336,44 @@ class DailyQuantReportGenerator:
 
         return None, "GEMINI_FLASH_FAILED"
 
+    def _record_groq_telemetry(
+        self,
+        *,
+        model: str,
+        success: bool,
+        latency_sec: float,
+        error_kind: str = "",
+        status_code: int | None = None,
+        usage: dict[str, Any] | None = None,
+    ) -> None:
+        """일일 퀀트 리포트의 Groq 폴백 호출을 텔레메트리에 기록한다."""
+        try:
+            try:
+                from groq_telemetry import GroqTelemetry
+            except ImportError:
+                from src.groq_telemetry import GroqTelemetry
+            scope = "upbit" if "upbit" in self.enabled_exchanges else (
+                self.enabled_exchanges[0] if self.enabled_exchanges else "upbit"
+            )
+            u = usage if isinstance(usage, dict) else {}
+            p_tok = int(u.get("prompt_tokens", 0) or 0)
+            c_tok = int(u.get("completion_tokens", 0) or 0)
+            t_tok = int(u.get("total_tokens", 0) or (p_tok + c_tok))
+            GroqTelemetry.record_call(
+                exchange_scope=scope,
+                model=model,
+                success=success,
+                latency_sec=latency_sec,
+                task="daily_report",
+                error_kind=error_kind,
+                status_code=status_code,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=t_tok,
+            )
+        except Exception:
+            pass
+
     def _call_groq(self, prompt: str, timeout: float = 15.0) -> tuple[str | None, str]:
         """Gemini 실패 시 Groq 초저지연 LLM 폴백 호출."""
         if not self._groq_api_key:
@@ -346,6 +384,7 @@ class DailyQuantReportGenerator:
             "Content-Type": "application/json",
         }
         for model in GROQ_CANDIDATE_MODELS:
+            start_ts = time.time()
             try:
                 resp = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
@@ -361,15 +400,49 @@ class DailyQuantReportGenerator:
                     },
                     timeout=timeout,
                 )
+                latency = time.time() - start_ts
                 if resp.status_code == 200:
                     data = resp.json()
+                    usage = data.get("usage")
                     choices = data.get("choices", [])
                     if choices:
                         content = choices[0].get("message", {}).get("content", "").strip()
                         if len(content) >= 200:
+                            self._record_groq_telemetry(
+                                model=model,
+                                success=True,
+                                latency_sec=latency,
+                                status_code=200,
+                                usage=usage,
+                            )
                             return content, model
+                    self._record_groq_telemetry(
+                        model=model,
+                        success=False,
+                        latency_sec=latency,
+                        error_kind="EMPTY_OR_SHORT_CONTENT",
+                        status_code=200,
+                        usage=usage,
+                    )
+                else:
+                    err_kind = "RATE_LIMIT_EXCEEDED" if resp.status_code == 429 else (
+                        "MODEL_NOT_FOUND" if resp.status_code == 404 else f"HTTP_{resp.status_code}"
+                    )
+                    self._record_groq_telemetry(
+                        model=model,
+                        success=False,
+                        latency_sec=latency,
+                        error_kind=err_kind,
+                        status_code=resp.status_code,
+                    )
                 logger.info(f"[Groq 폴백] 모델 {model} 실패(HTTP {resp.status_code}) -> 다음 모델 시도")
             except Exception as e:
+                self._record_groq_telemetry(
+                    model=model,
+                    success=False,
+                    latency_sec=time.time() - start_ts,
+                    error_kind="NETWORK_ERROR",
+                )
                 logger.info(f"[Groq 폴백] 모델 {model} 예외: {e}")
                 continue
 

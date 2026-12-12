@@ -7,6 +7,7 @@ from typing import Any, Callable
 from ai_provider import AIProviderTelemetry
 from confirmed_fill_performance import build_confirmed_fill_report
 from gemini_telemetry import GeminiTelemetry
+from groq_telemetry import GroqTelemetry
 from market_intelligence import MarketIntelligenceService
 from operational_quality import build_slippage_enforcement_readiness
 from order_safety import OrderJournal, SafeOrderExecutor
@@ -620,6 +621,7 @@ class BotController:
             # 7. API 일일 사용량 및 텔레메트리
             exchange_telemetry = bithumb.get_telemetry() if hasattr(bithumb, "get_telemetry") else {}
             ai_telemetry = self._get_ai_telemetry()
+            groq_telemetry = self._get_groq_telemetry()
 
             # 8. 거시 시장 인텔리전스 (Groq AI) 실시간 캐시 (15분 주기 유효 데이터)
             scope = (
@@ -732,6 +734,7 @@ class BotController:
                     # 기존 API 키와 응답 구조를 유지하면서 거래소별 Gemini 계측을 각자 노출한다.
                     "gemini": ai_telemetry,
                     "ai_provider": ai_telemetry,
+                    "groq": groq_telemetry,
                 },
             }
             self._last_dashboard_fetch_ts = time.monotonic()
@@ -930,6 +933,7 @@ class BotController:
             data_dir=data_dir,
         )
         ai_stats = self._get_ai_telemetry()
+        groq_stats = self._get_groq_telemetry()
         exchange_obj = self.get_exchange() if hasattr(self, "get_exchange") else None
         exchange_stats = exchange_obj.get_telemetry() if hasattr(exchange_obj, "get_telemetry") else {}
 
@@ -960,10 +964,12 @@ class BotController:
             "exchange_telemetry": exchange_stats,
             "gemini_telemetry": ai_stats,
             "ai_provider_telemetry": ai_stats,
+            "groq_telemetry": groq_stats,
             "api_usage": {
                 "exchange": exchange_stats,
                 "gemini": ai_stats,
                 "ai_provider": ai_stats,
+                "groq": groq_stats,
             },
             "slippage_enforcement": slippage_readiness.to_dict(),
             "new_listing_markets": new_listing_markets,
@@ -1051,3 +1057,8 @@ class BotController:
         if "빗썸" in self.exchange_name:
             return AIProviderTelemetry.snapshot("bithumb")
         return GeminiTelemetry.snapshot().to_dict()
+
+    def _get_groq_telemetry(self) -> dict[str, Any]:
+        """거래소 스코프별로 격리된 Groq 일일 텔레메트리 스냅샷을 반환합니다."""
+        scope = "bithumb" if "빗썸" in self.exchange_name else "upbit"
+        return GroqTelemetry.snapshot(scope)

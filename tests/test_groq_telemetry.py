@@ -1,0 +1,125 @@
+"""GroqTelemetry 일일 누적, 토큰 파싱, 거래소 격리 및 대시보드 연동 단위 테스트."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC_DIR = os.path.join(PROJECT_ROOT, "src")
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
+
+from groq_provider import GroqProvider
+from groq_telemetry import GroqTelemetry
+
+
+class TestGroqTelemetry(unittest.TestCase):
+    """GroqTelemetry의 스코프 격리, 토큰 집계, 영속화 및 롤오버를 검증한다."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.upbit_path = os.path.join(self.tmpdir.name, "upbit_groq.json")
+        self.bithumb_path = os.path.join(self.tmpdir.name, "bithumb_groq.json")
+        GroqTelemetry.reset_for_tests("upbit", storage_path=self.upbit_path)
+        GroqTelemetry.reset_for_tests("bithumb", storage_path=self.bithumb_path)
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def test_scope_isolation_and_persistence(self) -> None:
+        """업비트와 빗썸의 Groq 호출·토큰 통계가 서로 섞이지 않고 파일로 영속화된다."""
+        GroqTelemetry.record_call(
+            exchange_scope="upbit",
+            model="openai/gpt-oss-120b",
+            success=True,
+            latency_sec=0.45,
+            task="market_intelligence",
+            status_code=200,
+            prompt_tokens=300,
+            completion_tokens=120,
+            total_tokens=420,
+        )
+        GroqTelemetry.record_call(
+            exchange_scope="bithumb",
+            model="qwen/qwen3.8-27b",
+            success=False,
+            latency_sec=1.2,
+            task="analysis_24h",
+            error_kind="RATE_LIMIT_EXCEEDED",
+            status_code=429,
+        )
+
+        up_snap = GroqTelemetry.snapshot("upbit")
+        bt_snap = GroqTelemetry.snapshot("bithumb")
+
+        self.assertEqual(up_snap["total_calls"], 1)
+        self.assertEqual(up_snap["success_calls"], 1)
+        self.assertEqual(up_snap["failed_calls"], 0)
+        self.assertEqual(up_snap["total_tokens"], 420)
+        self.assertEqual(up_snap["models"]["openai/gpt-oss-120b"]["total_tokens"], 420)
+        self.assertEqual(up_snap["by_task"]["market_intelligence"]["calls"], 1)
+
+        self.assertEqual(bt_snap["total_calls"], 1)
+        self.assertEqual(bt_snap["success_calls"], 0)
+        self.assertEqual(bt_snap["failed_calls"], 1)
+        self.assertEqual(bt_snap["rate_limited"], 1)
+        self.assertEqual(bt_snap["last_error"], "RATE_LIMIT_EXCEEDED")
+
+        # 디스크 재적재 후에도 누적 유지 확인
+        GroqTelemetry.configure_storage("upbit", self.upbit_path, reset_memory=True)
+        reloaded = GroqTelemetry.snapshot("upbit", refresh_from_disk=False)
+        self.assertEqual(reloaded["total_calls"], 1)
+        self.assertEqual(reloaded["total_tokens"], 420)
+
+    def test_groq_provider_records_tokens_and_errors(self) -> None:
+        """GroqProvider 호출 시 성공 토큰과 429 폴백 오류가 GroqTelemetry에 기록된다."""
+        provider = GroqProvider(api_key="dummy-groq-key", exchange_scope="upbit")
+
+        resp_429 = MagicMock()
+        resp_429.status_code = 429
+
+        resp_200 = MagicMock()
+        resp_200.status_code = 200
+        resp_200.json.return_value = {
+            "choices": [{"message": {"content": '{"regime": "NORMAL"}'}}],
+            "usage": {"prompt_tokens": 150, "completion_tokens": 50, "total_tokens": 200},
+        }
+
+        with patch("groq_provider.requests.post", side_effect=[resp_429, resp_200]):
+            result = provider.complete_json("테스트 프롬프트", task="market_intelligence")
+
+        self.assertTrue(result.success)
+        snap = GroqTelemetry.snapshot("upbit")
+        self.assertEqual(snap["total_calls"], 2)
+        self.assertEqual(snap["success_calls"], 1)
+        self.assertEqual(snap["failed_calls"], 1)
+        self.assertEqual(snap["rate_limited"], 1)
+        self.assertEqual(snap["total_tokens"], 200)
+        self.assertEqual(snap["last_error"], "")
+
+    def test_utc_date_rollover_resets_counters(self) -> None:
+        """UTC 기준 날짜가 바뀌면 일일 호출·토큰 카운터가 초기화된다."""
+        with patch("groq_telemetry.get_groq_quota_date_str", return_value="2026-12-11"):
+            GroqTelemetry.reset_for_tests("upbit", storage_path=self.upbit_path)
+            GroqTelemetry.record_call(
+                exchange_scope="upbit",
+                model="openai/gpt-oss-120b",
+                success=True,
+                latency_sec=0.3,
+                total_tokens=500,
+            )
+            self.assertEqual(GroqTelemetry.snapshot("upbit")["total_tokens"], 500)
+
+        with patch("groq_telemetry.get_groq_quota_date_str", return_value="2026-12-12"):
+            snap = GroqTelemetry.snapshot("upbit")
+            self.assertEqual(snap["quota_date"], "2026-12-12")
+            self.assertEqual(snap["total_calls"], 0)
+            self.assertEqual(snap["total_tokens"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

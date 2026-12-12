@@ -828,6 +828,8 @@ class UnifiedDashboardServer:
                 "gemini_bithumb": {},
                 "gemini_upbit": {},
                 "ai_provider_bithumb": {},
+                "groq": {},
+                "groq_upbit": {},
             },
             "market_intelligence": fb_mi,
             "market_intelligence_bithumb": fb_mi if exchange_name == "bithumb" else {},
@@ -1292,6 +1294,12 @@ class UnifiedDashboardServer:
                 "upbit": upbit_data.get("api_usage", {}).get("exchange", {}),
                 "gemini_bithumb": bithumb_data.get("api_usage", {}).get("gemini", {}),
                 "gemini_upbit": upbit_data.get("api_usage", {}).get("gemini", {}),
+                "groq_upbit": upbit_data.get("api_usage", {}).get("groq", {}),
+                "groq": (
+                    upbit_data.get("api_usage", {}).get("groq")
+                    or bithumb_data.get("api_usage", {}).get("groq")
+                    or {}
+                ),
                 # 기존 Gemini API 키는 유지하고 빗썸 Provider 계측만 표시 전용으로 추가한다.
                 "ai_provider_bithumb": bithumb_data.get("api_usage", {}).get("ai_provider", {}),
                 "gemini": {

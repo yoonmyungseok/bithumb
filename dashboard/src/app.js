@@ -1159,6 +1159,138 @@ import {
     if (combinedGemini && document.getElementById('gemini_api_calls_ratio')) {
       renderAiProviderCard('gemini', combinedGemini, 'bg-gradient-to-r from-purple-500 to-indigo-500');
     }
+
+    // 4. 업비트 Groq AI 카드 렌더링
+    const upGroqData = apiUsage.groq_upbit || (activeExchange === 'upbit' ? apiUsage.groq : null) || apiUsage.groq;
+    renderGroqUpbitCard(upGroqData);
+  }
+
+  function renderGroqUpbitCard(gData) {
+    gData = (gData && typeof gData === 'object') ? gData : {};
+    const configured = gData.configured !== false;
+    const totalCalls = Number(gData.total_calls || 0);
+    const successCalls = Number(gData.success_calls || 0);
+    const failedCalls = Number(gData.failed_calls || 0);
+    const rateLimited = Number(gData.rate_limited || 0);
+    const rpdLimit = Number(gData.quota_limit_rpd || 1000);
+    const rpdPct = rpdLimit > 0 ? Math.round((successCalls / rpdLimit) * 1000) / 10 : 0;
+
+    const totalTokens = Number(gData.total_tokens || 0);
+    const tpdLimit = Number(gData.quota_limit_tpd || 200000);
+    const tpdPct = tpdLimit > 0 ? Math.round((totalTokens / tpdLimit) * 1000) / 10 : 0;
+
+    const badgeEl = document.getElementById('groq_upbit_api_badge');
+    if (badgeEl) {
+      if (!configured) {
+        badgeEl.textContent = '키 미설정';
+        badgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-slate-300 border border-slate-600';
+      } else if (rateLimited > 0 || tpdPct >= 90 || rpdPct >= 90) {
+        badgeEl.textContent = rateLimited > 0 ? `429 주의 (${rateLimited}회)` : `${Math.max(rpdPct, tpdPct)}% 소진`;
+        badgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30';
+      } else if (failedCalls > 0 && gData.last_error) {
+        badgeEl.textContent = '최근 오류';
+        badgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+      } else {
+        badgeEl.textContent = `${tpdPct}% 토큰`;
+        badgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+      }
+    }
+
+    const callsRatioEl = document.getElementById('groq_upbit_calls_ratio');
+    if (callsRatioEl) {
+      callsRatioEl.textContent = failedCalls > 0
+        ? `${successCalls.toLocaleString()} / ${rpdLimit.toLocaleString()}회 (총 ${totalCalls.toLocaleString()}회)`
+        : `${successCalls.toLocaleString()} / ${rpdLimit.toLocaleString()}회`;
+    }
+    const rpdBarEl = document.getElementById('groq_upbit_rpd_bar');
+    if (rpdBarEl) {
+      const clampRpd = Math.min(100, Math.max(0, rpdPct));
+      rpdBarEl.style.width = `${clampRpd}%`;
+      rpdBarEl.className = clampRpd >= 90
+        ? 'bg-rose-500 h-1.5 rounded-full transition-all duration-500'
+        : 'bg-gradient-to-r from-amber-400 to-orange-500 h-1.5 rounded-full transition-all duration-500';
+    }
+
+    const tokensRatioEl = document.getElementById('groq_upbit_tokens_ratio');
+    if (tokensRatioEl) {
+      tokensRatioEl.textContent = `${totalTokens.toLocaleString()} / ${tpdLimit.toLocaleString()}`;
+    }
+    const tpdBarEl = document.getElementById('groq_upbit_tpd_bar');
+    if (tpdBarEl) {
+      const clampTpd = Math.min(100, Math.max(0, tpdPct));
+      tpdBarEl.style.width = `${clampTpd}%`;
+      tpdBarEl.className = clampTpd >= 90
+        ? 'bg-rose-500 h-1.5 rounded-full transition-all duration-500'
+        : 'bg-gradient-to-r from-cyan-400 to-emerald-500 h-1.5 rounded-full transition-all duration-500';
+    }
+
+    const modelsEl = document.getElementById('groq_upbit_models_list');
+    if (modelsEl) {
+      const modelsObj = (gData.models && typeof gData.models === 'object') ? gData.models : {};
+      const rows = Object.entries(modelsObj)
+        .filter(([, st]) => Number(st?.calls || 0) > 0)
+        .sort(([, a], [, b]) => Number(b?.calls || 0) - Number(a?.calls || 0));
+      modelsEl.replaceChildren();
+      if (!rows.length) {
+        const emptyRow = document.createElement('div');
+        emptyRow.className = 'text-slate-400';
+        emptyRow.textContent = '⚡ 모델 호출 기록 없음';
+        modelsEl.appendChild(emptyRow);
+      } else {
+        rows.forEach(([modelId, st]) => {
+          const row = document.createElement('div');
+          const label = document.createElement('div');
+          const nameSpan = document.createElement('span');
+          const statSpan = document.createElement('span');
+          row.className = 'space-y-1';
+          label.className = 'flex justify-between gap-2 text-slate-400';
+          nameSpan.className = 'min-w-0 truncate font-medium text-amber-300/90';
+          nameSpan.textContent = `⚡ ${modelId}`;
+          statSpan.className = 'shrink-0 font-medium text-slate-300';
+          const mSucc = Number(st.success || 0);
+          const mErr = Number(st.errors || 0);
+          const mTok = Number(st.total_tokens || 0);
+          statSpan.textContent = mErr > 0
+            ? `${mSucc.toLocaleString()}회 · ${mTok.toLocaleString()} tok (오류 ${mErr.toLocaleString()})`
+            : `${mSucc.toLocaleString()}회 · ${mTok.toLocaleString()} tok`;
+          label.append(nameSpan, statSpan);
+          row.appendChild(label);
+          modelsEl.appendChild(row);
+        });
+      }
+    }
+
+    const countsEl = document.getElementById('groq_upbit_status_counts');
+    if (countsEl) {
+      countsEl.textContent = `${successCalls.toLocaleString()} / ${failedCalls.toLocaleString()} · 429: ${rateLimited.toLocaleString()}회`;
+      countsEl.className = rateLimited > 0 ? 'font-medium text-rose-400' : 'font-medium text-slate-300';
+    }
+
+    const latEl = document.getElementById('groq_upbit_latency');
+    if (latEl) {
+      const avgLat = Number(gData.avg_latency_sec || 0);
+      const lastLat = Number(gData.last_latency_sec || 0);
+      latEl.textContent = totalCalls > 0 ? `${avgLat.toFixed(2)}s / ${lastLat.toFixed(2)}s` : '- / -';
+    }
+
+    const resetEl = document.getElementById('groq_upbit_api_reset');
+    if (resetEl) {
+      const resetInfo = gData.reset_info || {};
+      const timeKst = resetInfo.reset_time_kst || '09:00 KST';
+      const remStr = resetInfo.remaining_str ? ` (${resetInfo.remaining_str})` : '';
+      resetEl.textContent = `${timeKst}${remStr}`;
+    }
+
+    const lastEl = document.getElementById('groq_upbit_api_last');
+    if (lastEl) {
+      if (gData.last_error) {
+        lastEl.textContent = `${gData.last_event || gData.last_error}`;
+        lastEl.className = 'font-medium truncate max-w-[180px] text-rose-400';
+      } else {
+        lastEl.textContent = gData.last_event || '-';
+        lastEl.className = 'font-medium truncate max-w-[180px] text-slate-400';
+      }
+    }
   }
 
   // 로컬 LLM(Ollama) 일일 사용량 및 모니터링 패널 렌더링
@@ -1683,6 +1815,7 @@ import {
     const cardBithumbGemini = document.getElementById('api_card_gemini_bithumb');
     const cardUpbit = document.getElementById('api_card_upbit');
     const cardUpbitGemini = document.getElementById('api_card_gemini_upbit');
+    const cardUpbitGroq = document.getElementById('api_card_groq_upbit');
     const showBt = state.enabledExchanges.includes('bithumb');
     const showUp = state.enabledExchanges.includes('upbit');
     const showBtCards = showBt && state.activeExchange !== 'upbit';
@@ -1691,6 +1824,7 @@ import {
     if (cardBithumbGemini) cardBithumbGemini.classList.toggle('hidden', !showBtCards);
     if (cardUpbit) cardUpbit.classList.toggle('hidden', !showUpCards);
     if (cardUpbitGemini) cardUpbitGemini.classList.toggle('hidden', !showUpCards);
+    if (cardUpbitGroq) cardUpbitGroq.classList.toggle('hidden', !showUpCards);
 
     const apiGrid = document.getElementById('api_cards_grid');
     if (apiGrid) {

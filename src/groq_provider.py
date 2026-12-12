@@ -16,6 +16,11 @@ from typing import Any
 
 import requests
 
+try:
+    from groq_telemetry import GroqTelemetry
+except ImportError:
+    from src.groq_telemetry import GroqTelemetry
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_GROQ_MODELS = [
@@ -119,6 +124,49 @@ class GroqProvider:
                     return False
         return True
 
+    @staticmethod
+    def _extract_usage_tokens(data: Any) -> tuple[int, int, int]:
+        """Groq 응답의 usage 객체에서 토큰 사용량을 안전하게 추출한다."""
+        if not isinstance(data, dict):
+            return 0, 0, 0
+        usage = data.get("usage")
+        if not isinstance(usage, dict):
+            return 0, 0, 0
+        p_tok = int(usage.get("prompt_tokens", 0) or 0)
+        c_tok = int(usage.get("completion_tokens", 0) or 0)
+        t_tok = int(usage.get("total_tokens", 0) or (p_tok + c_tok))
+        return max(0, p_tok), max(0, c_tok), max(0, t_tok)
+
+    def _record_telemetry(
+        self,
+        *,
+        model: str,
+        success: bool,
+        latency_sec: float,
+        task: str,
+        error_kind: str = "",
+        status_code: int | None = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+    ) -> None:
+        """일일 영속 텔레메트리에 호출 결과를 안전하게 기록한다."""
+        try:
+            GroqTelemetry.record_call(
+                exchange_scope=self.exchange_scope,
+                model=model,
+                success=success,
+                latency_sec=latency_sec,
+                task=task,
+                error_kind=error_kind,
+                status_code=status_code,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+            )
+        except Exception:
+            pass
+
     @property
     def is_available(self) -> bool:
         """API 키가 설정되어 호출 가능한 상태인지 확인합니다."""
@@ -132,6 +180,7 @@ class GroqProvider:
         models: list[str] | None = None,
         schema: dict[str, Any] | None = None,
         timeout: float | None = None,
+        task: str = "general",
     ) -> GroqResult:
         """JSON 모드로 Groq를 호출하고 파싱된 dict를 반환합니다."""
         if not self.is_available:
@@ -187,10 +236,19 @@ class GroqProvider:
 
                 if resp.status_code == 200:
                     data = resp.json()
+                    p_tok, c_tok, t_tok = self._extract_usage_tokens(data)
                     choices = data.get("choices", [])
                     if not choices:
                         last_error_kind = "EMPTY_CHOICES"
                         self.failed_calls += 1
+                        self._record_telemetry(
+                            model=model,
+                            success=False,
+                            latency_sec=latency,
+                            task=task,
+                            error_kind=last_error_kind,
+                            status_code=resp.status_code,
+                        )
                         continue
 
                     raw_content = choices[0].get("message", {}).get("content", "")
@@ -199,16 +257,48 @@ class GroqProvider:
                     except json.JSONDecodeError:
                         last_error_kind = "JSON_PARSE_ERROR"
                         self.failed_calls += 1
+                        self._record_telemetry(
+                            model=model,
+                            success=False,
+                            latency_sec=latency,
+                            task=task,
+                            error_kind=last_error_kind,
+                            status_code=resp.status_code,
+                            prompt_tokens=p_tok,
+                            completion_tokens=c_tok,
+                            total_tokens=t_tok,
+                        )
                         continue
 
                     # 스키마 필수 필드 및 타입/enum 검증 (제공된 경우)
                     if schema and not self._validate_schema(parsed_json, schema):
                         last_error_kind = "SCHEMA_VALIDATION_FAILED"
                         self.failed_calls += 1
+                        self._record_telemetry(
+                            model=model,
+                            success=False,
+                            latency_sec=latency,
+                            task=task,
+                            error_kind=last_error_kind,
+                            status_code=resp.status_code,
+                            prompt_tokens=p_tok,
+                            completion_tokens=c_tok,
+                            total_tokens=t_tok,
+                        )
                         continue
 
                     self.success_calls += 1
                     self.last_error = ""
+                    self._record_telemetry(
+                        model=model,
+                        success=True,
+                        latency_sec=latency,
+                        task=task,
+                        status_code=resp.status_code,
+                        prompt_tokens=p_tok,
+                        completion_tokens=c_tok,
+                        total_tokens=t_tok,
+                    )
                     return GroqResult(
                         value=parsed_json,
                         model=model,
@@ -237,14 +327,36 @@ class GroqProvider:
                     logger.warning(f"Groq API 오류 HTTP {resp.status_code}{err_detail} (모델: {model})")
 
                 self.failed_calls += 1
+                self._record_telemetry(
+                    model=model,
+                    success=False,
+                    latency_sec=latency,
+                    task=task,
+                    error_kind=last_error_kind,
+                    status_code=resp.status_code,
+                )
 
             except requests.Timeout:
                 last_error_kind = "TIMEOUT"
                 self.failed_calls += 1
+                self._record_telemetry(
+                    model=model,
+                    success=False,
+                    latency_sec=time.time() - start_ts,
+                    task=task,
+                    error_kind=last_error_kind,
+                )
                 logger.warning(f"Groq API 타임아웃 ({req_timeout}s, 모델: {model})")
             except Exception as exc:
                 last_error_kind = "NETWORK_ERROR"
                 self.failed_calls += 1
+                self._record_telemetry(
+                    model=model,
+                    success=False,
+                    latency_sec=time.time() - start_ts,
+                    task=task,
+                    error_kind=last_error_kind,
+                )
                 logger.warning(f"Groq API 호출 예외 ({model}): {exc}")
 
         self.last_error = last_error_kind
@@ -266,6 +378,7 @@ class GroqProvider:
         timeout: float | None = None,
         max_tokens: int = 4096,
         temperature: float = 0.3,
+        task: str = "general",
     ) -> GroqResult:
         """텍스트/마크다운 형식으로 Groq를 호출하고 결과 문자열을 반환합니다."""
         if not self.is_available:
@@ -320,20 +433,50 @@ class GroqProvider:
 
                 if resp.status_code == 200:
                     data = resp.json()
+                    p_tok, c_tok, t_tok = self._extract_usage_tokens(data)
                     choices = data.get("choices", [])
                     if not choices:
                         last_error_kind = "EMPTY_CHOICES"
                         self.failed_calls += 1
+                        self._record_telemetry(
+                            model=model,
+                            success=False,
+                            latency_sec=latency,
+                            task=task,
+                            error_kind=last_error_kind,
+                            status_code=resp.status_code,
+                        )
                         continue
 
                     raw_content = choices[0].get("message", {}).get("content", "")
                     if not raw_content or not raw_content.strip():
                         last_error_kind = "EMPTY_CONTENT"
                         self.failed_calls += 1
+                        self._record_telemetry(
+                            model=model,
+                            success=False,
+                            latency_sec=latency,
+                            task=task,
+                            error_kind=last_error_kind,
+                            status_code=resp.status_code,
+                            prompt_tokens=p_tok,
+                            completion_tokens=c_tok,
+                            total_tokens=t_tok,
+                        )
                         continue
 
                     self.success_calls += 1
                     self.last_error = ""
+                    self._record_telemetry(
+                        model=model,
+                        success=True,
+                        latency_sec=latency,
+                        task=task,
+                        status_code=resp.status_code,
+                        prompt_tokens=p_tok,
+                        completion_tokens=c_tok,
+                        total_tokens=t_tok,
+                    )
                     return GroqResult(
                         value=raw_content.strip(),
                         model=model,
@@ -360,14 +503,36 @@ class GroqProvider:
                     logger.warning(f"Groq API 오류 HTTP {resp.status_code}{err_detail} (모델: {model})")
 
                 self.failed_calls += 1
+                self._record_telemetry(
+                    model=model,
+                    success=False,
+                    latency_sec=latency,
+                    task=task,
+                    error_kind=last_error_kind,
+                    status_code=resp.status_code,
+                )
 
             except requests.Timeout:
                 last_error_kind = "TIMEOUT"
                 self.failed_calls += 1
+                self._record_telemetry(
+                    model=model,
+                    success=False,
+                    latency_sec=time.time() - start_ts,
+                    task=task,
+                    error_kind=last_error_kind,
+                )
                 logger.warning(f"Groq API 타임아웃 ({req_timeout}s, 모델: {model})")
             except Exception as exc:
                 last_error_kind = "NETWORK_ERROR"
                 self.failed_calls += 1
+                self._record_telemetry(
+                    model=model,
+                    success=False,
+                    latency_sec=time.time() - start_ts,
+                    task=task,
+                    error_kind=last_error_kind,
+                )
                 logger.warning(f"Groq API 호출 예외 ({model}): {exc}")
 
         self.last_error = last_error_kind

@@ -402,6 +402,57 @@
             </div>
           </div>
         </div>
+
+        <!-- 5. 업비트 Groq AI 카드 (단일 거래소 모드에서 하단 전체 폭 배치) -->
+        <div id="api_card_groq_upbit" class="md:col-span-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-between space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold text-amber-300 flex items-center gap-1.5">
+              <span>⚡</span><span id="upbit_groq_title">업비트 Groq AI</span>
+            </span>
+            <span id="groq_upbit_api_badge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+              대기 중
+            </span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <div class="flex justify-between items-baseline text-[11px]">
+                <span class="text-slate-400">일일 호출 (RPD 1,000 기준)</span>
+                <span id="groq_upbit_calls_ratio" class="text-slate-300 font-bold">0 / 1,000회</span>
+              </div>
+              <div class="w-full bg-slate-800 h-1.5 rounded-full mt-1 overflow-hidden">
+                <div id="groq_upbit_rpd_bar" class="bg-gradient-to-r from-amber-400 to-orange-500 h-1.5 rounded-full transition-all duration-500" style="width: 0%"></div>
+              </div>
+            </div>
+            <div>
+              <div class="flex justify-between items-baseline text-[11px]">
+                <span class="text-slate-400">일일 토큰 (TPD 200K 기준)</span>
+                <span id="groq_upbit_tokens_ratio" class="text-slate-300 font-bold">0 / 200,000</span>
+              </div>
+              <div class="w-full bg-slate-800 h-1.5 rounded-full mt-1 overflow-hidden">
+                <div id="groq_upbit_tpd_bar" class="bg-gradient-to-r from-cyan-400 to-emerald-500 h-1.5 rounded-full transition-all duration-500" style="width: 0%"></div>
+              </div>
+            </div>
+          </div>
+          <div id="groq_upbit_models_list" class="bg-slate-950/60 rounded-lg p-1.5 space-y-1 border border-slate-800/60 text-[10px]"></div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 pt-0.5 text-slate-300 text-[11px]">
+            <div class="flex justify-between">
+              <span class="text-slate-400">성공 / 실패 · 429:</span>
+              <span id="groq_upbit_status_counts" class="font-medium text-slate-300">0 / 0 · 429: 0회</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-slate-400">평균 / 최근 지연:</span>
+              <span id="groq_upbit_latency" class="font-medium text-slate-300">- / -</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-slate-400">쿼터 리셋(UTC):</span>
+              <span id="groq_upbit_api_reset" class="font-medium text-slate-400">09:00 KST</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-slate-400">최근 이벤트:</span>
+              <span id="groq_upbit_api_last" class="font-medium truncate max-w-[180px] text-slate-400">-</span>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 

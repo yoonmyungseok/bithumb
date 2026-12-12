@@ -483,6 +483,12 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertIn("mi.recommended_cash_ratio", app_js)
         self.assertIn("mi.market_summary", app_js)
 
+        # 업비트 중심 Groq AI 사용량 카드 UI 및 렌더 함수 검증
+        self.assertIn('id="api_card_groq_upbit"', html)
+        self.assertIn('id="groq_upbit_calls_ratio"', html)
+        self.assertIn('id="groq_upbit_tokens_ratio"', html)
+        self.assertIn("function renderGroqUpbitCard(gData)", app_js)
+
     def test_aggregated_status_includes_market_intelligence_at_root(self):
         """get_aggregated_status 응답 최상위에 market_intelligence 데이터가 정확히 매핑되는지 검증"""
         sample_mi = {

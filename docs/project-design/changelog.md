@@ -2,6 +2,17 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-12 Groq AI 일일 사용량·토큰 텔레메트리 및 업비트 중심 대시보드 카드 추가
+
+- **Groq 일일 영속 텔레메트리 신설 (`src/groq_telemetry.py`)**:
+  - 거래소 스코프별로 격리된 `data/<exchange>/groq_usage_daily.json` 저장소와 UTC 자정(09:00 KST) 기준 일일 롤오버를 구현해 호출 수, 성공/실패, 429 제한, 프롬프트/완료/총 토큰, 모델별·용도별(`market_intelligence`, `analysis_24h`, `daily_report`, `market_context_report`) 통계를 추적한다.
+- **Groq 호출부 계측 연동 (`src/groq_provider.py`, `src/market_intelligence.py`, `src/analysis_24h_generator.py`, `src/daily_quant_reporter.py`, `src/market_context_reporter.py`)**:
+  - `complete_json()`, `complete_text()` 및 일일 리포터 `_call_groq()` 폴백 호출 시 `usage` 토큰과 오류·지연시간이 `GroqTelemetry`에 자동 기록되도록 연동했다.
+- **대시보드 API 및 업비트 중심 UI 추가 (`src/bot_controller.py`, `src/dashboard_server.py`, `dashboard/index.html`, `dashboard/src/app.js`)**:
+  - 기존 응답 계약(`exchange`, `gemini`, `local_llm`)을 유지한 채 `api_usage.groq`·`api_usage.groq_upbit` 필드를 추가하고, 대시보드 `#api_cards_grid`에 업비트 Groq AI 카드(`#api_card_groq_upbit`)를 배치해 RPD/TPD 소진율, 모델별 호출·토큰, 평균/최근 지연시간, 최근 이벤트를 표시한다.
+- **테스트 및 문서 갱신 (`tests/test_groq_telemetry.py`, `tests/test_dashboard_server.py`, `docs/project-design/operations-and-observability.md`)**:
+  - 스코프 격리, 토큰·429 집계, UTC 일일 롤오버, 대시보드 UI 요소 검증 테스트를 추가하고 운영·관측성 문서를 갱신했다.
+
 ## 2026-12-11 업비트 단일 운영 기준 스크립트 및 프로세스 매니저 정리
 
 - **프로세스 매니저 `ENABLED_EXCHANGES` 일관성 강화 (`src/process_manager.py`)**:

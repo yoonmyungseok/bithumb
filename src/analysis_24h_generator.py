@@ -379,6 +379,7 @@ class Analysis24hGenerator:
                 temperature=0.3,
                 max_tokens=4096,
                 timeout=25.0,
+                task="analysis_24h",
             )
             if result.success and result.value:
                 raw_content = str(result.value).strip()
