@@ -326,6 +326,75 @@ class TradingBotBootstrapTests(unittest.TestCase):
         mock_mi_service.stop_periodic_updater.assert_called_once()
         mock_sys_exit.assert_called_once_with(0)
 
+    @patch("trading_bot_bootstrap.BackgroundScheduler")
+    @patch("trading_bot_bootstrap.DashboardWebServer")
+    @patch("trading_bot_bootstrap.migrate_legacy_json_to_sqlite")
+    @patch("trading_bot_bootstrap.TradingBotBootstrap._main_loop")
+    @patch("trading_bot_bootstrap.TradingBotBootstrap._register_shutdown_handlers")
+    def test_start_scheduler_registers_daily_quant_and_market_context_reports(
+        self,
+        _mock_signals,
+        _mock_loop,
+        _mock_migrate,
+        _mock_web_cls,
+        mock_scheduler_cls,
+    ):
+        scheduler = MagicMock()
+        mock_scheduler_cls.return_value = scheduler
+        cache_mgr = MagicMock()
+        cache_mgr.get_valid_strategies.return_value = ({}, 0.0, False)
+        daily_quant_runner = MagicMock(return_value=(True, False, 0))
+        market_context_runner = MagicMock(return_value=(True, True, 30))
+
+        bootstrap = TradingBotBootstrap(
+            _make_profile(
+                exchange_key="upbit",
+                scheduler_daily_quant_report_job_id="upbit_daily_quant_report",
+                scheduler_market_context_report_job_id="upbit_market_context_report",
+            ),
+            _make_context(
+                strategy_cache_manager=cache_mgr,
+                run_daily_quant_report=daily_quant_runner,
+                run_market_context_report=market_context_runner,
+            ),
+        )
+        bootstrap.run()
+
+        cron_jobs = {
+            call.kwargs.get("id"): call
+            for call in scheduler.add_job.call_args_list
+            if call.args and len(call.args) >= 2 and call.args[1] == "cron"
+        }
+        self.assertIn("upbit_daily_quant_report", cron_jobs)
+        self.assertEqual(
+            (
+                cron_jobs["upbit_daily_quant_report"].kwargs.get("hour"),
+                cron_jobs["upbit_daily_quant_report"].kwargs.get("minute"),
+                cron_jobs["upbit_daily_quant_report"].kwargs.get("second"),
+            ),
+            (9, 0, 30),
+        )
+        self.assertIn("upbit_market_context_report", cron_jobs)
+        self.assertEqual(
+            (
+                cron_jobs["upbit_market_context_report"].kwargs.get("hour"),
+                cron_jobs["upbit_market_context_report"].kwargs.get("minute"),
+                cron_jobs["upbit_market_context_report"].kwargs.get("second"),
+            ),
+            (9, 1, 0),
+        )
+
+        # 폴백 재시도 필요 시 date 잡이 등록되는지 확인
+        wrapped_market_runner = cron_jobs["upbit_market_context_report"].args[0]
+        wrapped_market_runner()
+        retry_calls = [
+            call
+            for call in scheduler.add_job.call_args_list
+            if call.kwargs.get("id") == "upbit_market_context_report_retry"
+        ]
+        self.assertEqual(len(retry_calls), 1)
+        self.assertEqual(retry_calls[0].args[1], "date")
+
 
 class ExecuteDailyMorningReportSharedTests(unittest.TestCase):
     def test_execute_daily_morning_report_shared_caller_contract(self):

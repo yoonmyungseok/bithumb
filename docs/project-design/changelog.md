@@ -2,6 +2,14 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-12 통합형 「외부 시장 환경 + 봇 대응 복기」 리포트 스케줄러 연동
+
+- **봇 부트스트랩 일일 리포트 스케줄러 통합 (`src/trading_bot_bootstrap.py`, `src/main_upbit.py`)**:
+  - `TradingBotBootstrap`의 일일 AI 리포트 크론·지연 재시도 등록 로직을 `_register_daily_report_job_with_retry()` 공용 헬퍼로 통합하고 `run_market_context_report` 콜백을 추가했다.
+  - `src/main_upbit.py`에 `run_upbit_market_context_report()`를 추가해 매일 `09:01:00` KST에 `reports/market_context_report_{YYYYMMDD}.md`를 자동 생성·텔레그램 알림 전송하고, 실패 또는 템플릿 폴백 시 최대 2회 자동 재시도하도록 연동했다.
+- **단위 테스트·문서 갱신 (`tests/test_trading_bot_bootstrap.py`, `docs/project-design/operations-and-observability.md`)**:
+  - `09:00:30` `upbit_daily_quant_report` 및 `09:01:00` `upbit_market_context_report` 크론 잡 등록과 재시도 잡 예약을 검증하는 단위 테스트를 추가했다.
+
 ## 2026-12-12 Gemini RPD 부담 절감 및 Groq AI 우선 활용 확대
 
 - **거시 레짐 진단 중복 호출 생략 (`src/trading_orchestrator.py`, `src/trading_bot_bootstrap.py`)**:
