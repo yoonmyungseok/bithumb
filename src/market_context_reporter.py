@@ -5,7 +5,7 @@
   공포·탐욕 지수, 글로벌 선물 펀딩비·미결제약정)와 거래소별 봇 내부 데이터
   (MarketIntelligence 레짐, strategy_decisions 차단 사유, trade_memory 확정 체결)를
   결합해 'reports/market_context_report_{YYYYMMDD}.md'를 생성합니다.
-- Gemini Flash -> Groq -> 로컬 Ollama -> 정량 팩트 템플릿 순으로 안전하게 폴백합니다.
+- Groq -> Gemini Flash -> 로컬 Ollama -> 정량 팩트 템플릿 순으로 안전하게 폴백합니다.
 - 거래소별 DB·캐시 경로 격리 원칙(upbit / bithumb 분리)을 엄격히 준수합니다.
 """
 
@@ -18,6 +18,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -712,13 +713,13 @@ class MarketContextReportGenerator:
         used_model = ""
         error_msg = ""
 
-        content, used_model = self._call_gemini_flash(prompt, timeout=20.0)
+        content, used_model = self._call_groq(prompt, timeout=15.0)
         if content:
-            used_provider = "gemini_flash"
+            used_provider = "groq"
         else:
-            content, used_model = self._call_groq(prompt, timeout=15.0)
+            content, used_model = self._call_gemini_flash(prompt, timeout=20.0)
             if content:
-                used_provider = "groq"
+                used_provider = "gemini_flash"
             else:
                 content, used_model = self._call_local_llm(prompt, timeout=45.0)
                 if content:
@@ -727,7 +728,7 @@ class MarketContextReportGenerator:
                     content = self._generate_template_report(start_dt, end_dt, external_ctx, bot_reactions)
                     used_provider = "template"
                     used_model = "deterministic_template"
-                    error_msg = "Gemini Flash, Groq & Local LLM unavailable"
+                    error_msg = "Groq, Gemini Flash & Local LLM unavailable"
 
         filename = f"market_context_report_{end_dt.strftime('%Y%m%d')}.md"
         filepath = self.output_dir / filename

@@ -1183,16 +1183,16 @@ import {
     if (badgeEl) {
       if (!configured) {
         badgeEl.textContent = '키 미설정';
-        badgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-slate-300 border border-slate-600';
+        badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-700 text-slate-300 border border-slate-600 shrink-0';
       } else if (rateLimited > 0 || tpdPct >= 90 || rpdPct >= 90) {
         badgeEl.textContent = rateLimited > 0 ? `429 주의 (${rateLimited}회)` : `${Math.max(rpdPct, tpdPct)}% 소진`;
-        badgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30';
+        badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 shrink-0';
       } else if (failedCalls > 0 && gData.last_error) {
         badgeEl.textContent = '최근 오류';
-        badgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+        badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0';
       } else {
         badgeEl.textContent = `${tpdPct}% 토큰`;
-        badgeEl.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+        badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0';
       }
     }
 

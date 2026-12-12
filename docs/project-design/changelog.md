@@ -2,6 +2,17 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-12 Gemini RPD 부담 절감 및 Groq AI 우선 활용 확대
+
+- **거시 레짐 진단 중복 호출 생략 (`src/trading_orchestrator.py`, `src/trading_bot_bootstrap.py`)**:
+  - `MarketIntelligenceService`(Groq) 유효 캐시(1200초 이내)가 존재할 때는 `analyzer.diagnose_macro_regime()`(Gemini) 추가 호출을 건너뛰고, Groq 캐시가 없거나 만료됐을 때만 Gemini 폴백을 호출하도록 개선했다.
+- **09:00 시황 브리핑 Groq 1순위 전환 (`src/gemini_analyzer.py`)**:
+  - `generate_market_briefing()`에서 Groq API를 우선 시도하고, 미설정·실패·품질 미달 시에만 기존 Gemini `complete_text()`로 폴백하도록 변경했다.
+- **일일 리포트 2종 Groq 우선 전환 (`src/daily_quant_reporter.py`, `src/market_context_reporter.py`)**:
+  - 리포트 생성 폴백 순서를 `Groq → Gemini Flash → 로컬 Ollama → 정량 팩트 템플릿`으로 전환해 Gemini Flash 일일 할당량 소모를 줄였다.
+- **회귀 테스트 보강 (`tests/test_groq_telemetry.py`, `tests/test_gemini_dynamic_models.py`)**:
+  - `generate_market_briefing`의 Groq 우선 호출 및 `GroqTelemetry` 기록 검증 테스트를 추가하고, Gemini 브리핑 단위 테스트의 Groq 환경변수 격리를 추가했다.
+
 ## 2026-12-12 Groq AI 일일 사용량·토큰 텔레메트리 및 업비트 중심 대시보드 카드 추가
 
 - **Groq 일일 영속 텔레메트리 신설 (`src/groq_telemetry.py`)**:

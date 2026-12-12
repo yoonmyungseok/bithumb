@@ -56,7 +56,7 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
         }
         mock_gemini.return_value = ("# 암호화폐 퀀트 매매 성과 분석 보고서 (24시간 롤링)\nGemini Flash 분석 내용", "gemini-3.5-flash")
 
-        generator = DailyQuantReportGenerator(output_dir=self.output_dir)
+        generator = DailyQuantReportGenerator(output_dir=self.output_dir, groq_api_key="")
         outcome = generator.generate(start_dt=self.start_dt, end_dt=self.end_dt)
 
         self.assertTrue(outcome.success)
@@ -164,7 +164,7 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
         mock_local_llm.return_value = (None, "LOCAL_LLM_UNAVAILABLE")
 
         with patch.dict(os.environ, {"ENABLED_EXCHANGES": "upbit"}):
-            generator = DailyQuantReportGenerator(output_dir=self.output_dir)
+            generator = DailyQuantReportGenerator(output_dir=self.output_dir, groq_api_key="")
             outcome = generator.generate(start_dt=self.start_dt, end_dt=self.end_dt)
 
         self.assertTrue(outcome.success)
@@ -201,7 +201,7 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
         mock_gemini.side_effect = _capture_prompt
 
         with patch.dict(os.environ, {"ENABLED_EXCHANGES": "bithumb,upbit"}):
-            generator = DailyQuantReportGenerator(output_dir=self.output_dir)
+            generator = DailyQuantReportGenerator(output_dir=self.output_dir, groq_api_key="")
             outcome = generator.generate(start_dt=self.start_dt, end_dt=self.end_dt)
 
         self.assertTrue(outcome.success)

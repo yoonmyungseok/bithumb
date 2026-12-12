@@ -1,7 +1,7 @@
 """24시간 롤링 양 거래소 매매 성과 분석 리포트 AI 생성기.
 
-- 1차: Gemini Flash API (Pro 모델 제외, Flash 계열 순차 시도)
-- 2차 폴백: Groq API (초저지연 LLM 폴백)
+- 1차: Groq API (초저지연 LLM 우선 호출, Gemini RPD 절감)
+- 2차 폴백: Gemini Flash API (Pro 모델 제외, Flash 계열 순차 시도)
 - 3차 폴백: 로컬 Ollama LLM (읽기 전용 관찰자 폴백, 기본 qwen3.5:9b)
 - 4차 폴백: 수치 팩트 기반 템플릿 리포트 생성 및 30분/1시간 후 지연 재시도 등록
 - 결과 파일: reports/daily_quant_report_{YYYYMMDD}.md
@@ -17,6 +17,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -83,8 +84,8 @@ GEMINI_FLASH_CANDIDATE_MODELS = [
 # Groq 모델: 고성능 및 신속한 텍스트 생성 모델군
 GROQ_CANDIDATE_MODELS = [
     "openai/gpt-oss-120b",
-    "llama-3.3-70b-versatile",
     "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
 ]
 
 
@@ -299,9 +300,12 @@ class DailyQuantReportGenerator:
             or os.getenv("BITHUMB_GEMINI_API_KEY", "").strip()
         )
         self._groq_api_key = (
-            groq_api_key
-            or os.getenv("UPBIT_GROQ_API_KEY", "").strip()
-            or os.getenv("BITHUMB_GROQ_API_KEY", "").strip()
+            (
+                os.getenv("UPBIT_GROQ_API_KEY", "").strip()
+                or os.getenv("BITHUMB_GROQ_API_KEY", "").strip()
+            )
+            if groq_api_key is None
+            else groq_api_key.strip()
         )
 
     def _call_gemini_flash(self, prompt: str, timeout: float = 20.0) -> tuple[str | None, str]:
@@ -699,32 +703,32 @@ class DailyQuantReportGenerator:
         needs_retry = False
         retry_delay = 0
 
-        # 1단계: Gemini Flash 시도 (Pro 제외)
-        logger.info("1단계: Gemini Flash API 호출 시도...")
-        content, used_model = self._call_gemini_flash(prompt, timeout=20.0)
+        # 1단계: Groq API 우선 시도 (Gemini RPD 절감)
+        logger.info("1단계: Groq API 호출 시도...")
+        content, used_model = self._call_groq(prompt, timeout=15.0)
         if content:
-            used_provider = "gemini_flash"
-            logger.info(f"Gemini Flash 호출 성공 (모델: {used_model})")
+            used_provider = "groq"
+            logger.info(f"Groq API 호출 성공 (모델: {used_model})")
         else:
-            logger.warning("Gemini Flash 호출 실패 -> 2단계: Groq LLM 폴백 시도...")
-            # 2단계: Groq API 시도
-            content, used_model = self._call_groq(prompt, timeout=15.0)
+            logger.warning("Groq 호출 실패 -> 2단계: Gemini Flash 폴백 시도...")
+            # 2단계: Gemini Flash 폴백 시도
+            content, used_model = self._call_gemini_flash(prompt, timeout=20.0)
             if content:
-                used_provider = "groq"
-                logger.info(f"Groq API 호출 성공 (모델: {used_model})")
+                used_provider = "gemini_flash"
+                logger.info(f"Gemini Flash 호출 성공 (모델: {used_model})")
             else:
-                logger.warning("Groq 호출 실패 -> 3단계: 로컬 Ollama LLM 폴백 시도...")
+                logger.warning("Gemini Flash 호출 실패 -> 3단계: 로컬 Ollama LLM 폴백 시도...")
                 content, used_model = self._call_local_llm(prompt, timeout=45.0)
                 if content:
                     used_provider = "local_llm"
                     logger.info(f"로컬 Ollama LLM 호출 성공 (모델: {used_model})")
                 else:
                     # 4단계: 모두 실패 -> 템플릿 리포트 폴백 발행 + 재시도 예약 플래그
-                    logger.error("Gemini Flash, Groq 및 로컬 LLM 모두 실패 -> 4단계: 팩트 템플릿 폴백 리포트 발행")
+                    logger.error("Groq, Gemini Flash 및 로컬 LLM 모두 실패 -> 4단계: 팩트 템플릿 폴백 리포트 발행")
                     content = self._generate_template_report(start_dt, end_dt, btc_info, upbit_data, bithumb_data)
                     used_provider = "template"
                     used_model = "deterministic_template"
-                    error_msg = "Gemini Flash, Groq & Local LLM unavailable"
+                    error_msg = "Groq, Gemini Flash & Local LLM unavailable"
                     needs_retry = True
                     retry_delay = 30  # 1차 재시도: 30분 후
 

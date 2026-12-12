@@ -354,6 +354,7 @@ class GeminiDynamicModelsTests(unittest.TestCase):
         self.assertEqual(called_payload["generationConfig"]["thinkingConfig"]["thinkingBudget"], 0)
         self.assertEqual(called_payload["generationConfig"]["maxOutputTokens"], 3000)
 
+    @patch.dict(os.environ, {"BITHUMB_GROQ_API_KEY": "", "UPBIT_GROQ_API_KEY": ""})
     @patch("requests.post")
     def test_generate_market_briefing_skips_truncated_response(self, mock_post):
         """finishReason=MAX_TOKENS 또는 불완전 텍스트 시 차순위 모델로 순차 전환 검증"""
@@ -409,6 +410,7 @@ class GeminiDynamicModelsTests(unittest.TestCase):
         second_call_url = mock_post.call_args_list[1][0][0]
         self.assertIn("gemini-3.6-flash", second_call_url)
 
+    @patch.dict(os.environ, {"BITHUMB_GROQ_API_KEY": "", "UPBIT_GROQ_API_KEY": ""})
     @patch("requests.post")
     def test_generate_market_briefing_retries_on_400_thinking_config(self, mock_post):
         """thinkingConfig 미지원으로 HTTP 400 발생 시 thinkingConfig 제거 후 재전송 성공 검증"""

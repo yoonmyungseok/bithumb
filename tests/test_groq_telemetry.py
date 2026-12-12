@@ -120,6 +120,42 @@ class TestGroqTelemetry(unittest.TestCase):
             self.assertEqual(snap["total_calls"], 0)
             self.assertEqual(snap["total_tokens"], 0)
 
+    def test_market_briefing_prefers_groq_before_gemini(self) -> None:
+        """generate_market_briefing이 Groq 성공 시 Gemini를 호출하지 않고 Groq 결과를 반환한다."""
+        from gemini_analyzer import GeminiAnalyzer
+
+        analyzer = GeminiAnalyzer(api_key="dummy-gemini-key")
+        mock_groq_resp = MagicMock()
+        mock_groq_resp.status_code = 200
+        mock_groq_resp.json.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": "• [거시 시황]: BTC 횡보 안정\n• [계좌 진단]: 현금 비중 양호\n• [전략 제언]: 분할 접근 유지"
+                    }
+                }
+            ],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 60, "total_tokens": 160},
+        }
+        with patch.dict(os.environ, {"UPBIT_GROQ_API_KEY": "dummy-groq-key"}):
+            with patch("groq_provider.requests.post", return_value=mock_groq_resp):
+                with patch.object(analyzer.provider, "complete_text") as mock_gemini_text:
+                    briefing = analyzer.generate_market_briefing(
+                        exchange_name="업비트",
+                        total_equity=1000000.0,
+                        daily_pnl_krw=10000.0,
+                        daily_pnl_pct=1.0,
+                        held_positions_desc="없음",
+                        macro_diag={"regime": "NORMAL", "risk_score": 40, "summary": "안정"},
+                        fng_desc="중립",
+                    )
+
+        self.assertIn("[거시 시황]", briefing)
+        mock_gemini_text.assert_not_called()
+        snap = GroqTelemetry.snapshot("upbit")
+        self.assertEqual(snap["by_task"]["market_briefing"]["calls"], 1)
+        self.assertEqual(snap["total_tokens"], 160)
+
 
 if __name__ == "__main__":
     unittest.main()

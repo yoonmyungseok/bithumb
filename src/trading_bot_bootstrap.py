@@ -537,8 +537,26 @@ def execute_daily_morning_report_shared(
         analyzer = build_analyzer()
         if analyzer is not None and hasattr(analyzer, "generate_market_briefing"):
             try:
-                candles_1h = exchange_client.get_candles(unit=60, count=30, market="KRW-BTC")
-                macro_diag = analyzer.diagnose_macro_regime(candles_1h, fng_index=fng)
+                macro_diag = None
+                try:
+                    from market_intelligence import MarketIntelligenceService
+                    scope = "bithumb" if "빗썸" in str(exchange_name) else "upbit"
+                    groq_intel = MarketIntelligenceService.get_instance(exchange_scope=scope).get_latest_intelligence(
+                        max_age_sec=1200.0
+                    )
+                    if groq_intel:
+                        macro_diag = {
+                            "regime": groq_intel.get("regime", "NORMAL"),
+                            "risk_score": groq_intel.get("risk_score", 40),
+                            "summary": groq_intel.get("market_summary", ""),
+                        }
+                except Exception:
+                    macro_diag = None
+
+                if macro_diag is None:
+                    candles_1h = exchange_client.get_candles(unit=60, count=30, market="KRW-BTC")
+                    macro_diag = analyzer.diagnose_macro_regime(candles_1h, fng_index=fng)
+
                 ai_comment = analyzer.generate_market_briefing(
                     exchange_name=exchange_name,
                     total_equity=bot_equity,
@@ -549,7 +567,7 @@ def execute_daily_morning_report_shared(
                     fng_desc=fng.get("desc", ""),
                 )
                 if ai_comment:
-                    ai_briefing = f"\n\n🤖 <b>[{exchange_name} Gemini AI 종합 시황 브리핑]</b>\n{ai_comment}"
+                    ai_briefing = f"\n\n🤖 <b>[{exchange_name} AI 종합 시황 브리핑]</b>\n{ai_comment}"
             except Exception as e:
                 logger.debug("%s AI 브리핑 생성 예외: %s", exchange_name, e)
 

@@ -2058,11 +2058,19 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
         fng_desc: str,
     ) -> str:
         """
-        [3순위] 텔레그램 모닝/정기 브리핑용 AI Provider 3줄 종합 해설 생성
+        [3순위] 텔레그램 모닝/정기 브리핑용 AI Provider 3줄 종합 해설 생성 (Groq 우선, 실패 시 Gemini 폴백)
         """
         default_comment = f"현재 {exchange_name} 계좌는 {held_positions_desc} 상태이며, 리스크 안전선 내에서 정상 운용 중입니다."
-        if not self.api_key:
-            return default_comment
+
+        def _is_valid_briefing(raw_text: str) -> tuple[bool, str]:
+            clean = re.sub(r"^```[a-zA-Z]*\n?|\n?```$", "", str(raw_text or "").strip()).strip()
+            has_bullets = (
+                clean.count("•") >= 2
+                or len(re.findall(r"(?:^|\n)\s*(?:[•\-\*]|\d+[\.\)])\s+", clean)) >= 2
+                or ("거시" in clean and "전략" in clean)
+                or ("거시" in clean and "계좌" in clean)
+            )
+            return bool(has_bullets and len(clean) >= 40), clean
 
         try:
             prompt = f"""당신은 {exchange_name} 전담 AI 퀀트 트레이딩 비서입니다.
@@ -2083,7 +2091,32 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
    • [전략 제언]: 향후 몇 시간 동안의 안전 운용 지침
 3. 반드시 한국어로 정중하고 명확하게 작성.
 """
-            # 브리핑 전용: 동적 라우터 및 캐시된 가용 모델부터 순차 호출 (3.8-flash 최우선)
+            # 1단계: Groq 우선 시도 (Gemini RPD 절감)
+            try:
+                from groq_provider import GroqProvider
+                scope = "bithumb" if "빗썸" in str(exchange_name) else "upbit"
+                groq_provider = GroqProvider(exchange_scope=scope)
+                if groq_provider.is_available:
+                    groq_res = groq_provider.complete_text(
+                        prompt,
+                        system_instruction=f"당신은 {exchange_name} 전담 AI 퀀트 트레이딩 비서입니다. 지시된 3줄 한국어 브리핑 형식만 정확히 출력하세요.",
+                        timeout=10.0,
+                        max_tokens=1024,
+                        temperature=0.3,
+                        task="market_briefing",
+                    )
+                    if groq_res.success and isinstance(groq_res.value, str):
+                        ok_groq, clean_groq = _is_valid_briefing(groq_res.value)
+                        if ok_groq:
+                            logger.info("✨ [%s] 09:00 종합 시황 브리핑 생성 성공 (Provider: Groq, 모델: %s)", exchange_name, groq_res.model)
+                            return clean_groq
+            except Exception as groq_exc:
+                logger.debug("[%s] Groq 브리핑 우선 호출 폴백: %s", exchange_name, groq_exc)
+
+            if not self.api_key:
+                return default_comment
+
+            # 2단계: Gemini 폴백 (동적 라우터 및 캐시된 가용 모델 순차 호출)
             briefing_models = self.get_briefing_candidate_models(limit=5)
             provider_models = self.provider.models_for("briefing")
             models = briefing_models or provider_models
@@ -2093,15 +2126,8 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
                 prompt, models, context=f"{exchange_name}_briefing", timeout=12.0, max_tokens=3000,
             )
             text = result.value if isinstance(result.value, str) else ""
-            clean_text = re.sub(r"^```[a-zA-Z]*\n?|\n?```$", "", text.strip()).strip()
-            # Provider 응답 품질 검증: 글머리 기호(•, -, *, 번호 목록) 또는 핵심 섹션 키워드(거시, 전략, 계좌) 포함 여부 및 길이 확인
-            has_bullets = (
-                clean_text.count("•") >= 2
-                or len(re.findall(r"(?:^|\n)\s*(?:[•\-\*]|\d+[\.\)])\s+", clean_text)) >= 2
-                or ("거시" in clean_text and "전략" in clean_text)
-                or ("거시" in clean_text and "계좌" in clean_text)
-            )
-            if has_bullets and len(clean_text) >= 40:
+            ok_gemini, clean_text = _is_valid_briefing(text)
+            if ok_gemini:
                 logger.info("✨ [%s] 09:00 종합 시황 브리핑 생성 성공 (Provider: %s, 모델: %s)", exchange_name, self.provider.name, result.model)
                 return clean_text
             if clean_text:

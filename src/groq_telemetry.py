@@ -16,6 +16,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 TASK_LABELS_KO: dict[str, str] = {
     "market_intelligence": "거시 시장 분석",
+    "market_briefing": "시황 브리핑",
     "analysis_24h": "24h 종목 보고서",
     "daily_report": "일일 퀀트 리포트",
     "market_context_report": "시장 환경 리포트",

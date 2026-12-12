@@ -904,10 +904,12 @@ class TradingOrchestrator:
                 return True, "CRASH", reason
 
             # [2순위] Groq 실시간 거시 시장 분석(15분 주기 유효 캐시) 선제 반영
+            has_fresh_groq_intel = False
             try:
                 mi_service = MarketIntelligenceService.get_instance(exchange_scope=scope)
                 groq_intel = mi_service.get_latest_intelligence(max_age_sec=1200.0)
                 if groq_intel:
+                    has_fresh_groq_intel = True
                     groq_regime = str(groq_intel.get("regime", "")).upper()
                     groq_risk = int(groq_intel.get("risk_score", 50))
                     groq_summary = str(groq_intel.get("market_summary", ""))
@@ -923,8 +925,8 @@ class TradingOrchestrator:
             except Exception as exc:
                 self.logger.debug("Groq 거시 시장 분석 참조 예외 (무시): %s", exc)
 
-            # [3순위] AI 매크로 정밀 진단 결합 (백그라운드 비동기 갱신으로 사이클 지연 제거)
-            if analyzer is not None and hasattr(analyzer, "diagnose_macro_regime") and candles_1h:
+            # [3순위] AI 매크로 정밀 진단 결합 (Groq 유효 캐시가 없을 때만 Gemini 폴백 호출해 중복 호출 절감)
+            if not has_fresh_groq_intel and analyzer is not None and hasattr(analyzer, "diagnose_macro_regime") and candles_1h:
                 try:
                     macro_diag = analyzer.diagnose_macro_regime(
                         btc_candles_1h=candles_1h,
