@@ -5,6 +5,7 @@ cd "$DIR"
 source "scripts/_common.sh"
 
 resolve_project_python false
+ensure_external_log_storage 30
 
 "$PYTHON_BIN" src/process_manager.py all start
 EXIT_CODE=$?

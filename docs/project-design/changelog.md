@@ -2,6 +2,16 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-12 로그·리포트 외장 저장소(`/Volumes/WD/upbit-logs/`) 이전 및 마운트 가드 추가
+
+- **외장 볼륨 심볼릭 링크 이전 (`logs`, `reports`, `24h`)**:
+  - 프로젝트 루트의 `logs/`, `reports/`, `24h/` 데이터를 `/Volumes/WD/upbit-logs/{logs,reports,24h}`로 이전하고 프로젝트 루트에 심볼릭 링크를 연결했다.
+  - `.gitignore`에 `logs`, `logs/`, `reports`, `reports/`, `24h`, `24h/`를 추가하고 기존 추적 중이던 `reports/`, `24h/` 파일을 Git 인덱스에서 제외했다.
+- **마운트 검증 가드 추가 (`scripts/_common.sh`, `start_all.sh`, `restart_all.sh`, `restart_upbit.sh`, `restart_dashboard.sh`, `start_sheets_sync.sh`)**:
+  - `ensure_external_log_storage()`를 추가해 심볼릭 링크 대상 디렉터리 마운트 완료를 최대 30초 대기·검증한 뒤 프로세스를 기동하도록 보강했다.
+- **설계 문서 갱신 (`docs/project-design/operations-and-observability.md`)**:
+  - 외장 저장소 심볼릭 링크 운영 방식 및 마운트 가드 동작을 반영했다.
+
 ## 2026-12-12 업비트 전용 코드·설정·대시보드·문서 정리
 
 - **빗썸 전용 모듈 및 진입점 제거**:

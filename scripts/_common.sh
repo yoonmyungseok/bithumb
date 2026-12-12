@@ -29,3 +29,50 @@ is_pid_matching_cmd() {
     cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
     [[ "$cmd" == *"$pattern"* ]]
 }
+
+# 외장 볼륨(/Volumes/WD/upbit-logs) 심볼릭 링크 대상 디렉터리 마운트 대기·검증
+ensure_external_log_storage() {
+    local max_wait="${1:-30}"
+    local dirs=("logs" "reports" "24h")
+    local has_symlink=false
+    local d
+
+    for d in "${dirs[@]}"; do
+        if [ -L "$d" ]; then
+            has_symlink=true
+            break
+        fi
+    done
+
+    if [ "$has_symlink" = false ]; then
+        return 0
+    fi
+
+    local elapsed=0
+    while [ "$elapsed" -lt "$max_wait" ]; do
+        local all_ready=true
+        for d in "${dirs[@]}"; do
+            if [ -L "$d" ] && [ ! -d "$d" ]; then
+                all_ready=false
+                break
+            fi
+        done
+        if [ "$all_ready" = true ]; then
+            return 0
+        fi
+        if [ "$elapsed" -eq 0 ]; then
+            echo "[StorageGuard] 외장 볼륨(/Volumes/WD/upbit-logs) 마운트를 대기 중입니다 (최대 ${max_wait}초)..." >&2
+        fi
+        sleep 1
+        elapsed=$((elapsed + 1))
+    done
+
+    echo "[ERROR] 외장 로그·리포트 저장소(/Volumes/WD/upbit-logs)에 접근할 수 없습니다." >&2
+    for d in "${dirs[@]}"; do
+        if [ -L "$d" ] && [ ! -d "$d" ]; then
+            echo "  - 끊어진 심볼릭 링크: $d -> $(readlink "$d")" >&2
+        fi
+    done
+    echo "외장 드라이브(/Volumes/WD) 연결 및 마운트 상태를 확인한 뒤 다시 실행하세요." >&2
+    return 1
+}

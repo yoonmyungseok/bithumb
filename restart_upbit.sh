@@ -13,6 +13,7 @@ echo "[업비트] 기존 봇과 워치독을 종료합니다."
 sleep 3
 
 echo "[업비트] 워치독과 봇을 백그라운드로 실행합니다."
+ensure_external_log_storage 30
 # 워치독을 통해 비정상 종료 복구를 유지하고 터미널과 분리해 시작한다.
 "$PYTHON_BIN" src/process_manager.py upbit start --background
 echo "[안내] 상태 확인: ./status_all.sh / 종료: venv/bin/python src/process_manager.py upbit stop"

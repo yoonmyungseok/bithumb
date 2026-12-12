@@ -15,6 +15,7 @@ echo "[1/2] Stopping all running bots and dashboard..."
 sleep 2
 
 echo "[2/2] Starting all bots and dashboard..."
+ensure_external_log_storage 30
 "$PYTHON_BIN" src/process_manager.py all start
 EXIT_CODE=$?
 

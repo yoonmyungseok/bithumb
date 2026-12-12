@@ -5,6 +5,7 @@ cd "$DIR"
 source "scripts/_common.sh"
 
 resolve_project_python false
+ensure_external_log_storage 30
 
 PID_FILE="data/.sheets_sync.pid"
 LOG_FILE="logs/sheets_sync.log"

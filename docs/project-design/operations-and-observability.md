@@ -51,6 +51,7 @@
 - Unix 백그라운드 프로세스는 새 세션으로 터미널의 세션·프로세스 그룹에서 분리한다. 입력은 `/dev/null`, 출력은 서비스별 기존 `logs/*_spawn.log`로 연결하고 부모의 로그 핸들은 즉시 닫는다. 스크립트는 시작 명령의 종료 코드를 전달하며 각 서비스를 같은 터미널에서 순차 실행할 수 있다.
 - 상태는 `./status_all.sh`, 전체 종료는 `./stop_all.sh`, 개별 종료는 `venv/bin/python src/process_manager.py <서비스> stop`으로 수행한다. 터미널을 닫거나 셸에서 `Ctrl+C`를 누르는 것으로 이미 분리된 서비스를 종료하지 않는다. 대시보드 접속 주소는 기존 환경 설정을 유지하며 시작 로그로 확인한다.
 - 백그라운드 실행은 시스템 잠자기 방지나 재부팅 후 자동 시작을 설정하지 않는다. 24시간 운영에는 전원·잠자기·네트워크 유지가 별도로 필요하며 재부팅 후 자동 시작은 별도 서비스 등록이 필요하다.
+- `logs/`, `reports/`, `24h/`는 프로젝트 루트 심볼릭 링크를 통해 `/Volumes/WD/upbit-logs/` 하위에 저장할 수 있다. 시작·재시작 스크립트(`start_all.sh`, `restart_all.sh`, `restart_upbit.sh`, `restart_dashboard.sh`, `start_sheets_sync.sh`)는 `scripts/_common.sh`의 `ensure_external_log_storage()`를 호출해 심볼릭 링크 대상 디렉터리의 마운트 준비를 최대 30초 대기·검증한 뒤 프로세스를 기동하며, 접근 불가 시 즉시 실패 종료한다.
 
 ## SQLite 연결 수명과 파일 핸들 고갈 방지
 
