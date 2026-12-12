@@ -527,13 +527,15 @@ class BithumbAPI:
         if client_order_id:
             params["identifier"] = client_order_id
 
+        last_exc: Exception | None = None
         try:
             data = self._request("GET", "/order", params=params, api_version="v1")
-            if isinstance(data, dict):
+            if isinstance(data, dict) and data:
                 data.setdefault("uuid", data.get("order_id", uuid_str))
                 data.setdefault("state", data.get("status", ""))
                 return data
         except (requests.exceptions.RequestException, KeyError, ValueError) as exc:
+            last_exc = exc
             logger.debug("빗썸 단건 주문(v1) 조회 실패 (%s): %s", uuid_str or client_order_id, exc)
 
         # Fallback: 대기 주문 목록에서 검색
@@ -543,10 +545,14 @@ class BithumbAPI:
                 if (uuid_str and (o.get("uuid") == uuid_str or o.get("order_id") == uuid_str)) or (client_order_id and o.get("client_order_id") == client_order_id):
                     o.setdefault("state", "wait")
                     return o
-        except Exception:
-            pass
+        except Exception as fallback_exc:
+            if last_exc is None:
+                last_exc = fallback_exc
 
-        return {}
+        # 조회 실패 시 빈 dict를 반환하면 상위 REST 대사가 실패를 감지하지 못하므로 예외를 전파한다.
+        if last_exc is not None:
+            raise last_exc
+        raise ValueError(f"빗썸 단건 주문 조회 결과가 비어 있습니다: {uuid_str or client_order_id}")
 
     def create_order(
         self,

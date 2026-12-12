@@ -76,6 +76,8 @@ class BithumbPrivateWebSocketClient(BasePrivateWebSocketClient):
                     continue
                 event_type = str(event.get("type", "")).lower()
                 if event_type == "myorder" and self.on_order:
+                    if "identifier" in event and "client_order_id" not in event:
+                        event["client_order_id"] = event["identifier"]
                     try:
                         self._order_event_queue.put_nowait(event)
                     except queue.Full:

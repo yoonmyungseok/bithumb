@@ -269,12 +269,25 @@ class RealtimeRiskEngine:
                         )
                         bithumb.cancel_order(order_uuid)
                         self._reconcile_canceled_order(bithumb, order_uuid)
+                        # 취소 직전 부분 체결이 발생했을 수 있으므로 확정된 미체결 잔여 수량만 재주문한다.
+                        reconciled_order = self.order_journal.get_order_by_uuid(order_uuid)
+                        if not reconciled_order or reconciled_order.get("status") != OrderStatus.CANCELED:
+                            logger.info("🎛️ [%s] 취소 후 상태(%s)가 CANCELED가 아니므로 호가 재정정 재주문을 건너뜁니다.", market, (reconciled_order or {}).get("status"))
+                            continue
+                        orig_vol = float(reconciled_order.get("requested_volume", 0.0) or order_vol)
+                        filled_vol = float(reconciled_order.get("processed_executed_volume", 0.0) or 0.0)
+                        requote_vol = max(0.0, orig_vol - filled_vol)
+                        if hasattr(bithumb, "round_volume") and callable(getattr(bithumb, "round_volume")):
+                            requote_vol = float(bithumb.round_volume(market, requote_vol))
+                        if requote_vol <= 0.0 or (requote_vol * new_price) < self.min_order_krw:
+                            logger.info("🎛️ [%s] 취소 후 잔여 수량(%.8f)이 최소 주문 금액 미만이므로 호가 재정정을 종료합니다.", market, requote_vol)
+                            continue
                         self.order_executor.submit(
                             bithumb,
                             market=market,
                             side="bid",
                             price=new_price,
-                            volume=order_vol,
+                            volume=requote_vol,
                             ord_type="limit",
                             # 재호가도 제출 직전 최신가 확인 경계를 통과하게 한다.
                             expected_price=new_price,
@@ -433,6 +446,15 @@ class RealtimeRiskEngine:
             balances = self._get_cached_balances(ttl=1.5)
             coin_info = balances.get(currency, {"balance": 0.0, "locked": 0.0, "avg_buy_price": 0.0})
             coin_available = float(coin_info.get("balance", 0.0))
+            # 동일 종목에 수동 보유분이 혼합되어 있어도 저널에 기록된 봇 순보유 수량을 초과 매도하지 않는다.
+            get_bot_vol = getattr(self.order_journal, "get_bot_position_volume", None)
+            if callable(get_bot_vol):
+                try:
+                    bot_vol = float(get_bot_vol(market) or 0.0)
+                    if bot_vol > 0.0:
+                        coin_available = min(coin_available, bot_vol)
+                except (TypeError, ValueError):
+                    pass
             avg_buy_price = float(coin_info.get("avg_buy_price", 0.0))
             coin_value = coin_available * current_price
 

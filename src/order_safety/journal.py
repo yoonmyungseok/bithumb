@@ -110,6 +110,45 @@ class OrderJournal:
             self.reconciliation_state = "PENDING"
         return active
 
+    def _select_orders_for_persistence(self) -> list[dict[str, Any]]:
+        """최근 500건과 함께 500건 이전의 미해결·활성 포지션 마켓 주문을 유실 없이 보존한다."""
+        if len(self.orders) <= 500:
+            return list(self.orders)
+        unresolved_statuses = {
+            OrderStatus.PENDING_SUBMISSION,
+            OrderStatus.UNKNOWN,
+            OrderStatus.ACKNOWLEDGED,
+            OrderStatus.OPEN,
+            OrderStatus.PARTIALLY_FILLED,
+            OrderStatus.RECONCILIATION_PENDING,
+        }
+        # 현재 봇 보유 잔량이 남아있는 마켓을 계산해 500건 이전의 진입/부분청산 기록이 잘리지 않게 한다.
+        active_markets: set[str] = set()
+        remaining_by_market: dict[str, float] = {}
+        for order in self.orders:
+            m_key = str(order.get("market", "")).upper()
+            if not m_key:
+                continue
+            try:
+                vol = max(0.0, float(order.get("processed_executed_volume", 0.0) or 0.0))
+            except (TypeError, ValueError):
+                continue
+            side = str(order.get("side", "")).lower()
+            if side in ("bid", "buy"):
+                remaining_by_market[m_key] = remaining_by_market.get(m_key, 0.0) + vol
+            elif side in ("ask", "sell"):
+                remaining_by_market[m_key] = max(0.0, remaining_by_market.get(m_key, 0.0) - vol)
+        for m_key, rem in remaining_by_market.items():
+            if rem > 1e-12:
+                active_markets.add(m_key)
+
+        cutoff = len(self.orders) - 500
+        preserved_older = [
+            o for o in self.orders[:cutoff]
+            if o.get("status") in unresolved_statuses or str(o.get("market", "")).upper() in active_markets
+        ]
+        return preserved_older + self.orders[cutoff:]
+
     def _save(self) -> bool:
         """주문 저널을 원자적으로 디스크에 저장하고, 저장 결과를 재읽기하여 검증한다.
 
@@ -123,7 +162,7 @@ class OrderJournal:
             "exchange_scope": self.exchange_scope,
             "reconciliation_state": self.reconciliation_state,
             "reconciliation_metrics": dict(self.reconciliation_metrics),
-            "orders": self.orders[-500:],
+            "orders": self._select_orders_for_persistence(),
         }
         try:
             write_json_atomically(self.path, payload)
@@ -379,8 +418,8 @@ class OrderJournal:
                 for order in self.orders
             )
 
-    def has_active_bot_position(self, market: str) -> bool:
-        """REST 대사로 처리된 체결량만 누적하여 봇의 잔여 보유를 판정한다."""
+    def get_bot_position_volume(self, market: str) -> float:
+        """REST 대사로 처리된 체결량만 누적하여 봇의 순보유 잔여 수량을 반환한다."""
         remaining = 0.0
         with self._lock:
             # 저널 순서대로 잔여 수량을 계산해 과거 초과 매도가 이후 재매수를 지우지 않도록 한다.
@@ -397,7 +436,11 @@ class OrderJournal:
                     remaining += volume
                 elif side in ("ask", "sell"):
                     remaining = max(0.0, remaining - volume)
-        return remaining > 1e-12
+        return remaining
+
+    def has_active_bot_position(self, market: str) -> bool:
+        """REST 대사로 처리된 체결량만 누적하여 봇의 잔여 보유를 판정한다."""
+        return self.get_bot_position_volume(market) > 1e-12
 
     @staticmethod
     def _parse_and_validate_remote_order(
@@ -425,7 +468,9 @@ class OrderJournal:
         requested = float(local.get("requested_volume", 0.0) or 0.0)
         tolerance = max(1e-8, requested * 1e-6)
         invalid_fill = (
-            exec_vol < 0
+            not remote
+            or (not raw_state and exec_vol == 0.0 and rem_vol == 0.0)
+            or exec_vol < 0
             or rem_vol < 0
             or (requested > 0 and exec_vol > requested + tolerance)
             or (requested > 0 and exec_vol + rem_vol > requested + tolerance)

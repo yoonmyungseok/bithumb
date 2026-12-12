@@ -239,7 +239,7 @@ class OrderFillProcessor:
                         else:
                             refined_exit_reason = "타임스탑 추세이탈청산"
                     elif "PARTIAL_TP" in stored_upper or "분할익절" in str(stored_exit_reason):
-                        refined_exit_reason = "1차 분할익절"
+                        refined_exit_reason = "2차 분할익절" if "PARTIAL_TP_2" in stored_upper else "1차 분할익절"
                     elif "STOP_LOSS" in stored_upper or "HARD_STOP" in stored_upper or "손절" in str(stored_exit_reason):
                         if pnl_krw > 0:
                             refined_exit_reason = "본전 보장 익절"
@@ -368,7 +368,7 @@ class OrderFillProcessor:
             # 2. 부분익절 주문 완료는 포지션 전체 완료가 아니다. 확정 전량 청산 주문의
             # REST/Private-WS FILLED 결과에서만 트레일링·전략 상태를 정리한다.
             is_partial_take_profit = "PARTIAL_TP_" in str(stored_exit_reason).upper()
-            if not is_buy and not is_partial_take_profit and status == OrderStatus.FILLED and remaining_volume == 0.0:
+            if not is_buy and not is_partial_take_profit and status == OrderStatus.FILLED and remaining_volume <= 1e-8:
                 if self.trailing_tracker:
                     self.trailing_tracker.clear(market)
 

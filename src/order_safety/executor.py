@@ -99,11 +99,21 @@ class SafeOrderExecutor:
             response = exchange.create_order(
                 market, side, volume, price, ord_type, client_order_id=client_order_id
             )
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.JSONDecodeError) as exc:
             self.journal.mark(client_order_id, OrderStatus.UNKNOWN, error=str(exc))
             raise AmbiguousOrderError(
                 f"{market} 주문 응답이 유실되었습니다. 자동 재주문을 차단했으며 order_journal.json에서 확인하세요."
             ) from exc
+        except requests.exceptions.HTTPError as exc:
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            # 5xx 게이트웨이/서버 오류는 거래소 내 실제 접수 여부를 알 수 없으므로 FAILED가 아닌 UNKNOWN으로 대사한다.
+            if status_code in (500, 502, 503, 504):
+                self.journal.mark(client_order_id, OrderStatus.UNKNOWN, error=str(exc))
+                raise AmbiguousOrderError(
+                    f"{market} 주문 서버 오류({status_code})로 체결 여부를 확정할 수 없습니다. REST 대사 전까지 재주문을 차단합니다."
+                ) from exc
+            self.journal.mark(client_order_id, OrderStatus.FAILED, error=str(exc))
+            raise
         except Exception as exc:
             self.journal.mark(client_order_id, OrderStatus.FAILED, error=str(exc))
             raise

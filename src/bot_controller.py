@@ -233,7 +233,21 @@ class BotController:
                 o_id = order.get("uuid") or order.get("order_id", "")
                 if o_id and self.order_journal.is_managed_order(o_id):
                     bithumb.cancel_order(o_id)
-                    self.order_journal.mark_by_uuid(o_id, "CANCELED")
+                    # 취소 직전 부분 체결 유실을 막기 위해 즉시 CANCELED로 확정하지 않고 REST 단건 대사로 확정한다.
+                    self.order_journal.mark_by_uuid(o_id, "RECONCILIATION_PENDING")
+                    reconcile_fn = getattr(self.order_journal, "reconcile_client_order", None)
+                    get_order = getattr(bithumb, "get_order", None)
+                    ord_obj = self.order_journal.get_order_by_uuid(o_id)
+                    cid = (ord_obj or {}).get("client_order_id", "")
+                    if callable(reconcile_fn) and callable(get_order) and cid:
+                        try:
+                            reconcile_fn(
+                                cid,
+                                get_order,
+                                getattr(bithumb, "get_order_by_client_id", None),
+                            )
+                        except Exception as rec_exc:
+                            logger.warning(f"취소 주문 단건 REST 대사 실패 ({o_id}): {rec_exc}")
                     canceled += 1
         except Exception as e:
             logger.warning(f"미체결 주문 취소 중 오류 ({market}): {e}")

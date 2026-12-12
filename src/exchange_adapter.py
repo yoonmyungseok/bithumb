@@ -97,7 +97,13 @@ class ExchangeAdapter:
     def get_order_by_client_id(self, client_order_id: str) -> dict[str, Any]:
         """Optional exchange capability normalized at the adapter edge."""
         method = getattr(self.client, "get_order_by_client_id", None)
-        return method(client_order_id) if callable(method) else {}
+        if callable(method):
+            return method(client_order_id)
+        # client_order_id 전용 메서드가 없으면 공통 get_order(client_order_id=...)로 위임해 UNKNOWN 복구 경로를 연결한다.
+        get_order_fn = getattr(self.client, "get_order", None)
+        if callable(get_order_fn):
+            return get_order_fn(client_order_id=client_order_id)
+        return {}
 
     def get_telemetry(self) -> dict[str, Any]:
         """REST API 일일 호출량 및 쿼터 텔레메트리 반환"""

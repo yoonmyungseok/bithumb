@@ -2,6 +2,19 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-12 주문·대사·보유량 격리 운영 위험 보완
+
+- **재호가 부분체결 과다 매수 차단 (`src/realtime_engine.py`)**:
+  - `requote_pending_orders()`가 취소 및 REST 단건 대사 후 `CANCELED` 상태와 확정 잔여 수량(`requested_volume - processed_executed_volume`)만 재주문하도록 수정했다.
+- **REST 대사 실패 은폐 및 `UNKNOWN` 복구 단절 해소 (`src/bithumb_api.py`, `src/exchange_adapter.py`, `src/order_safety/journal.py`, `src/order_safety/executor.py`)**:
+  - `BithumbAPI.get_order()`가 조회 실패 시 `{}` 대신 예외를 전파하도록 변경하고, `OrderJournal._parse_and_validate_remote_order()`가 빈 응답을 거부하도록 보강했다.
+  - `ExchangeAdapter.get_order_by_client_id()`가 `client.get_order(client_order_id=...)`로 위임하도록 연결하고, `SafeOrderExecutor.submit()`이 5xx(`500/502/503/504`) 및 JSON 파싱 오류를 `FAILED` 대신 `OrderStatus.UNKNOWN`으로 마킹하도록 수정했다.
+- **혼합 보유 수량 상한·저널 500건 보존·취소 후 대사 통일 (`src/order_safety/journal.py`, `src/realtime_engine.py`, `src/bot_controller.py`, `src/order_safety/fill_processor.py`, `src/private_websocket_manager.py`)**:
+  - `OrderJournal._save()`가 500건 이전의 미해결·활성 포지션 주문을 함께 보존하도록 개선하고, `get_bot_position_volume()`을 통해 실시간 청산 시 수동 보유분 초과 매도를 차단했다.
+  - `BotController.cancel_bot_open_orders()`도 `RECONCILIATION_PENDING` 전이 후 단건 REST 대사를 거치도록 통일하고, `OrderFillProcessor`의 2차 분할익절 라벨 및 잔량 0 판정(`<= 1e-8`), `BithumbPrivateWebSocketClient`의 `identifier` 정규화를 보완했다.
+- **회귀 테스트 및 설계 문서 갱신 (`tests/test_audit_safety_fixes.py`, `docs/project-design/execution-and-safety.md`)**:
+  - 7개 핵심 안전 시나리오 단위 테스트를 추가하고 주문·안전성 설계 문서를 갱신했다.
+
 ## 2026-12-12 통합형 「외부 시장 환경 + 봇 대응 복기」 리포트 스케줄러 연동
 
 - **봇 부트스트랩 일일 리포트 스케줄러 통합 (`src/trading_bot_bootstrap.py`, `src/main_upbit.py`)**:
