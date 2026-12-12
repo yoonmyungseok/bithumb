@@ -102,7 +102,7 @@ class CycleGeminiDerivedBlockAggregator:
     def flush_cycle_summary(self) -> None:
         if not self._by_incident:
             return
-        exchange_label = "업비트" if self.exchange.lower() == "upbit" else "빗썸"
+        exchange_label = "업비트" if self.exchange.lower() == "upbit" else self.exchange
         for incident_key, markets in sorted(self._by_incident.items(), key=lambda item: -len(item[1])):
             detail = self._incident_detail.get(incident_key, incident_key)
             sample = ", ".join(sorted(markets)[:5])

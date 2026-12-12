@@ -77,12 +77,12 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
     def test_private_websocket_list_message_handling(self):
         import json
 
-        from private_websocket_manager import BithumbPrivateWebSocketClient
+        from upbit_private_websocket import UpbitPrivateWebSocketClient
         
         received_orders = []
         received_assets = []
         
-        client = BithumbPrivateWebSocketClient(
+        client = UpbitPrivateWebSocketClient(
             access_key="test-key",
             secret_key="test-secret",
             on_order=lambda ev: received_orders.append(ev),
@@ -101,26 +101,6 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
         self.assertEqual(received_orders[0]["order_id"], "ord-1")
         self.assertEqual(len(received_assets), 1)
         self.assertEqual(received_assets[0]["currency"], "KRW")
-
-    def test_bithumb_api_cancel_order_fallback_to_v1(self):
-        from bithumb_api import BithumbAPI
-        
-        api = BithumbAPI(access_key="test-key", secret_key="test-secret")
-        calls = []
-        
-        def mock_request(method, endpoint, params=None, data=None, api_version="v2"):
-            calls.append({"method": method, "endpoint": endpoint, "api_version": api_version, "params": params})
-            if api_version == "v2":
-                raise requests.exceptions.RequestException("v2 404 error")
-            return {"status": "0000", "uuid": params.get("uuid")}
-        
-        api._request = mock_request
-        res = api.cancel_order(uuid_str="uuid-123")
-        
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0]["api_version"], "v2")
-        self.assertEqual(calls[1]["api_version"], "v1")
-        self.assertEqual(res["status"], "0000")
 
     def test_telegram_debouncing(self):
         from telegram_alert import TelegramAlert
@@ -146,13 +126,6 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
         res3 = telegram.send_debounced_message("other_cat", "경보 3", min_interval_sec=10.0)
         self.assertTrue(res3)
         self.assertEqual(len(sent_messages), 2)
-
-    def test_bithumb_api_session_pooling(self):
-        from bithumb_api import BithumbAPI
-        api = BithumbAPI(access_key="test-key", secret_key="test-secret")
-        self.assertIsNotNone(api.session)
-        self.assertTrue(hasattr(api.session, "get"))
-        self.assertTrue(hasattr(api.session, "post"))
 
     def test_risk_manager_cashflow_and_trailing(self):
         import datetime
@@ -234,18 +207,17 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
             self.assertFalse(get_paused())
 
     def test_realtime_engine_resolve_exchange_name(self):
-        from exchange_adapter import BithumbAdapter, UpbitAdapter
+        from exchange_adapter import UpbitAdapter
         from realtime_engine import RealtimeRiskEngine
 
         dummy_client = types.SimpleNamespace(get_balances=lambda: {})
-        bithumb_adapter = BithumbAdapter(dummy_client)
         upbit_adapter = UpbitAdapter(dummy_client)
 
-        journal_bithumb = types.SimpleNamespace(exchange_scope="bithumb")
+        journal_upbit = types.SimpleNamespace(exchange_scope="upbit")
         engine = RealtimeRiskEngine(
-            exchange_factory=lambda: bithumb_adapter,
+            exchange_factory=lambda: upbit_adapter,
             order_executor=None,
-            order_journal=journal_bithumb,
+            order_journal=journal_upbit,
             risk_manager=None,
             cooldown_manager=None,
             trade_memory=None,
@@ -253,12 +225,11 @@ class RealtimeRiskAndIndicatorTests(unittest.TestCase):
             telegram=None,
         )
 
-        self.assertEqual(engine._resolve_exchange_name(bithumb_adapter), "bithumb")
         self.assertEqual(engine._resolve_exchange_name(upbit_adapter), "upbit")
 
         # Mock object without key property but with journal scope
         raw_obj = types.SimpleNamespace()
-        self.assertEqual(engine._resolve_exchange_name(raw_obj), "bithumb")
+        self.assertEqual(engine._resolve_exchange_name(raw_obj), "upbit")
 
     def test_realtime_tick_skips_manual_position(self):
         from realtime_engine import RealtimeRiskEngine

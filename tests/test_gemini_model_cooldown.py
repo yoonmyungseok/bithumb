@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from ai_provider import AIProviderTelemetry, BaseGeminiProvider, BithumbGeminiProvider, GeminiProvider
+from ai_provider import AIProviderTelemetry, BaseGeminiProvider, GeminiProvider
 from gemini_analyzer import GeminiAnalyzer
 from gemini_telemetry import GeminiTelemetry
 
@@ -158,7 +158,7 @@ class TestGeminiModelCooldown(unittest.TestCase):
         업비트의 3.5 쿨다운이 빗썸 Provider의 3.5 쿨다운에 영향을 주지 않는지 검증
         """
         upbit_provider = GeminiProvider(api_key="upbit-key")
-        bithumb_provider = BithumbGeminiProvider(api_key="bithumb-key")
+        bithumb_provider = GeminiProvider(api_key="bithumb-key")
 
         # 업비트에 쿨다운 설정
         upbit_provider.set_model_cooldown("gemini-3.5-flash-lite", duration_sec=300.0, reason="Upbit 429")
@@ -214,7 +214,7 @@ class TestGeminiModelCooldown(unittest.TestCase):
         self.assertEqual(mock_warning.call_count, 1)
 
         # 2. 빗썸 Provider에서도 동일하게 중복 로깅 억제 검증
-        bithumb_provider = BithumbGeminiProvider(api_key="test-bithumb-key")
+        bithumb_provider = GeminiProvider(api_key="test-bithumb-key")
         AIProviderTelemetry.record("gemini", "bithumb", "gemini-3.5-flash-lite", "trading", 200, 100.0)
         # 빗썸 호출 횟수를 임계치(500 * 0.95 = 475) 이상으로 설정
         with AIProviderTelemetry._lock:

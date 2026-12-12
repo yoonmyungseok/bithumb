@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 from risk_manager import DailyRiskManager
 from strategy_engine import StrategyPolicy
-from websocket_manager import BithumbWebSocketClient, WebSocketHealthState
+from upbit_websocket import UpbitWebSocketClient, WebSocketHealthState
 
 
 class TestP1Safety(unittest.TestCase):
@@ -74,7 +74,7 @@ class TestP1Safety(unittest.TestCase):
 
     def test_04_websocket_health_state_machine(self):
         """4. Bithumb/Upbit WebSocket 클라이언트의 건강상태(Health State) 판정 검증 (P1-2)"""
-        client = BithumbWebSocketClient(initial_markets=["KRW-BTC"])
+        client = UpbitWebSocketClient(initial_markets=["KRW-BTC"])
 
         # 1) 연결 전 초기 상태 -> DISCONNECTED
         health = client.get_health_status()

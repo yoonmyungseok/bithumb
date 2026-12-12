@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from ai_provider import AIProviderTelemetry, BithumbGeminiProvider
+from ai_provider import AIProviderTelemetry, GeminiProvider
 from groq_provider import GroqProvider
 from local_llm_provider import LocalLLMProvider
 
@@ -58,7 +58,7 @@ class Phase2AIFixesTests(unittest.TestCase):
             if os.name != "nt":
                 self.assertEqual(lock_size, 0)
 
-        provider = BithumbGeminiProvider(api_key="dummy-test-key")
+        provider = GeminiProvider(api_key="dummy-test-key")
         mock_resp = MagicMock(status_code=200)
         mock_resp.json.return_value = {"models": [{"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]}]}
         with patch("ai_provider.requests.get", return_value=mock_resp) as mock_get:

@@ -3,7 +3,7 @@
 - 수동으로 매수한 종목(봇 자동 매매 포지션 제외)만 선별하여 분석을 수행합니다.
 - 거래소 실시간 시세 및 최근 24h/일봉 캔들 데이터를 주입하여 정합성을 보장합니다.
 - Groq LLM을 통해 지정된 5개 섹션 마크다운 보고서를 생성하고 '24h/{SYMBOL}_24h_{YYYYMMDD}_{EXCHANGE}.md'로 저장합니다.
-- 거래소 격리 원칙(업비트/빗썸 키 및 API 분리)을 철저히 준수합니다.
+- 업비트 전용 격리 원칙(업비트 키 및 API 분리)을 철저히 준수합니다.
 """
 
 from __future__ import annotations
@@ -37,17 +37,17 @@ class Analysis24hGenerator:
 
     def __init__(
         self,
-        exchange_scope: str = "all",
+        exchange_scope: str = "upbit",
         output_dir: str | None = None,
         min_eval_krw: float = 1000.0,
     ) -> None:
         """
         Args:
-            exchange_scope: "upbit", "bithumb", 또는 "all" (기본: all)
+            exchange_scope: "upbit" (기본: upbit)
             output_dir: 보고서 저장 디렉터리 (기본: 프로젝트 루트 '24h')
             min_eval_krw: 최소 평가금액 필터 (1,000원 미만 극소액 제외)
         """
-        self.exchange_scope = exchange_scope.lower()
+        self.exchange_scope = "upbit"
         self.output_dir = os.path.abspath(output_dir or os.path.join(PROJECT_ROOT, "24h"))
         os.makedirs(self.output_dir, exist_ok=True)
 
@@ -56,27 +56,18 @@ class Analysis24hGenerator:
             exchange_scope=self.exchange_scope,
         )
 
-        # 거래소별 Groq Provider 분리 초기화 (exchange_scope에 해당하는 거래소만 초기화해 격리 보장)
-        self.upbit_groq: GroqProvider | None = (
-            GroqProvider(exchange_scope="upbit") if self.exchange_scope in ("all", "upbit") else None
-        )
-        self.bithumb_groq: GroqProvider | None = (
-            GroqProvider(exchange_scope="bithumb") if self.exchange_scope in ("all", "bithumb") else None
-        )
+        # 업비트 전용 Groq Provider 초기화
+        self.upbit_groq: GroqProvider | None = GroqProvider(exchange_scope="upbit")
 
     def _get_groq_provider(self, exchange: str) -> GroqProvider | None:
-        """거래소에 맞는 격리된 Groq Provider 반환."""
-        if str(exchange).upper() == "UPBIT":
-            return self.upbit_groq
-        return self.bithumb_groq
+        """업비트 전용 Groq Provider 반환."""
+        return self.upbit_groq
 
     def get_korean_name(self, exchange: str, market: str) -> str:
         """종목 한글명 조회."""
         try:
-            if exchange.upper() == "UPBIT" and self.collector.upbit_api:
+            if self.collector.upbit_api:
                 return self.collector.upbit_api.get_korean_name(market) or market
-            elif exchange.upper() == "BITHUMB" and self.collector.bithumb_api:
-                return self.collector.bithumb_api.get_korean_name(market) or market
         except Exception as e:
             logger.debug(f"한글명 조회 예외 ({exchange} {market}): {e}")
         return market.split("-")[-1]
@@ -99,12 +90,11 @@ class Analysis24hGenerator:
 
         # 1. 티커 데이터 조회
         try:
-            if exchange_upper == "UPBIT" and self.collector.upbit_api:
-                ticker = self.collector.upbit_api.get_ticker(market_upper, force_refresh=True)
-            elif exchange_upper == "BITHUMB" and self.collector.bithumb_api:
-                ticker = self.collector.bithumb_api.get_ticker(market_upper, force_refresh=True)
-            else:
-                ticker = {}
+            ticker = (
+                self.collector.upbit_api.get_ticker(market_upper, force_refresh=True)
+                if self.collector.upbit_api
+                else {}
+            )
 
             if ticker:
                 data["current_price"] = float(ticker.get("trade_price", 0.0))
@@ -119,7 +109,7 @@ class Analysis24hGenerator:
 
         # 2. 최근 5~7일간 일봉 캔들 조회 (공개 REST API 활용)
         try:
-            api_base = "https://api.upbit.com/v1" if exchange_upper == "UPBIT" else "https://api.bithumb.com/v1"
+            api_base = "https://api.upbit.com/v1"
             res = requests.get(
                 f"{api_base}/candles/days",
                 params={"market": market_upper, "count": 7},
@@ -416,7 +406,7 @@ class Analysis24hGenerator:
         """보고서 내용을 원자적으로 파일에 저장."""
         # 거래소별 보고서가 같은 종목과 날짜에 서로 덮어쓰지 않도록 구분한다.
         exchange = str(exchange).upper()
-        if exchange not in {"BITHUMB", "UPBIT"}:
+        if exchange != "UPBIT":
             raise ValueError("유효하지 않은 보고서 거래소입니다.")
         filename = f"{currency.upper()}_24h_{date_str}_{exchange}.md"
         target_path = os.path.join(self.output_dir, filename)
@@ -439,13 +429,8 @@ class Analysis24hGenerator:
             raise
 
     def get_target_positions(self) -> list[dict[str, Any]]:
-        """설정된 exchange_scope에 따라 대상 수동 종목 목록 수집."""
-        if self.exchange_scope == "upbit":
-            return self.collector.collect_upbit_manual_positions()
-        elif self.exchange_scope == "bithumb":
-            return self.collector.collect_bithumb_manual_positions()
-        else:
-            return self.collector.get_all_manual_positions()
+        """업비트 대상 수동 종목 목록 수집."""
+        return self.collector.collect_upbit_manual_positions()
 
     def run_with_failures(
         self,

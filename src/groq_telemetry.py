@@ -34,11 +34,6 @@ DEFAULT_MODEL_TPD = 200000
 
 
 def _normalize_scope(exchange_scope: str | None) -> str:
-    scope = str(exchange_scope or "upbit").strip().lower()
-    if scope in ("bithumb", "upbit"):
-        return scope
-    if "빗썸" in scope:
-        return "bithumb"
     return "upbit"
 
 
@@ -403,7 +398,7 @@ class GroqTelemetry:
             success_rate = round((success / total) * 100.0, 1) if total > 0 else 0.0
             avg_latency = round(state.total_latency_sec / total, 3) if total > 0 else 0.0
 
-            env_key_name = "UPBIT_GROQ_API_KEY" if state.scope == "upbit" else "BITHUMB_GROQ_API_KEY"
+            env_key_name = "UPBIT_GROQ_API_KEY"
             configured = bool(os.getenv(env_key_name, "").strip())
 
             models_snapshot: dict[str, dict[str, Any]] = {}

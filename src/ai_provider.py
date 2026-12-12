@@ -1,4 +1,4 @@
-"""빗썸/업비트 AI 통신을 분석 로직에서 분리하는 Provider 경계입니다."""
+"""업비트 AI 통신을 분석 로직에서 분리하는 Provider 경계입니다."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ class AIProvider(Protocol):
 
     def complete_json(
         self, prompt: str, models: list[str], schema: dict[str, Any], *, context: str, timeout: float, max_tokens: int,
-        schema_name: str = "bithumb_trading_result", strict: bool = True,
+        schema_name: str = "upbit_trading_result", strict: bool = True,
     ) -> ProviderResult: ...
 
     def complete_text(
@@ -82,7 +82,7 @@ class AIProviderTelemetry:
     _reset_remaining_raw = ""
     _reset_header_at = 0.0
     _force_new_window = False
-    # 빗썸 FAST 분석 실패는 모든 신규 진입 경로를 닫아야 하므로 호출량과 별도로 영속한다.
+    # 업비트 FAST 분석 실패는 모든 신규 진입 경로를 닫아야 하므로 호출량과 별도로 영속한다.
     _entry_safety: dict[str, dict[str, Any]] = {}
     # 원인 API 실패와 종목별 파생 BUY 차단·모델 폴백을 분리 집계한다.
     _observability: dict[str, dict[str, Any]] = {}
@@ -106,7 +106,7 @@ class AIProviderTelemetry:
 
     @classmethod
     def _obs_locked(cls, exchange: str) -> dict[str, Any]:
-        ex = str(exchange or "").strip().lower() or "bithumb"
+        ex = str(exchange or "").strip().lower() or "upbit"
         state = cls._observability.get(ex)
         if not isinstance(state, dict):
             state = cls._empty_observability()
@@ -135,14 +135,14 @@ class AIProviderTelemetry:
         cls._save_state_locked()
 
     @classmethod
-    def configure(cls, data_dir: str | None = None, storage_filename: str = "gemini_bithumb_telemetry.json") -> None:
-        """빗썸 전용 데이터 경로를 바인딩하고 Provider 사용량·안전 상태를 복원한다."""
+    def configure(cls, data_dir: str | None = None, storage_filename: str = "gemini_entry_safety.json") -> None:
+        """업비트 전용 데이터 경로를 바인딩하고 Provider 사용량·안전 상태를 복원한다."""
         with cls._lock:
             if data_dir:
                 cls._storage_path = os.path.join(data_dir, storage_filename)
             else:
                 project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-                cls._storage_path = os.path.join(project_root, "data", "gemini_bithumb_telemetry.json")
+                cls._storage_path = os.path.join(project_root, "data", "upbit", storage_filename)
             cls._configured = True
             cls._current_date = cls._today_kst()
             cls._reset_at = 0.0
@@ -177,7 +177,7 @@ class AIProviderTelemetry:
 
     @classmethod
     def _ensure_configured_locked(cls) -> None:
-        """직접 호출 경로도 기본 빗썸 저장소를 사용하도록 보장한다."""
+        """직접 호출 경로도 기본 업비트 저장소를 사용하도록 보장한다."""
         if not cls._configured:
             cls.configure()
 
@@ -217,12 +217,12 @@ class AIProviderTelemetry:
                     if str(exchange).strip()
                 }
             # 이전 버전이 남긴 최신 4xx/5xx도 재시작 직후 신규 BUY를 열지 않도록 보수적으로 승격한다.
-            if "bithumb" not in cls._entry_safety:
+            if "upbit" not in cls._entry_safety:
                 latest = max(restored.values(), key=lambda item: float(item.get("last_event_at", 0.0)), default={})
                 last_event = str(latest.get("last_event", ""))
                 matched = re.search(r"HTTP (4\d\d|5\d\d)", last_event)
                 if matched:
-                    cls._entry_safety["bithumb"] = cls._normalize_entry_safety({
+                    cls._entry_safety["upbit"] = cls._normalize_entry_safety({
                         "entry_blocked": True, "status": "BLOCKED", "reason": f"legacy_http_{matched.group(1)}",
                         "context": last_event.split(" HTTP ", 1)[0], "http_status": int(matched.group(1)),
                         "updated_at": float(latest.get("last_event_at", 0.0)),
@@ -455,7 +455,7 @@ class AIProviderTelemetry:
                 cls._reset_at = time.time() + reset_seconds
                 cls._reset_remaining_raw = reset_requests[:64]
                 cls._reset_header_at = time.time()
-            elif provider == "gemini" and exchange == "bithumb":
+            elif provider == "gemini" and exchange == "upbit":
                 # Gemini 무료 쿼터는 PT 날짜를 기준으로 관리하므로, 응답 헤더 추측 없이 다음 PT 자정을 표시한다.
                 now_pt = datetime.now(ZoneInfo("America/Los_Angeles"))
                 next_pt = now_pt.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -498,7 +498,7 @@ class AIProviderTelemetry:
         with cls._lock:
             cls._ensure_configured_locked()
             cls._check_kst_daily_rollover_locked()
-            ex = str(exchange or "").strip().lower() or "bithumb"
+            ex = str(exchange or "").strip().lower() or "upbit"
             obs = cls._obs_locked(ex)
             obs["root_api_failures"] = int(obs.get("root_api_failures", 0)) + 1
             now_ts = time.time()
@@ -515,7 +515,7 @@ class AIProviderTelemetry:
             signature = f"{reason}|{context}|{model}|{status_code}|{error_code}"
             if cls._last_root_incident_signature.get(ex) != signature:
                 cls._last_root_incident_signature[ex] = signature
-                label = "업비트" if ex == "upbit" else "빗썸"
+                label = "업비트" if ex == "upbit" else ex
                 logger.warning(
                     "[Gemini 원인 API 장애] 거래소=%s reason=%s context=%s model=%s http=%s code=%s",
                     label,
@@ -533,7 +533,7 @@ class AIProviderTelemetry:
         with cls._lock:
             cls._ensure_configured_locked()
             cls._check_kst_daily_rollover_locked()
-            ex = str(exchange or "").strip().lower() or "bithumb"
+            ex = str(exchange or "").strip().lower() or "upbit"
             obs = cls._obs_locked(ex)
             obs["derived_buy_blocks"] = int(obs.get("derived_buy_blocks", 0)) + 1
             cls._save_state_locked()
@@ -546,7 +546,7 @@ class AIProviderTelemetry:
         with cls._lock:
             cls._ensure_configured_locked()
             cls._check_kst_daily_rollover_locked()
-            ex = str(exchange or "").strip().lower() or "bithumb"
+            ex = str(exchange or "").strip().lower() or "upbit"
             obs = cls._obs_locked(ex)
             obs["model_fallbacks"] = int(obs.get("model_fallbacks", 0)) + 1
             now_ts = time.time()
@@ -636,7 +636,7 @@ class AIProviderTelemetry:
                     return ""
             reason = str(state.get("reason", "provider_failure"))
             context = str(state.get("context", ""))
-            exchange_label = "업비트" if str(exchange).lower() == "upbit" else "빗썸"
+            exchange_label = "업비트" if str(exchange).lower() == "upbit" else str(exchange)
             return f"{exchange_label} Gemini 분석 장애({reason}{f', {context}' if context else ''})로 신규 BUY를 차단합니다."
 
     @classmethod
@@ -690,7 +690,7 @@ class AIProviderTelemetry:
                     last_event = str(stat["last_event"])
             calls = total["api_calls"]
             remaining_seconds = max(0, int(round(cls._reset_at - time.time()))) if cls._reset_at else 0
-            is_gemini = "gemini" in providers or exchange == "bithumb"
+            is_gemini = "gemini" in providers or exchange == "upbit"
             reset_time_kst = (
                 datetime.fromtimestamp(cls._reset_at, ZoneInfo("Asia/Seoul")).strftime("%H:%M KST" if is_gemini else "%Y-%m-%d %H:%M:%S KST")
                 if cls._reset_at else ""
@@ -726,7 +726,7 @@ class AIProviderTelemetry:
             }
 
     @classmethod
-    def get_daily_quota_budget(cls, exchange: str = "bithumb") -> dict[str, Any]:
+    def get_daily_quota_budget(cls, exchange: str = "upbit") -> dict[str, Any]:
         """거래소별 당일 AI 시도량 및 남은 쿼터 단계 정보 반환 (1,000회 기준)"""
         snap = cls.snapshot(exchange)
         calls = int(snap.get("api_calls", 0) or 0)
@@ -740,7 +740,7 @@ class AIProviderTelemetry:
         }
 
     @classmethod
-    def get_pacing_budget(cls, exchange: str = "bithumb") -> dict[str, Any]:
+    def get_pacing_budget(cls, exchange: str = "upbit") -> dict[str, Any]:
         """
         거래소별 PT 자정 잔여 시간 및 일일 쿼터 기반 24시간 페이싱 예산 계산:
         - 하루 288 사이클 동안 쿼터 조기 고갈 방지 및 사이클당 허용량 자동 조절
@@ -819,7 +819,7 @@ def _validate_schema(value: Any, schema: dict[str, Any]) -> bool:
 
 
 class BaseGeminiProvider:
-    """빗썸과 업비트가 공통으로 사용하는 Gemini API 통신 및 모델 라우팅 베이스 클래스입니다."""
+    """업비트가 사용하는 Gemini API 통신 및 모델 라우팅 베이스 클래스입니다."""
 
     name = "gemini"
     exchange = "base"
@@ -965,9 +965,8 @@ class BaseGeminiProvider:
 
     def can_call_model_safety(self, model: str, for_emergency_exit: bool = False) -> bool:
         """
-        호출 전 쿨다운 상태 및 거래소별 일일 쿼터 잔여 여부를 사전 검증합니다:
+        호출 전 쿨다운 상태 및 업비트 일일 쿼터 잔여 여부를 사전 검증합니다:
         - 업비트: GeminiTelemetry.can_call_model 검증 (소진 시 PT 자정까지 쿨다운 자동 등록, 쿼터 여유 시 사전 차단 쿨다운 자동 해제)
-        - 빗썸: AIProviderTelemetry 기반 Flash-Lite 쿼터 안전선(95%) 검증
         - 쿨다운 중인 모델은 즉시 False (단기 에러 쿨다운 및 429 보호)
         """
         now = time.time()
@@ -985,20 +984,6 @@ class BaseGeminiProvider:
                     if not is_cooling or not is_quota_guard_cooldown:
                         self.set_model_cooldown(
                             model, until_pt_midnight=True, reason="업비트 Gemini 일일 쿼터(RPD) 한도 도달",
-                        )
-                    return False
-                elif is_quota_guard_cooldown:
-                    self.clear_model_cooldown(model)
-        elif self.exchange == "bithumb":
-            stat = AIProviderTelemetry.get_model_stat(self.name, self.exchange, model)
-            calls = stat.get("calls", 0)
-            limit = 500 if "flash-lite" in model else (20 if ("-flash" in model or "hydrogen" in model) else 0)
-            if limit > 0:
-                threshold = min(limit, max(int(limit * 0.95) + 1, int(limit * 0.98))) if for_emergency_exit else int(limit * 0.95)
-                if calls >= threshold:
-                    if not is_cooling or not is_quota_guard_cooldown:
-                        self.set_model_cooldown(
-                            model, until_pt_midnight=True, reason="빗썸 Gemini 일일 쿼터(RPD) 한도 도달",
                         )
                     return False
                 elif is_quota_guard_cooldown:
@@ -1216,7 +1201,7 @@ class BaseGeminiProvider:
 
     def complete_json(
         self, prompt: str, models: list[str], schema: dict[str, Any], *, context: str, timeout: float, max_tokens: int,
-        schema_name: str = "bithumb_trading_result", strict: bool = True,
+        schema_name: str = "upbit_trading_result", strict: bool = True,
     ) -> ProviderResult:
         """Gemini generateContent 응답을 로컬 JSON 스키마 검증 뒤에만 정상 처리하며 순차 폴백을 지원한다."""
         if not self.is_configured or not models:
@@ -1458,14 +1443,14 @@ class BaseGeminiProvider:
 
 
 class GeminiProvider(BaseGeminiProvider):
-    """업비트 전용 Gemini 경계이며 공용/빗썸 키와 절대로 혼합하지 않습니다."""
+    """업비트 전용 Gemini 경계입니다."""
 
     name = "gemini"
     exchange = "upbit"
     is_entry_fail_closed = True
 
     SYSTEM_INSTRUCTION = """당신은 업비트 전용 Gemini AI 분석 보조자입니다.
-업비트에서 제공한 데이터만 사용하고 빗썸·다른 거래소 데이터, API 키, 계좌, 주문 상태를 절대로 혼합하지 마세요. 제공된 수치 외에는 추측하지 마세요.
+업비트에서 제공한 데이터만 사용하고 다른 거래소 데이터, API 키, 계좌, 주문 상태를 절대로 혼합하지 마세요. 제공된 수치 외에는 추측하지 마세요.
 ACK는 체결이 아닙니다. REST 또는 Private WebSocket의 확정 체결 전에는 포지션·손익·쿨다운·주문 완료를 단정하지 마세요.
 불확실하거나 데이터가 누락·모순되면 BUY가 아닌 HOLD를 선택하세요. 주문 실행·취소·체결 확정 권한은 없습니다.
 현재 레짐, 후보 경로(SCALP, SWING, MOMENTUM_BREAKOUT, RECOVERY_REBOUND, NEW_LISTING, SHAKEOUT_SWEEP), RS 주도주(RS >= +2.0%) 특례 규정, 신규상장 정책과 안전 차단 조건을 준수하세요. 당일 과열 상투(일반 모멘텀 +8.0% 초과, RS 주도주 +15.0% 초과)의 무리한 추격 매수는 지양하고, 수렴 돌파 초입이나 전저점 지지, 1차 파동 후 눌림목(Pullback) 및 거래량이 동반된 추세추종 러너 구간에서 승인하세요. 볼린저밴드 극단적 과열 및 윗꼬리 매도벽 덤핑 시에는 배제합니다. BUY 승인 시 진입가(ENTRY_PRICE)는 현재가 추격을 지양하고 5분봉 VWAP, MA20 또는 전저점 지지선 부근의 저점 눌림목 지정가(현재가 이하)로 산출하여 안전마진을 확보하세요. 알트코인은 비트코인 급락(CRASH)이 아닌 이상 자체 수급(호가 잔량비 >= 0.95, 약세장 >= 1.00, 비메이저 ATR% >= 0.25%)이 양호하고 손익비가 확보되면 5분봉 지지선 안착을 확인하여 독립적으로 매수를 승인하되, 폭락(CRASH)에서는 신규 진입을 제안하지 마세요. 스크리너 단계 신규상장 사전 필터로 `classify_listing_maturity()` + `is_new_listing_eligible()` SSOT에 따라 자격 미충족 NEW_LISTING 후보는 AI 입력 전에 제외됩니다.
@@ -1473,7 +1458,7 @@ API 키, 시크릿, 토큰, 계좌 또는 주문 식별자를 요구·출력·�
 
     # 텍스트 시황 브리핑 전용 지침 (거래소 격리·제공 데이터만 사용·ACK 비체결·불확실 신규 BUY 금지·비밀정보 비출력 원칙 준수)
     BRIEFING_SYSTEM_INSTRUCTION = """당신은 업비트 전용 Gemini AI 종합 시황 분석 보조자입니다.
-업비트에서 제공한 데이터만 사용하고 빗썸·다른 거래소 데이터를 절대로 혼합하지 마세요. 제공된 수치 외에는 임의로 추측하지 마세요.
+업비트에서 제공한 데이터만 사용하고 다른 거래소 데이터를 절대로 혼합하지 마세요. 제공된 수치 외에는 임의로 추측하지 마세요.
 ACK는 체결이 아닙니다. REST 또는 Private WebSocket의 확정 체결 전에는 포지션·손익·쿨다운·주문 완료를 단정하지 마세요.
 불확실하거나 데이터가 누락·모순되면 신규 BUY를 제안하지 마세요. 주문 실행·취소·체결 확정 권한은 없습니다.
 API 키, 시크릿, 토큰, 계좌 또는 주문 식별자를 요구·출력·재현하지 마세요.
@@ -1502,77 +1487,5 @@ API 키, 시크릿, 토큰, 계좌 또는 주문 식별자를 요구·출력·�
                 error_code=result.error_code,
             )
         return result
-
-
-class BithumbGeminiProvider(BaseGeminiProvider):
-    """빗썸 전용 Gemini 경계이며 업비트 키·텔레메트리와 절대로 공유하지 않습니다."""
-
-    name = "gemini"
-    exchange = "bithumb"
-    is_entry_fail_closed = True
-
-    # Flash-Lite만 탐색해 고비용 모델 승격과 암묵적 모델 폴백을 금지한다.
-    SYSTEM_INSTRUCTION = """당신은 빗썸 전용 Gemini AI 분석 보조자입니다.
-빗썸에서 제공한 데이터만 사용하고 업비트·다른 거래소 데이터, API 키, 계좌, 주문 상태를 절대로 혼합하지 마세요. 제공된 수치 외에는 추측하지 마세요.
-ACK는 체결이 아닙니다. REST 또는 Private WebSocket의 확정 체결 전에는 포지션·손익·쿨다운·주문 완료를 단정하지 마세요.
-불확실하거나 데이터가 누락·모순되면 BUY가 아닌 HOLD를 선택하세요. 주문 실행·취소·체결 확정 권한은 없습니다.
-현재 레짐, 후보 경로(SCALP, SWING, MOMENTUM_BREAKOUT, RECOVERY_REBOUND, NEW_LISTING, SHAKEOUT_SWEEP), RS 주도주(RS >= +2.0%) 특례 규정, 신규상장 정책과 안전 차단 조건을 준수하세요. 당일 과열 상투(일반 모멘텀 +8.0% 초과, RS 주도주 +15.0% 초과)의 무리한 추격 매수는 지양하고, 수렴 돌파 초입이나 전저점 지지, 1차 파동 후 눌림목(Pullback) 및 거래량이 동반된 추세추종 러너 구간에서 승인하세요. 볼린저밴드 극단적 과열 및 윗꼬리 매도벽 덤핑 시에는 배제합니다. BUY 승인 시 진입가(ENTRY_PRICE)는 현재가 추격을 지양하고 5분봉 VWAP, MA20 또는 전저점 지지선 부근의 저점 눌림목 지정가(현재가 이하)로 산출하여 안전마진을 확보하세요. 1시간봉 EMA20 대비 과도하게 이탈한 역추세 하락 종목은 배제하고, 단가 10원 미만 초저가 코인은 실질 BEP 완충 마진(+0.55% 이상)을 확인하세요. 알트코인은 비트코인 급락(CRASH)이 아닌 이상 자체 수급(호가 잔량비 >= 0.95, 약세장 >= 1.00, 비메이저 ATR% >= 0.25%)이 양호하고 손익비가 확보되면 5분봉 지지선 안착을 확인하여 독립적으로 매수를 승인하되, 폭락(CRASH)에서는 신규 진입을 제안하지 마세요. 스크리너 단계 신규상장 사전 필터로 `classify_listing_maturity()` + `is_new_listing_eligible()` SSOT에 따라 자격 미충족 NEW_LISTING 후보는 AI 입력 전에 제외됩니다.
-API 키, 시크릿, 토큰, 계좌 또는 주문 식별자를 요구·출력·재현하지 마세요. JSON 요청에는 마크다운 없는 유효 JSON만 반환하고, 모든 설명 텍스트는 자연스러운 한국어로만 작성하세요."""
-
-    # 텍스트 시황 브리핑 전용 지침 (거래소 격리·제공 데이터만 사용·ACK 비체결·불확실 신규 BUY 금지·비밀정보 비출력 원칙 준수)
-    BRIEFING_SYSTEM_INSTRUCTION = """당신은 빗썸 전용 Gemini AI 종합 시황 분석 보조자입니다.
-빗썸에서 제공한 데이터만 사용하고 업비트·다른 거래소 데이터를 절대로 혼합하지 마세요. 제공된 수치 외에는 임의로 추측하지 마세요.
-ACK는 체결이 아닙니다. REST 또는 Private WebSocket의 확정 체결 전에는 포지션·손익·쿨다운·주문 완료를 단정하지 마세요.
-불확실하거나 데이터가 누락·모순되면 신규 BUY를 제안하지 마세요. 주문 실행·취소·체결 확정 권한은 없습니다.
-API 키, 시크릿, 토큰, 계좌 또는 주문 식별자를 요구·출력·재현하지 마세요.
-요청된 시황 브리핑 지침에 따라 JSON이 아닌 자연스러운 한국어 텍스트로 명확하고 전문적인 3줄 시황 브리핑을 작성하세요."""
-
-    def _record_http_attempt(
-        self, model: str, context: str, endpoint: str, status_code: int | None,
-        duration_ms: float = 0.0, error_kind: str = "",
-    ) -> None:
-        """빗썸 전용 AIProviderTelemetry에 기록하며 업비트 GeminiTelemetry와 절대 공유하지 않는다."""
-        AIProviderTelemetry.record(self.name, self.exchange, model or "unavailable", context, status_code, duration_ms, error_kind)
-
-    def _record_entry_safety(self, result: ProviderResult, context: str) -> ProviderResult:
-        """정상 JSON 스키마 검증을 마친 호출만 신규 BUY 차단을 해제한다. 보조 분석은 신규 BUY를 차단하지 않는다."""
-        is_entry_context = not _is_auxiliary_entry_safety_context(context)
-        if is_entry_context:
-            is_success = isinstance(result.value, (dict, list))
-            AIProviderTelemetry.record_entry_safety(
-                self.exchange,
-                blocked=not is_success,
-                reason="" if is_success else (result.error_kind or "invalid_response"),
-                context=context,
-                model=result.model,
-                status_code=result.status_code,
-                error_code=result.error_code,
-            )
-        return result
-
-    def models_for(self, purpose: str, for_emergency_exit: bool = False) -> list[str]:
-        """목적별 허용 모델을 반환하며, 캐시 히트는 빗썸 전용 텔레메트리에만 기록한다."""
-        if purpose == "macro":
-            if self._macro_models is None:
-                self._macro_models = self._discover_macro_models()
-            base_list = list(self._macro_models) if self._macro_models else [self.TRADING_MODEL]
-            available = [m for m in base_list if self.can_call_model_safety(m, for_emergency_exit=for_emergency_exit)]
-            return available if available else [m for m in base_list if not self.is_model_cooling_down(m)]
-
-        if purpose == "briefing":
-            if self._briefing_models is None:
-                self._briefing_models = self._discover_briefing_models()
-            base_list = list(self._briefing_models) if self._briefing_models else list(self.BRIEFING_FALLBACK_MODELS)
-            available = [m for m in base_list if self.can_call_model_safety(m, for_emergency_exit=for_emergency_exit)]
-            return available if available else [m for m in base_list if not self.is_model_cooling_down(m)]
-
-        if self._models is None:
-            self._models = self._discover_models()
-        elif self._models:
-            # 프로세스 내 모델 목록 재사용도 빗썸 전용 텔레메트리에만 기록한다.
-            AIProviderTelemetry.record_cache_hit(self.name, self.exchange, self._models[0], "list_models")
-        base_list = list(self._models) if self._models is not None else []
-        available = [m for m in base_list if self.can_call_model_safety(m, for_emergency_exit=for_emergency_exit)]
-        return available
 
 

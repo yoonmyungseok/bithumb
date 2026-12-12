@@ -11,10 +11,10 @@ from unittest.mock import MagicMock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from order_safety import OrderFillProcessor, OrderJournal, OrderStatus
-from private_websocket_manager import BithumbPrivateWebSocketClient
+from upbit_private_websocket import UpbitPrivateWebSocketClient
 from risk_manager import DailyRiskManager, TrailingStopTracker
 from trade_memory import TradeMemoryManager
-from websocket_manager import BithumbWebSocketClient
+from upbit_websocket import UpbitWebSocketClient
 
 
 class UpbitReconciliationSafetyTests(unittest.TestCase):
@@ -83,7 +83,7 @@ class UpbitReconciliationSafetyTests(unittest.TestCase):
     def test_bithumb_private_events_are_deferred_to_main_thread(self):
         """빗썸 Private 이벤트는 수신 콜백에서 즉시 주문 저널을 수정하지 않는다."""
         received = []
-        client = BithumbPrivateWebSocketClient("access", "secret", on_order=received.append)
+        client = UpbitPrivateWebSocketClient("access", "secret", on_order=received.append)
         client._on_message(None, '{"type":"myOrder","identifier":"bot-1","state":"done"}')
         self.assertEqual(received, [])
         self.assertEqual(client.drain_order_events(), 1)
@@ -92,7 +92,7 @@ class UpbitReconciliationSafetyTests(unittest.TestCase):
     def test_bithumb_public_callbacks_are_deferred_to_main_thread(self):
         """빗썸 시세 수신 스레드는 가격 캐시와 큐 적재만 수행한다."""
         received = []
-        client = BithumbWebSocketClient(on_price_callback=lambda market, price: received.append((market, price)))
+        client = UpbitWebSocketClient(on_price_callback=lambda market, price: received.append((market, price)))
         client._on_message(None, '{"type":"ticker","code":"KRW-BTC","trade_price":100000000}')
         self.assertEqual(received, [])
         self.assertEqual(client.drain_callbacks(), 1)

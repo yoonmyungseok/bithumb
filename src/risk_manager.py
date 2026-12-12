@@ -86,11 +86,6 @@ def get_excluded_manual_holdings() -> set[str]:
     return get_excluded_markets()
 
 
-# 빗썸 소액 잔고와 사용자가 명시적으로 지정한 수동 잔고의 고정 제외 목록이다.
-# 이 목록은 빗썸의 포트폴리오·대시보드 시세 평가에만 적용한다.
-BITHUMB_FIXED_SMALL_HOLDINGS = frozenset({"ETH", "BTG", "ETZ", "MED", "PCI", "HOLO", "ETHW", "DIS"})
-
-
 def filter_small_manual_holdings(
     balances: dict[str, dict[str, float]], order_journal: Any, trailing_tracker: Any = None,
 ) -> dict[str, dict[str, float]]:
@@ -110,12 +105,7 @@ def filter_small_manual_holdings(
             avg = float(info.get("avg_buy_price", 0.0) or 0.0)
             cost = volume * avg
             small = math.isfinite(volume) and math.isfinite(avg) and math.isfinite(cost) and volume > 0 and avg > 0 and cost < StrategyPolicy.MIN_ORDER_KRW
-            # 고정 제외는 빗썸 저널에만 적용하고 봇이 관리하는 포지션은 항상 보호한다.
-            fixed_bithumb = (
-                str(getattr(order_journal, "exchange_scope", "")).lower() == "bithumb"
-                and currency.upper() in BITHUMB_FIXED_SMALL_HOLDINGS
-            )
-            if (small or fixed_bithumb) and not is_bot_managed_position(order_journal, trailing_tracker, f"KRW-{currency}"):
+            if small and not is_bot_managed_position(order_journal, trailing_tracker, f"KRW-{currency}"):
                 continue
         except (TypeError, ValueError, OverflowError):
             # 판정 불가능한 잔고는 시세 확인 및 fail-closed 대상에 남긴다.
@@ -163,7 +153,7 @@ def _fetch_held_prices(balances: dict[str, dict[str, float]], exchange_api: Any)
 
 def calculate_total_equity(
     balances: dict[str, dict[str, float]],
-    bithumb: Any,
+    exchange: Any,
     price_map: dict[str, float] | None = None,
     order_journal: Any = None,
     trailing_tracker: Any = None,
@@ -177,7 +167,7 @@ def calculate_total_equity(
     total_coin_val = 0.0
     excluded = get_excluded_manual_holdings()
     if price_map is None:
-        price_map = _fetch_held_prices(balances, bithumb)
+        price_map = _fetch_held_prices(balances, exchange)
 
     is_bot_managed_fn = None
     if order_journal is not None or trailing_tracker is not None:
@@ -201,7 +191,7 @@ def calculate_total_equity(
 
 def get_held_markets(
     balances: dict[str, dict[str, float]],
-    bithumb: Any,
+    exchange: Any,
     min_val_krw: float = 4000.0,
     price_map: dict[str, float] | None = None,
     order_journal: Any = None,
@@ -211,7 +201,7 @@ def get_held_markets(
     held = []
     excluded = get_excluded_manual_holdings()
     if price_map is None:
-        price_map = _fetch_held_prices(balances, bithumb)
+        price_map = _fetch_held_prices(balances, exchange)
     
     # 봇 관리 종목 판별기 지연 임포트
     is_bot_managed_fn = None
@@ -239,7 +229,7 @@ def get_held_markets(
 
 def build_positions_data(
     balances: dict[str, dict[str, float]],
-    bithumb: Any,
+    exchange: Any,
     strategies: dict[str, dict[str, Any]] | None = None,
     price_map: dict[str, float] | None = None,
     order_journal: Any = None,
@@ -250,7 +240,7 @@ def build_positions_data(
     strategies = strategies or {}
     excluded = get_excluded_manual_holdings()
     if price_map is None:
-        price_map = _fetch_held_prices(balances, bithumb)
+        price_map = _fetch_held_prices(balances, exchange)
 
     # 봇 관리 종목 판별기 지연 임포트
     is_bot_managed_fn = None
@@ -305,7 +295,7 @@ def build_positions_data(
 
             positions.append({
                 "market": market,
-                "korean_name": bithumb.get_korean_name(market),
+                "korean_name": exchange.get_korean_name(market),
                 "current_price": price,
                 "avg_buy_price": avg_price,
                 "balance": f"{vol:.6f}".rstrip("0").rstrip("."),
@@ -455,7 +445,7 @@ class TrailingStopTracker:
         self.state_file = os.path.join(self.data_dir, "position_state.json")
         # 명시적 exchange 인자를 우선하고, 미지정 시에만 경로명 기반 폴백을 사용한다.
         self.exchange = (str(exchange).strip().lower() if exchange else "") or (
-            "upbit" if "upbit" in self.data_dir.lower() else "bithumb"
+            "upbit"
         )
         # 포지션 최고가·진입 시각은 거래소별 DB에 격리해 복원한다.
         self.db = get_db_manager(get_exchange_db_path(self.data_dir))
@@ -982,7 +972,7 @@ class DailyRiskManager:
         os.makedirs(self.data_dir, exist_ok=True)
         self.stats_file = os.path.join(self.data_dir, "daily_stats.json")
         self.exchange = (str(exchange).strip().lower() if exchange else "") or (
-            "upbit" if "upbit" in self.data_dir.lower() else "bithumb"
+            "upbit"
         )
         # 킬스위치와 일일 통계도 거래소 전용 DB에 즉시 기록한다.
         self.db = get_db_manager(get_exchange_db_path(self.data_dir))
@@ -1203,8 +1193,8 @@ class StrategyCacheManager:
     최근 유효 분석 데이터를 복원/보존하는 영속 캐시 관리자 (P0 Quota & Efficiency Guard)
     """
 
-    def __init__(self, data_dir: str | None = None, exchange_name: str = "bithumb"):
-        self.exchange = (exchange_name or "bithumb").lower()
+    def __init__(self, data_dir: str | None = None, exchange_name: str = "upbit"):
+        self.exchange = (exchange_name or "upbit").lower()
         base_dir = data_dir or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
         if self.exchange == "upbit":
             self.cache_dir = os.path.join(base_dir, "upbit")

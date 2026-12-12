@@ -101,8 +101,8 @@ class RealtimeRiskEngine:
             if self._cached_balances and (now_ts - self._last_balance_ts < ttl):
                 return self._cached_balances
             try:
-                bithumb = self.get_exchange()
-                fresh = bithumb.get_balances()
+                exchange = self.get_exchange()
+                fresh = exchange.get_balances()
                 if fresh:
                     self._cached_balances = fresh
                     self._last_balance_ts = now_ts
@@ -134,7 +134,7 @@ class RealtimeRiskEngine:
         if ex_name:
             return str(ex_name).lower()
         if hasattr(client, "get_candlestick"):
-            return "bithumb"
+            return "upbit"
         return "upbit"
 
     def _reconcile_canceled_order(self, exchange: Any, order_uuid: str) -> None:
@@ -169,13 +169,13 @@ class RealtimeRiskEngine:
         """봇이 발행한 미체결 주문만 선별 취소하여 외부/수동 주문 보호"""
         canceled = 0
         try:
-            bithumb = self.get_exchange()
-            open_orders = bithumb.get_open_orders(market=market)
+            exchange = self.get_exchange()
+            open_orders = exchange.get_open_orders(market=market)
             for order in open_orders:
                 o_id = order.get("uuid") or order.get("order_id", "")
                 if o_id and self.order_journal.is_managed_order(o_id):
-                    bithumb.cancel_order(o_id)
-                    self._reconcile_canceled_order(bithumb, o_id)
+                    exchange.cancel_order(o_id)
+                    self._reconcile_canceled_order(exchange, o_id)
                     canceled += 1
         except Exception as e:
             logger.warning(f"미체결 주문 취소 중 오류 ({market}): {e}")
@@ -185,8 +185,8 @@ class RealtimeRiskEngine:
         """3분(180초) 이상 미체결 봇 주문만 자동 취소 및 예수금 즉시 회수"""
         canceled_count = 0
         try:
-            bithumb = self.get_exchange()
-            open_orders = bithumb.get_open_orders()
+            exchange = self.get_exchange()
+            open_orders = exchange.get_open_orders()
             now_ts = time.time()
             for order in open_orders:
                 order_uuid = order.get("uuid") or order.get("order_id", "")
@@ -216,8 +216,8 @@ class RealtimeRiskEngine:
 
                 if order_age >= max_age_seconds:
                     logger.info(f"🧹 [장기 미체결 봇 주문 청소] {market} {side} 주문 (경과: {order_age/60:.1f}분) 취소 진행")
-                    bithumb.cancel_order(order_uuid)
-                    self._reconcile_canceled_order(bithumb, order_uuid)
+                    exchange.cancel_order(order_uuid)
+                    self._reconcile_canceled_order(exchange, order_uuid)
                     canceled_count += 1
 
         except Exception as e:
@@ -229,8 +229,8 @@ class RealtimeRiskEngine:
         """[스마트 최우선 호가 재정정 (Smart Re-quoter)] 봇 발행 지정가 매수 주문만 선별 재정정"""
         requoted_count = 0
         try:
-            bithumb = self.get_exchange()
-            open_orders = bithumb.get_open_orders()
+            exchange = self.get_exchange()
+            open_orders = exchange.get_open_orders()
             now_ts = time.time()
             for order in open_orders:
                 if order.get("side") != "bid":
@@ -252,23 +252,23 @@ class RealtimeRiskEngine:
                     order_age = 0
 
                 if 60 <= order_age <= 300:
-                    current_price = float(bithumb.get_current_price(market))
+                    current_price = float(exchange.get_current_price(market))
                     if current_price > order_price and current_price <= order_price * 1.008:
-                        if hasattr(bithumb, "adjust_price_to_tick") and callable(getattr(bithumb, "adjust_price_to_tick")):
+                        if hasattr(exchange, "adjust_price_to_tick") and callable(getattr(exchange, "adjust_price_to_tick")):
                             try:
-                                adj = bithumb.adjust_price_to_tick(current_price, side="bid")
+                                adj = exchange.adjust_price_to_tick(current_price, side="bid")
                                 new_price = float(adj)
                             except (TypeError, ValueError):
-                                new_price = float(bithumb.round_price_to_tick(current_price)) if hasattr(bithumb, "round_price_to_tick") else current_price
-                        elif hasattr(bithumb, "round_price_to_tick") and callable(getattr(bithumb, "round_price_to_tick")):
-                            new_price = float(bithumb.round_price_to_tick(current_price))
+                                new_price = float(exchange.round_price_to_tick(current_price)) if hasattr(exchange, "round_price_to_tick") else current_price
+                        elif hasattr(exchange, "round_price_to_tick") and callable(getattr(exchange, "round_price_to_tick")):
+                            new_price = float(exchange.round_price_to_tick(current_price))
                         else:
                             new_price = current_price
                         logger.info(
                             f"🎛️ [스마트 호가 재정정] {market} 봇 지정가({order_price:,.2f}원) ➜ 최신 체결가({new_price:,.2f}원)로 자동 정정"
                         )
-                        bithumb.cancel_order(order_uuid)
-                        self._reconcile_canceled_order(bithumb, order_uuid)
+                        exchange.cancel_order(order_uuid)
+                        self._reconcile_canceled_order(exchange, order_uuid)
                         # 취소 직전 부분 체결이 발생했을 수 있으므로 확정된 미체결 잔여 수량만 재주문한다.
                         reconciled_order = self.order_journal.get_order_by_uuid(order_uuid)
                         if not reconciled_order or reconciled_order.get("status") != OrderStatus.CANCELED:
@@ -277,13 +277,13 @@ class RealtimeRiskEngine:
                         orig_vol = float(reconciled_order.get("requested_volume", 0.0) or order_vol)
                         filled_vol = float(reconciled_order.get("processed_executed_volume", 0.0) or 0.0)
                         requote_vol = max(0.0, orig_vol - filled_vol)
-                        if hasattr(bithumb, "round_volume") and callable(getattr(bithumb, "round_volume")):
-                            requote_vol = float(bithumb.round_volume(market, requote_vol))
+                        if hasattr(exchange, "round_volume") and callable(getattr(exchange, "round_volume")):
+                            requote_vol = float(exchange.round_volume(market, requote_vol))
                         if requote_vol <= 0.0 or (requote_vol * new_price) < self.min_order_krw:
                             logger.info("🎛️ [%s] 취소 후 잔여 수량(%.8f)이 최소 주문 금액 미만이므로 호가 재정정을 종료합니다.", market, requote_vol)
                             continue
                         self.order_executor.submit(
-                            bithumb,
+                            exchange,
                             market=market,
                             side="bid",
                             price=new_price,
@@ -291,7 +291,7 @@ class RealtimeRiskEngine:
                             ord_type="limit",
                             # 재호가도 제출 직전 최신가 확인 경계를 통과하게 한다.
                             expected_price=new_price,
-                            exchange_name=self._resolve_exchange_name(bithumb),
+                            exchange_name=self._resolve_exchange_name(exchange),
                         )
                         requoted_count += 1
         except Exception as e:
@@ -441,7 +441,7 @@ class RealtimeRiskEngine:
             return
 
         try:
-            bithumb = self.get_exchange()
+            exchange = self.get_exchange()
             currency = market.split("-")[-1]
             balances = self._get_cached_balances(ttl=1.5)
             coin_info = balances.get(currency, {"balance": 0.0, "locked": 0.0, "avg_buy_price": 0.0})
@@ -461,7 +461,7 @@ class RealtimeRiskEngine:
             if coin_value < self.min_order_krw or avg_buy_price <= 0:
                 return
 
-            korean_name = bithumb.get_korean_name(market)
+            korean_name = exchange.get_korean_name(market)
             strat = self.latest_strategies.get(market, {})
             strat_snapshot = strat.get("entry_strategy_snapshot") or {}
             curr_regime = (
@@ -552,9 +552,9 @@ class RealtimeRiskEngine:
                     )
                     self.cancel_bot_open_orders(market)
 
-                    ex_name = self._resolve_exchange_name(bithumb)
+                    ex_name = self._resolve_exchange_name(exchange)
                     order_res = self.order_executor.submit(
-                        bithumb,
+                        exchange,
                         market=market,
                         side="ask",
                         volume=coin_available,
@@ -568,7 +568,7 @@ class RealtimeRiskEngine:
                     self._invalidate_balance_cache()
 
                     self._confirm_and_record_exit(
-                        exchange=bithumb,
+                        exchange=exchange,
                         market=market,
                         korean_name=korean_name,
                         side_label="STOP_LOSS",
@@ -674,9 +674,9 @@ class RealtimeRiskEngine:
                         )
                         self.cancel_bot_open_orders(market)
 
-                        ex_name = self._resolve_exchange_name(bithumb)
+                        ex_name = self._resolve_exchange_name(exchange)
                         order_res = self.order_executor.submit(
-                            bithumb,
+                            exchange,
                             market=market,
                             side="ask",
                             volume=sell_vol,
@@ -692,7 +692,7 @@ class RealtimeRiskEngine:
                         self._invalidate_balance_cache()
 
                         self._confirm_and_record_exit(
-                            exchange=bithumb,
+                            exchange=exchange,
                             market=market,
                             korean_name=korean_name,
                             side_label=f"PARTIAL_TP_{2 if is_stage2 else 1}",
@@ -724,9 +724,9 @@ class RealtimeRiskEngine:
                     )
                     self.cancel_bot_open_orders(market)
 
-                    ex_name = self._resolve_exchange_name(bithumb)
+                    ex_name = self._resolve_exchange_name(exchange)
                     order_res = self.order_executor.submit(
-                        bithumb,
+                        exchange,
                         market=market,
                         side="ask",
                         volume=coin_available,
@@ -740,7 +740,7 @@ class RealtimeRiskEngine:
                     self._invalidate_balance_cache()
 
                     self._confirm_and_record_exit(
-                        exchange=bithumb,
+                        exchange=exchange,
                         market=market,
                         korean_name=korean_name,
                         side_label="TRAILING_STOP",

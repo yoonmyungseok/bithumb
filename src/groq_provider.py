@@ -62,7 +62,7 @@ class GroqProvider:
     def __init__(
         self,
         api_key: str | None = None,
-        exchange_scope: str = "bithumb",
+        exchange_scope: str = "upbit",
         models: list[str] | None = None,
         timeout: float = 8.0,
     ) -> None:
@@ -77,13 +77,10 @@ class GroqProvider:
         else:
             self.models = list(DEFAULT_GROQ_MODELS)
 
-        # 거래소별 전용 키 엄격 조회 (공용 키 폴백 금지 - 키 격리 준수)
+        # 업비트 전용 키 엄격 조회 (공용 키 폴백 금지 - 키 격리 준수)
         resolved_key = (api_key or "").strip()
-        if not resolved_key:
-            if self.exchange_scope == "upbit":
-                resolved_key = os.getenv("UPBIT_GROQ_API_KEY", "").strip()
-            else:
-                resolved_key = os.getenv("BITHUMB_GROQ_API_KEY", "").strip()
+        if not resolved_key and self.exchange_scope == "upbit":
+            resolved_key = os.getenv("UPBIT_GROQ_API_KEY", "").strip()
         self._api_key = resolved_key
 
         # 운영 통계 (메모리)

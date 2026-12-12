@@ -16,7 +16,7 @@ from order_safety import (
     SafeOrderExecutor,
     evaluate_pre_buy_submit_gate,
 )
-from websocket_manager import BithumbWebSocketClient
+from upbit_websocket import UpbitWebSocketClient
 
 
 class _PriceExchange:
@@ -50,7 +50,7 @@ class TestPreBuySubmitGate(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def _ready_ws(self, market: str = "KRW-ETH"):
-        ws = BithumbWebSocketClient(initial_markets=[market])
+        ws = UpbitWebSocketClient(initial_markets=[market])
         ws.is_connected = True
         ws.last_tick_time_by_market[market.upper()] = time.time()
         return ws
@@ -123,7 +123,7 @@ class TestPreBuySubmitGate(unittest.TestCase):
         self.assertEqual(code, f"PRE_BUY_WS_{WebSocketHealthState.DISCONNECTED}")
 
     def test_blocks_unsubscribed_market(self):
-        ws = BithumbWebSocketClient(initial_markets=["KRW-BTC"])
+        ws = UpbitWebSocketClient(initial_markets=["KRW-BTC"])
         ws.is_connected = True
         ws.last_tick_time_by_market["KRW-BTC"] = time.time()
         allowed, code, _, _ = evaluate_pre_buy_submit_gate(

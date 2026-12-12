@@ -168,7 +168,7 @@ class TestNightSessionAndMajorFilter(unittest.TestCase):
             ]
         }
 
-        screener = MarketScreener(bithumb_api=mock_api, min_trade_value_krw=1000000000)
+        screener = MarketScreener(exchange_api=mock_api, min_trade_value_krw=1000000000)
 
         # 1. No held positions -> BTC, ETH, SOL, XRP must NOT be in scanned candidates
         candidates = screener.scan_markets(top_count=5, held_markets=[])

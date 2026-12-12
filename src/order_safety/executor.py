@@ -149,7 +149,7 @@ class SafeOrderExecutor:
 
     def execute_twap(
         self,
-        bithumb: Any,
+        exchange: Any,
         market: str,
         side: str,
         volume: float,
@@ -164,7 +164,7 @@ class SafeOrderExecutor:
             if index:
                 time.sleep(interval_seconds)
             results.append(self.submit(
-                bithumb,
+                exchange,
                 market,
                 side,
                 volume=volume / max(1, splits),

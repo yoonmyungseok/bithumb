@@ -1,5 +1,5 @@
 [project]
-name = "bithumb-upbit-trading-bot"
+name = "upbit-ai-trading-bot"
 version = "9.26.0"
 requires-python = ">=3.11"
 
@@ -19,7 +19,6 @@ ignore = ["E501"]
 [tool.ruff.lint.isort]
 known-first-party = [
     "ai_provider",
-    "bithumb_api",
     "bot_controller",
     "dashboard_server",
     "db_manager",

@@ -430,7 +430,7 @@ class TradingOrchestrator:
                     ex_scope = (
                         getattr(exchange, "exchange_name", None)
                         or getattr(getattr(exchange, "client", None), "exchange_name", None)
-                        or "bithumb"
+                        or "upbit"
                     )
                     if StrategyPolicy.is_dynamic_slots_enabled(str(ex_scope).lower()):
                         regime_cap = StrategyPolicy.get_regime_swing_cap(btc_regime)

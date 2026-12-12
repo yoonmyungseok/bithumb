@@ -254,7 +254,7 @@ class TestSwingStrategy(unittest.TestCase):
     def test_market_screener_scan_swing_markets(self):
         """MarketScreener의 scan_swing_markets가 대형 메이저 우선 선별하는지 검증."""
         fake_api = FakeExchangeAPI()
-        screener = MarketScreener(bithumb_api=fake_api)
+        screener = MarketScreener(exchange_api=fake_api)
 
         swing_candidates = screener.scan_swing_markets(top_count=2, btc_regime="NORMAL")
         self.assertTrue(len(swing_candidates) > 0)

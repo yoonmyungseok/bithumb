@@ -3,7 +3,6 @@ import logging
 import sys
 from typing import Any
 
-from bithumb_api import BithumbAPI
 from order_safety import calculate_partial_take_profit_volume, calculate_risk_position_size
 from strategy_engine import (
     StrategyPolicy,
@@ -13,6 +12,7 @@ from strategy_engine import (
     get_time_stop_bars_5m,
     select_completed_candles,
 )
+from upbit_api import UpbitAPI
 
 # 윈도우 cp949 인코딩 표준화
 if sys.platform == "win32":
@@ -55,7 +55,7 @@ def synthesize_1h_candles(sorted_5m_candles: list[dict[str, Any]]) -> list[dict[
 
 class QuantBacktester:
     """
-    빗썸 2.0 과거 캔들 데이터 기반 비편향(Unbiased) 퀀트 백테스터 v2.0
+    업비트 과거 캔들 데이터 기반 비편향(Unbiased) 퀀트 백테스터 v2.0
     - Next-Bar Open 체결 모델링 & 시가 갭 보호(Gap Filter)
     - Pessimistic Intra-Candle Matching (동일 봉 High/Low 충돌 시 손절 우선)
     - 샹들리에 스탑: 직전 확정 봉까지의 최고가/ATR로만 산출 (캔들 내 룩어헤드 제거)
@@ -68,26 +68,26 @@ class QuantBacktester:
     def __init__(
         self,
         initial_capital: float = 1_000_000.0,
-        fee_rate: float = 0.0004,
+        fee_rate: float = 0.0005,
         slippage_rate: float = 0.001,
         risk_fraction: float = 0.01,
-        bithumb_api: Any = None,
+        api_client: Any = None,
     ):
         self.initial_capital = initial_capital
         self.fee_rate = max(0.0, fee_rate)
         self.slippage_rate = max(0.0, slippage_rate)
         self.risk_fraction = risk_fraction
-        self.bithumb = bithumb_api if bithumb_api is not None else BithumbAPI()
+        self.api = api_client if api_client is not None else UpbitAPI()
 
     def fetch_candles_paged(self, market: str, unit: int = 5, total_count: int = 200) -> list[dict[str, Any]]:
-        """Fetch historical candles with pagination (Bithumb returns newest-first)."""
+        """Fetch historical candles with pagination (Upbit returns newest-first)."""
         all_candles: list[dict[str, Any]] = []
         to_param: str | None = None
         remaining = total_count
 
         while remaining > 0:
             fetch_n = min(remaining, 200)
-            chunk = self.bithumb.get_candles(unit=unit, count=fetch_n, market=market, to=to_param)
+            chunk = self.api.get_candles(unit=unit, count=fetch_n, market=market, to=to_param)
             if not chunk:
                 break
             all_candles.extend(chunk)
@@ -1087,7 +1087,7 @@ class QuantBacktester:
 
     def _print_report(self, r: dict[str, Any]):
         print("\n" + "=" * 65)
-        print(f" 📊 [빗썸 비편향 퀀트 백테스팅 리포트 v2.0 - {r.get('market', '')}]")
+        print(f" 📊 [업비트 비편향 퀀트 백테스팅 리포트 v2.0 - {r.get('market', '')}]")
         print("=" * 65)
         print(f"• 테스트 캔들 수: {r.get('candles_tested', 0)}개 캔들")
         print(f"• 초기 투자 자본: {r.get('initial_capital', 0):,.0f} KRW")
@@ -1144,7 +1144,7 @@ class QuantBacktester:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="빗썸 퀀트 백테스팅 시뮬레이터 v2.0")
+    parser = argparse.ArgumentParser(description="업비트 퀀트 백테스팅 시뮬레이터 v2.0")
     parser.add_argument("--market", type=str, default="KRW-BTC", help="테스트할 마켓 (예: KRW-BTC, KRW-ENA)")
     parser.add_argument("--unit", type=int, default=5, help="분봉 단위 (1, 3, 5, 15, 60)")
     parser.add_argument("--count", type=int, default=200, help="캔들 개수 (최대 2000)")

@@ -2,6 +2,17 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-12 업비트 전용 코드·설정·대시보드·문서 정리
+
+- **빗썸 전용 모듈 및 진입점 제거**:
+  - `src/bithumb_api.py`, `src/bithumb_ai.py`, `src/main.py`, `src/watchdog.py`, `src/private_websocket_manager.py`, `src/websocket_manager.py`와 빗썸 전용 테스트(`tests/test_bithumb_api.py`, `tests/test_bithumb_gemini_provider.py`)를 제거했다.
+  - 직전 작업에서 `src/bithumb_api.py`와 `src/private_websocket_manager.py`에 반영됐던 `get_order` 예외 전파 및 `identifier` 정규화 보완은 `src/upbit_api.py`와 `src/upbit_private_websocket.py`에 동일하게 존재함을 확인했다.
+- **공통 모듈·대시보드·스크립트·규칙 업비트 전용화**:
+  - `src/exchange_adapter.py`, `src/ai_provider.py`, `src/gemini_analyzer.py`, `src/groq_provider.py`, `src/groq_telemetry.py`, `src/external_macro_briefing.py`, `src/market_intelligence.py`, `src/market_screener.py`, `src/backtest.py`, `src/backtest_runner.py`, `src/bot_controller.py`, `src/realtime_engine.py`, `src/risk_manager.py`, `src/trading_runtime.py`, `src/process_manager.py`, `src/dashboard_server.py`, `src/analysis_24h_generator.py`, `src/daily_quant_reporter.py`, `src/market_context_reporter.py`, `src/sheets/manual_position_collector.py` 및 프론트엔드(`dashboard/`)를 업비트 전용으로 정리했다.
+  - `.env.sample`, `pyproject.toml`, `scripts/`, `README.md`, `PROJECT_DESIGN.md`, `docs/project-design/*.md`, `docs/agent-rules/*.md`, `AGENTS.md`, `.cursor/rules/`, `tools/check_design_docs.py`를 업비트 전용 구조와 일치시켰다.
+- **사용자 데이터 보존**:
+  - `.env`, `.env.bithumb`, `.env.upbit`, `data/`, `logs/`, `reports/`, `24h/` 내 기존 데이터 및 과거 이력 문서는 삭제하지 않고 보존했다.
+
 ## 2026-12-12 주문·대사·보유량 격리 운영 위험 보완
 
 - **재호가 부분체결 과다 매수 차단 (`src/realtime_engine.py`)**:

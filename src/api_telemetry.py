@@ -1,6 +1,6 @@
 """
 거래소 REST API 호출량 및 쿼터 계측 모듈 (Exchange API Telemetry)
-- 빗썸 및 업비트 REST API 호출 횟수, 상태 코드, Rate limit(429), 잔여 쿼터 계측
+- 업비트 REST API 호출 횟수, 상태 코드, Rate limit(429), 잔여 쿼터 계측
 - KST(한국 표준시) 자정 기준 일일 카운터 자동 롤오버
 - 멀티스레드 환경에서 안전한 락(threading.Lock) 기반 동기화
 """

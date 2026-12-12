@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from ai_provider import BithumbGeminiProvider
+from ai_provider import GeminiProvider
 from gemini_analyzer import GeminiAnalyzer
 from gemini_telemetry import GeminiTelemetry
 
@@ -152,7 +152,7 @@ class GeminiMacroFlashTests(unittest.TestCase):
         }
         mock_get.return_value = mock_resp
 
-        provider = BithumbGeminiProvider("bithumb-key")
+        provider = GeminiProvider("bithumb-key")
 
         # trading 목적: 신규 BUY는 오직 TRADING_MODEL 단일 항목만
         trading_models = provider.models_for("trading")

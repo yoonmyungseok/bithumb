@@ -2,7 +2,7 @@
 
 - 15분 주기로 BTC 다중 타임프레임(1H, 4H), 공포/탐욕 지수, 거래소 동향을 종합 분석합니다.
 - 초저지연 Groq Llama 모델을 활용하여 거시 레짐 및 위험도를 산출하고 영속 캐싱합니다.
-- 거래소별 격리(bithumb/upbit)를 준수하며, 메인 루프를 방해하지 않도록 백그라운드 비동기 실행을 지원합니다.
+- 업비트 전용 격리(upbit)를 준수하며, 메인 루프를 방해하지 않도록 백그라운드 비동기 실행을 지원합니다.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ class MarketIntelligenceService:
     _instance_lock = threading.Lock()
 
     @classmethod
-    def get_instance(cls, exchange_scope: str = "bithumb", data_dir: str | None = None) -> MarketIntelligenceService:
+    def get_instance(cls, exchange_scope: str = "upbit", data_dir: str | None = None) -> MarketIntelligenceService:
         """거래소별 싱글톤 인스턴스를 반환합니다."""
         scope = exchange_scope.lower()
         with cls._instance_lock:
@@ -50,7 +50,7 @@ class MarketIntelligenceService:
                 cls._instances[scope] = cls(exchange_scope=scope, data_dir=data_dir)
             return cls._instances[scope]
 
-    def __init__(self, exchange_scope: str = "bithumb", data_dir: str | None = None) -> None:
+    def __init__(self, exchange_scope: str = "upbit", data_dir: str | None = None) -> None:
         self.exchange_scope = exchange_scope.lower()
         base_dir = data_dir or os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", self.exchange_scope)
         self.storage_path = os.path.join(base_dir, "market_intelligence.json")

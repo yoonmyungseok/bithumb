@@ -14,7 +14,9 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from base_websocket import BasePublicWebSocketClient
+from base_websocket import BasePublicWebSocketClient, WebSocketHealthState
+
+__all__ = ["UpbitWebSocketClient", "WebSocketHealthState"]
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +121,7 @@ class UpbitWebSocketClient(BasePublicWebSocketClient):
                             "qty": qty,
                         })
 
-                    # 빗썸과 같은 30초 종목별 쿨다운으로 고래 이벤트 폭주를 막는다.
+                    # 30초 종목별 쿨다운으로 고래 이벤트 폭주를 막는다.
                     last_t = self._last_whale_time.get(code, 0.0)
                     if now_ts - last_t >= 30:
                         self._last_whale_time[code] = now_ts

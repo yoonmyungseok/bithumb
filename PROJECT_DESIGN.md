@@ -1,6 +1,6 @@
-# Bithumb & Upbit AI Pro Quant Trading Bot (v9.26)
+# Upbit AI Pro Quant Trading Bot (v9.26)
 
-빗썸과 업비트를 엄격히 분리해 운영하는 AI 퀀트 트레이딩 시스템의 설계 문서 진입점입니다. 기존 참조 호환성을 위해 이 경로는 유지하며, 실제 설계의 단일 원본은 아래 하위 문서입니다.
+업비트 전용으로 운영하는 AI 퀀트 트레이딩 시스템의 설계 문서 진입점입니다. 기존 참조 호환성을 위해 이 경로는 유지하며, 실제 설계의 단일 원본은 아래 하위 문서입니다.
 
 > [!IMPORTANT]
 > 코드·전략·안전 정책·데이터 흐름·운영 절차를 변경할 때는 관련 설계 문서와 [변경 이력](docs/project-design/changelog.md)을 같은 변경에서 갱신해야 합니다. 정책 수치는 코드의 `StrategyPolicy`와 실제 실행 경로가 단일 기준입니다.
@@ -22,5 +22,5 @@
 - macOS 개별 재시작 스크립트의 백그라운드 실행·워치독 감시·상태 확인과 업비트 Gemini 진입 안전 상태 표시는 [운영 및 관측성](docs/project-design/operations-and-observability.md)을 따른다.
 - DB 연결 수명과 요청 스레드 종료 후 자원 회수는 [운영 및 관측성](docs/project-design/operations-and-observability.md)의 SQLite 연결 관리 절차를 따른다.
 - `docs/agent-rules/`는 작업 규칙의 단일 원본이고, 이 문서 묶음은 실제 구현 구조와 동작 흐름을 설명한다.
-- 빗썸과 업비트의 키, API 클라이언트, 포트, 주문 상태, 데이터, 로그, 거래 메모리는 혼합하지 않는다.
+- 업비트의 키, API 클라이언트, 포트, 주문 상태, 데이터, 로그, 거래 메모리를 안전하게 격리한다.
 - 주문 ACK, `OPEN`, Private WebSocket 이벤트는 체결 확정이 아니다. REST 대사 전 신규 BUY는 fail-closed로 차단하며 기존 포지션 보호는 유지한다.

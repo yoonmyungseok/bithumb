@@ -1,4 +1,4 @@
-"""신규 BUY 주문 제출 직전 fail-closed 안전 게이트 (빗썸·업비트 공통)."""
+"""신규 BUY 주문 제출 직전 fail-closed 안전 게이트 (업비트 전용)."""
 
 from __future__ import annotations
 

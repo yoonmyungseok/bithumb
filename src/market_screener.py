@@ -7,7 +7,6 @@ from typing import Any
 
 import requests
 
-from bithumb_api import BithumbAPI
 from market_policy import get_excluded_markets
 from order_safety.orderbook import calculate_tick_ratio
 from strategy_engine import (
@@ -91,7 +90,7 @@ def get_excluded_manual_holdings() -> set[str]:
 
 class MarketScreener:
     """
-    빗썸/업비트 실시간 거래대금 상위 + 급등 모멘텀 + BTC 대비 상대 강도(RS) 동적 탐색기 (Screener)
+    업비트 실시간 거래대금 상위 + 급등 모멘텀 + BTC 대비 상대 강도(RS) 동적 탐색기 (Screener)
     - KRW 마켓 전체를 실시간 스캔하여 거래대금과 상승률이 우수한 유망 단타 종목 자동 선별
     - RISK_OFF 약세장 시 BTC 대비 초과 상승(RS >= +0.8%)과 거래대금을 확인해 공격형 후보를 선별
     - 기보유 중인 코인은 매도/손절 완료 전까지 최우선으로 목록에 유지
@@ -100,7 +99,7 @@ class MarketScreener:
 
     def __init__(
         self,
-        bithumb_api: BithumbAPI,
+        exchange_api: Any,
         min_trade_value_krw: float = 1_000_000_000.0,
         min_change_rate: float = 0.005,
         max_change_rate: float = 0.30,
@@ -109,7 +108,7 @@ class MarketScreener:
         early_breakout_min_change_rate: float = 0.003,
         early_breakout_max_candidates: int = 2,
     ):
-        self.api = bithumb_api
+        self.api = exchange_api
         self.min_trade_value_krw = min_trade_value_krw
         self.min_change_rate = min_change_rate
         self.max_change_rate = max_change_rate

@@ -29,9 +29,9 @@ import {
   // State Management
   const state = {
     currentTab: 'all',
-    activeExchange: 'combined',
-    enabledExchanges: ['bithumb', 'upbit'],
-    defaultExchange: 'combined',
+    activeExchange: 'upbit',
+    enabledExchanges: ['upbit'],
+    defaultExchange: 'upbit',
     customPort: window.location.port || '7979',
     autoRefreshInterval: 5000,
     timerId: null,
@@ -84,7 +84,7 @@ import {
 
   // Formatters (/src/modules/formatters.js 공용 사용)
 
-  const exchangeNames = { combined: '통합', bithumb: '빗썸', upbit: '업비트' };
+  const exchangeNames = { combined: '통합', upbit: '업비트' };
 
   function isStatusObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -93,7 +93,6 @@ import {
   // 독립 봇 응답은 기존 서버 타이틀로 출처를 확인한다. 통합 응답에는 거래소 간 대체를 허용하지 않는다.
   function getDirectStatusExchange(data) {
     if (!isStatusObject(data)) return null;
-    if (data.title === 'Bithumb Trading Core API') return 'bithumb';
     if (data.title === 'Upbit Trading Core API') return 'upbit';
     return null;
   }
@@ -1785,10 +1784,10 @@ import {
     } else if (data && Array.isArray(data.enabled_exchanges) && data.enabled_exchanges.length > 0) {
       state.enabledExchanges = data.enabled_exchanges
         .map(x => String(x || '').trim().toLowerCase())
-        .filter(x => x === 'bithumb' || x === 'upbit');
+        .filter(x => x === 'upbit');
     }
     if (state.enabledExchanges.length === 0) {
-      state.enabledExchanges = ['bithumb', 'upbit'];
+      state.enabledExchanges = ['upbit'];
     }
     const isSingle = state.enabledExchanges.length === 1;
     state.defaultExchange = (data && data.default_exchange)
@@ -3310,7 +3309,7 @@ import {
     try {
       const baseUrl = getApiBaseUrl();
       const ex = state.activeExchange === 'combined'
-        ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+        ? ('upbit')
         : state.activeExchange;
       const [res, presetRes] = await Promise.all([
         fetch(`${baseUrl}/api/config`),
@@ -3379,7 +3378,7 @@ import {
       const headers = { 'Content-Type': 'application/json' };
       if (actionToken) headers['X-Dashboard-Action-Token'] = actionToken;
       const ex = state.activeExchange === 'combined'
-        ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+        ? ('upbit')
         : state.activeExchange;
 
       const res = await fetch(`${baseUrl}/api/config/presets`, {
@@ -3410,7 +3409,7 @@ import {
     try {
       const baseUrl = getApiBaseUrl();
       const ex = state.activeExchange === 'combined'
-        ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+        ? ('upbit')
         : state.activeExchange;
       const res = await fetch(`${baseUrl}/api/config/history?exchange=${encodeURIComponent(ex)}&limit=30`);
       if (!res.ok) return;
@@ -3688,7 +3687,7 @@ import {
       if (actionToken) headers['X-Dashboard-Action-Token'] = actionToken;
 
       const ex = state.activeExchange === 'combined'
-        ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+        ? ('upbit')
         : state.activeExchange;
 
       const res = await fetch(`${baseUrl}/api/backtest/run`, {
@@ -3841,13 +3840,13 @@ import {
     state.selectedCoin = market;
     const cleanSymbol = market.replace('KRW-', '');
 
-    // 거래소 판별: 파라미터 exchange > activeExchange > 기본값 bithumb
-    let targetEx = (exchange || state.activeExchange || 'bithumb').toLowerCase();
+    // 거래소 판별: 파라미터 exchange > activeExchange > 기본값 upbit
+    let targetEx = (exchange || state.activeExchange || 'upbit').toLowerCase();
     if (targetEx === 'combined') {
-      targetEx = state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb';
+      targetEx = 'upbit';
     }
-    const tvPrefix = targetEx === 'upbit' ? 'UPBIT' : 'BITHUMB';
-    const exNameKo = targetEx === 'upbit' ? '업비트' : '빗썸';
+    const tvPrefix = 'UPBIT';
+    const exNameKo = '업비트';
 
     if (titleEl) titleEl.innerText = `[${exNameKo}] ${market} 실시간 인터랙티브 차트 (TradingView)`;
 
@@ -4450,7 +4449,7 @@ import {
     state.isAnalyticsLoading = true;
     const dVal = Number.isFinite(Number(days)) ? Number(days) : 14;
     const ex = state.activeExchange === 'combined'
-      ? (state.defaultExchange === 'upbit' ? 'upbit' : 'bithumb')
+      ? ('upbit')
       : state.activeExchange;
     const requestedScope = state.activeExchange;
     const statusEl = document.getElementById('analytics-status');

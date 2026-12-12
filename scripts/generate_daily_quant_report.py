@@ -24,7 +24,7 @@ def main() -> None:
     parser.add_argument(
         "--exchange",
         default=None,
-        help="분석 대상 거래소 (예: upbit, bithumb, bithumb,upbit). 미지정 시 ENABLED_EXCHANGES 환경변수 사용",
+        help="분석 대상 거래소 (기본: upbit)",
     )
     args = parser.parse_args()
 

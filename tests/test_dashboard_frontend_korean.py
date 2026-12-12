@@ -107,11 +107,10 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         const formatKrw = () => '0';
         {funcs}
         renderOrderJournalTable([
-          {{ exchange: 'bithumb', market: 'KRW-BTC', side: 'bid', status: 'ACKNOWLEDGED', timestamp: 'now' }},
+          {{ exchange: 'upbit', market: 'KRW-BTC', side: 'bid', status: 'ACKNOWLEDGED', timestamp: 'now' }},
           {{ exchange: 'upbit', market: 'KRW-BTC', side: 'ask', status: 'PARTIALLY_FILLED', executed_volume: 0.5, timestamp: 'now' }},
           {{ market: 'KRW-BTC', status: '<img>', timestamp: 'now' }}
         ]);
-        assert.match(tbody.innerHTML, /빗썸/);
         assert.match(tbody.innerHTML, /업비트/);
         assert.match(tbody.innerHTML, /거래소 확인 불가/);
         assert.match(tbody.innerHTML, /방향 확인 불가/);
@@ -199,9 +198,9 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         data.enabled_exchanges = ['upbit'];
         assert.equal(getDashboardContext(data, 'combined', 103).total, 1);
 
-        const direct = {{ ...snapshot(0, ready), title: 'Bithumb Trading Core API' }};
-        assert.equal(selectDashboardStatus(direct, 'upbit'), null);
-        assert.equal(getDashboardContext(direct, 'bithumb', 103).available, 1);
+        const direct = {{ ...snapshot(0, ready), title: 'Upbit Trading Core API' }};
+        assert.equal(selectDashboardStatus(direct, 'upbit').total_equity, 0);
+        assert.equal(getDashboardContext(direct, 'upbit', 103).available, 1);
         """
         proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -516,7 +515,7 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
     def test_show_chart_modal_exchange_routing(self):
         """showChartModal이 전달된 exchange 파라미터를 우선 반영하는지 검증"""
         self.assertIn("window.showChartModal = function (market, exchange)", self.app_js_content)
-        self.assertIn("targetEx = (exchange || state.activeExchange || 'bithumb')", self.app_js_content)
+        self.assertIn("targetEx = (exchange || state.activeExchange || 'upbit')", self.app_js_content)
 
     def test_render_policy_guide_dynamic_ssot(self):
         """renderPolicyGuide가 breakeven_stop_pct 및 min_profit_buffer_pct를 올바르게 바인딩하는지 검증"""

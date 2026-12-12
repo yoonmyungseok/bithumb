@@ -802,7 +802,7 @@ class ConfigPresetStore:
     """거래소별 전략 프리셋 및 공통 설정 변경 이력 저장소 (민감정보 제외)."""
 
     def __init__(self, exchange: str = "upbit", data_dir: str | None = None):
-        self.exchange = "upbit" if str(exchange or "upbit").strip().lower() == "upbit" else "bithumb"
+        self.exchange = "upbit"
         if data_dir is None:
             project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             data_dir = os.path.join(project_root, "data", "upbit") if self.exchange == "upbit" else os.path.join(project_root, "data")

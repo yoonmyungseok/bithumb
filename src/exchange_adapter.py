@@ -145,11 +145,6 @@ class ExchangeAdapter:
         return method(markets) if callable(method) else []
 
 
-class BithumbAdapter(ExchangeAdapter):
-    def __init__(self, client: ExchangeClient, data_dir: str = "data", web_port: int = 7979):
-        super().__init__(client, ExchangeProfile("bithumb", "빗썸", data_dir, web_port))
-
-
 class UpbitAdapter(ExchangeAdapter):
     def __init__(self, client: ExchangeClient, data_dir: str = "data/upbit", web_port: int = 7980, excluded_markets: frozenset[str] | None = None):
         protected = excluded_markets or frozenset({"KRW-HOLO"})

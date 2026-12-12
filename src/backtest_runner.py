@@ -4,7 +4,6 @@ import uuid
 from typing import Any
 
 from backtest import QuantBacktester
-from bithumb_api import BithumbAPI
 from strategy_engine import StrategyPolicy
 from upbit_api import UpbitAPI
 
@@ -32,7 +31,7 @@ class BacktestRunner:
     def _create_api_client(self, exchange: str) -> Any:
         if self._api_factory is not None:
             return self._api_factory(exchange)
-        return UpbitAPI() if exchange == "upbit" else BithumbAPI()
+        return UpbitAPI()
 
     @staticmethod
     def _normalize_markets(markets: list[str] | None) -> list[str]:
@@ -174,11 +173,11 @@ class BacktestRunner:
     ) -> None:
         try:
             api_client = self._create_api_client(exchange)
-            fee_rate = 0.0005 if exchange == "upbit" else 0.0004
+            fee_rate = 0.0005
             backtester = QuantBacktester(
                 initial_capital=initial_capital,
                 fee_rate=fee_rate,
-                bithumb_api=api_client,
+                api_client=api_client,
             )
             candle_count = min(2000, max(120, days * 288))
             btc_candles = backtester.fetch_candles_paged("KRW-BTC", unit=5, total_count=candle_count)

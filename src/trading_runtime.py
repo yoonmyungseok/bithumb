@@ -593,7 +593,7 @@ class TradingCycleEngine:
         # 독립 시드 모드(ISOLATED_BOT_BUDGET_MODE) 및 수동 자산 분리 설정 로드
         from position_guard import get_bot_held_markets
 
-        ex_scope = getattr(profile, "exchange_key", "bithumb")
+        ex_scope = getattr(profile, "exchange_key", "upbit")
         isolated_bot_budget_mode = get_exchange_env_setting(
             ex_scope, "ISOLATED_BOT_BUDGET_MODE", default=False, type_cast=bool,
         )
@@ -770,7 +770,7 @@ class TradingCycleEngine:
             )
             if len(capped_markets) < original_count:
                 excluded = [market for market in target_markets if market not in capped_markets]
-                ex_name = "업비트" if profile.exchange_key == "upbit" else "빗썸"
+                ex_name = "업비트"
                 logger.info(
                     "📊 [%s 사이클 분석 상한] %d개→%d개 축소 (상한=%d, 제외=%s)",
                     ex_name,
@@ -801,8 +801,8 @@ class TradingCycleEngine:
         )
         timings["전략사전조회"] = time.monotonic() - input_prefetch_started_at
         candle_prefetch_cache: dict[str, dict[str, Any]] = {}
-        # 빗썸과 업비트 모두 캔들 병렬 사전 조회를 적용한다 (빗썸은 Rate Limit 안전을 위해 워커 3개 제한).
-        prefetch_workers = 3 if profile.exchange_key == "bithumb" else 5
+        # 캔들 병렬 사전 조회를 적용한다.
+        prefetch_workers = 5
         candle_prefetch_started_at = time.monotonic()
         candle_prefetch_cache = ctx.orchestrator.prefetch_cycle_candles(
             exchange,
@@ -2952,15 +2952,10 @@ class TradingCycleEngine:
         )
         slow_markets = slow_markets if slow_markets is not None else []
 
-        # 거래소별 격리된 텔레메트리로부터 일일 쿼터 가드 상태 및 24시간 페이싱 예산을 도출한다.
-        if getattr(profile, "exchange_key", "") == "bithumb":
-            from ai_provider import AIProviderTelemetry
-            quota_budget = AIProviderTelemetry.get_daily_quota_budget("bithumb")
-            pacing_budget = AIProviderTelemetry.get_pacing_budget("bithumb") if hasattr(AIProviderTelemetry, "get_pacing_budget") else {}
-        else:
-            from gemini_telemetry import GeminiTelemetry
-            quota_budget = GeminiTelemetry.get_daily_quota_budget()
-            pacing_budget = GeminiTelemetry.get_pacing_budget() if hasattr(GeminiTelemetry, "get_pacing_budget") else {}
+        # 업비트 전용 텔레메트리로부터 일일 쿼터 가드 상태 및 24시간 페이싱 예산을 도출한다.
+        from gemini_telemetry import GeminiTelemetry
+        quota_budget = GeminiTelemetry.get_daily_quota_budget()
+        pacing_budget = GeminiTelemetry.get_pacing_budget() if hasattr(GeminiTelemetry, "get_pacing_budget") else {}
 
         if quota_budget.get("is_critical"):
             max_ai_candidates = 0
@@ -3329,17 +3324,6 @@ class TradingCycleEngine:
             except Exception as exc:
                 self.context.logger.debug("업비트 REST 계측 스냅샷 실패 (무시): %s", exc)
                 return {}
-        elif self.profile.exchange_key == "bithumb":
-            try:
-                ex = self.context.create_exchange_client()
-                telem = ex.get_telemetry() if hasattr(ex, "get_telemetry") else {}
-                return {
-                    "total_calls": float(telem.get("total_calls", 0)),
-                    "rate_limited": float(telem.get("rate_limited", 0)),
-                }
-            except Exception as exc:
-                self.context.logger.debug("빗썸 REST 계측 스냅샷 실패 (무시): %s", exc)
-                return {}
         return {}
 
     def run_cycle(self) -> None:
@@ -3411,10 +3395,4 @@ class TradingCycleEngine:
                         int(delta.get("candle_coalesced_waits", 0.0)),
                         delta.get("rate_limit_wait_seconds", 0.0),
                         int(delta.get("rate_limit_wait_count", 0.0)),
-                    )
-                elif self.profile.exchange_key == "bithumb" and delta.get("total_calls", 0.0) > 0:
-                    logger.info(
-                        "[빗썸 REST 사이클 계측] 총 호출=%d회 (RateLimit=%d회)",
-                        int(delta.get("total_calls", 0.0)),
-                        int(delta.get("rate_limited", 0.0)),
                     )

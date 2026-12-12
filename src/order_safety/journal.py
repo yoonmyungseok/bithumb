@@ -216,7 +216,7 @@ class OrderJournal:
 
         # SQLite 백업 동기화 (실패해도 JSON 영속화가 성공했으면 크리티컬 실패로 취급하지 않음)
         try:
-            ex = self.exchange_scope or "bithumb"
+            ex = self.exchange_scope or "upbit"
             for order in self.orders[-5:]:
                 self.db.upsert_order(ex, order)
         except Exception as exc:

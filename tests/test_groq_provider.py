@@ -30,24 +30,17 @@ class TestGroqProvider(unittest.TestCase):
 
     def test_availability_and_key_resolution(self):
         # 키 없을 때
-        provider = GroqProvider(exchange_scope="bithumb")
+        provider = GroqProvider(exchange_scope="upbit")
         self.assertFalse(provider.is_available)
         res = provider.complete_json("test prompt")
         self.assertFalse(res.success)
         self.assertEqual(res.error_kind, "API_KEY_MISSING")
 
-        # 거래소별 전용 키 확인
-        os.environ["BITHUMB_GROQ_API_KEY"] = "gsk_bithumb_key"
-        bt_provider = GroqProvider(exchange_scope="bithumb")
-        self.assertTrue(bt_provider.is_available)
-        self.assertEqual(bt_provider._api_key, "gsk_bithumb_key")
-
-        # 업비트 격리 확인
-        up_provider = GroqProvider(exchange_scope="upbit")
-        self.assertFalse(up_provider.is_available)
+        # 업비트 전용 키 확인
         os.environ["UPBIT_GROQ_API_KEY"] = "gsk_upbit_key"
         up_provider2 = GroqProvider(exchange_scope="upbit")
         self.assertTrue(up_provider2.is_available)
+        self.assertEqual(up_provider2._api_key, "gsk_upbit_key")
         self.assertEqual(up_provider2._api_key, "gsk_upbit_key")
 
         # 공용 GROQ_API_KEY가 설정되어 있어도 거래소 전용 키가 없으면 격리 원칙에 따라 비활성(False)

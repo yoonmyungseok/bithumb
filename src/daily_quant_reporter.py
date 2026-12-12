@@ -43,20 +43,15 @@ try:
     upbit_env = PROJECT_ROOT / ".env.upbit"
     if upbit_env.exists():
         load_dotenv(upbit_env, override=False)
-    bithumb_env = PROJECT_ROOT / ".env.bithumb"
-    if bithumb_env.exists():
-        load_dotenv(bithumb_env, override=False)
 except Exception:
     pass
 
 REPORTS_DIR = PROJECT_ROOT / "reports"
 DATA_DIR = PROJECT_ROOT / "data"
-BITHUMB_DB = DATA_DIR / "trading.db"
 UPBIT_DB = DATA_DIR / "upbit" / "trading.db"
-DEFAULT_ENABLED_EXCHANGES = ("bithumb", "upbit")
+DEFAULT_ENABLED_EXCHANGES = ("upbit",)
 EXCHANGE_LABELS = {
     "upbit": ("업비트", "업비트 (Upbit)"),
-    "bithumb": ("빗썸", "빗썸 (Bithumb)"),
 }
 
 
@@ -103,7 +98,7 @@ class GenerationOutcome:
 
 
 def fetch_btc_macro(start_dt: datetime.datetime, end_dt: datetime.datetime) -> dict[str, Any]:
-    """업비트/빗썸 공개 API를 통해 BTC 24시간 OHLCV 및 변동률 수집."""
+    """업비트 공개 API를 통해 BTC 24시간 OHLCV 및 변동률 수집."""
     to_utc_str = end_dt.strftime("%Y-%m-%d %H:%M:%S")
     url = f"https://api.upbit.com/v1/candles/minutes/60?market=KRW-BTC&to={urllib.parse.quote(to_utc_str)}&count=24"
     try:
@@ -297,13 +292,9 @@ class DailyQuantReportGenerator:
         self._gemini_api_key = (
             gemini_api_key
             or os.getenv("UPBIT_GEMINI_API_KEY", "").strip()
-            or os.getenv("BITHUMB_GEMINI_API_KEY", "").strip()
         )
         self._groq_api_key = (
-            (
-                os.getenv("UPBIT_GROQ_API_KEY", "").strip()
-                or os.getenv("BITHUMB_GROQ_API_KEY", "").strip()
-            )
+            os.getenv("UPBIT_GROQ_API_KEY", "").strip()
             if groq_api_key is None
             else groq_api_key.strip()
         )
@@ -692,7 +683,7 @@ class DailyQuantReportGenerator:
 
         btc_info = fetch_btc_macro(start_dt, end_dt)
         upbit_data = analyze_exchange_data(UPBIT_DB, start_str, end_str) if "upbit" in self.enabled_exchanges else None
-        bithumb_data = analyze_exchange_data(BITHUMB_DB, start_str, end_str) if "bithumb" in self.enabled_exchanges else None
+        bithumb_data = None
 
         prompt = self._build_prompt(start_dt, end_dt, btc_info, upbit_data, bithumb_data)
 

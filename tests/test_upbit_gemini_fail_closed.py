@@ -170,7 +170,7 @@ class UpbitGeminiFailClosedTests(unittest.TestCase):
     def test_upbit_briefing_uses_briefing_system_instruction(self, mock_post):
         """업비트 브리핑 context 호출 시 BRIEFING_SYSTEM_INSTRUCTION이 주입되어야 한다."""
         prompt = GeminiProvider.BRIEFING_SYSTEM_INSTRUCTION
-        for phrase in ("업비트", "빗썸", "ACK는 체결이 아닙니다", "신규 BUY", "주문 실행", "한국어"):
+        for phrase in ("업비트", "다른 거래소", "ACK는 체결이 아닙니다", "신규 BUY", "주문 실행", "한국어"):
             self.assertIn(phrase, prompt)
 
         success_resp = MagicMock(status_code=200)

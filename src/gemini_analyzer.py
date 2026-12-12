@@ -233,16 +233,16 @@ class GeminiAnalyzer:
         GeminiTelemetry.record_http_attempt(model, context, endpoint, status_code, error_kind)
 
     def _uses_upbit_gemini_telemetry(self) -> bool:
-        """빗썸 전용 Provider는 업비트 Gemini 쿼터·캐시 계측을 공유하지 않는다."""
+        """업비트 Gemini 쿼터·캐시 계측 사용 여부를 반환한다."""
         return getattr(self.provider, "exchange", "upbit") == "upbit"
 
     def _record_cache_hit(self, market: str) -> None:
-        """업비트 기존 캐시 계측만 유지하고 빗썸은 전용 Provider 호출 계측으로 분리한다."""
+        """업비트 캐시 계측을 기록한다."""
         if self._uses_upbit_gemini_telemetry():
             GeminiTelemetry.record_cache_hit(market)
 
     def _record_local_fallback(self, market: str, reason: str) -> None:
-        """빗썸 fail-closed에서는 로컬 BUY 폴백을 기록하거나 실행하지 않는다."""
+        """fail-closed 정책상 로컬 BUY 폴백이 허용된 경우에만 기록한다."""
         if self._uses_upbit_gemini_telemetry():
             GeminiTelemetry.record_local_fallback(market, reason)
 
@@ -668,7 +668,7 @@ class GeminiAnalyzer:
         self.__class__._LAST_MACRO_DIAG_TS = value
 
     def __init__(self, api_key: str = "", provider: AIProvider | None = None):
-        # 기존 공개 생성자 계약은 유지하되, 빗썸은 Provider가 자격증명을 내부에만 보관한다.
+        # 기존 공개 생성자 계약은 유지하되, Provider가 자격증명을 내부에만 보관한다.
         self.provider: AIProvider = provider or GeminiProvider((api_key or os.getenv("GEMINI_API_KEY", "")).strip())
         self.api_key = "provider-configured" if provider is not None else (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
         self._lock = threading.RLock()
@@ -1480,7 +1480,7 @@ class GeminiAnalyzer:
         if not self.api_key:
             return None
 
-        ex = getattr(self.provider, "exchange", "bithumb")
+        ex = getattr(self.provider, "exchange", "upbit")
         resolved_schema_name = schema_name or f"{ex}_batch_result"
 
         is_emergency = "holding" in context or "emergency" in context
@@ -1613,7 +1613,7 @@ class GeminiAnalyzer:
             parsed = self._call_gemini_json(
                 prompt, candidate_models=holding_models, timeout=12.0, schema=HOLDING_JSON_SCHEMA,
                 context=f"holding_eval:{market}",
-                schema_name=f"{getattr(self.provider, 'exchange', 'bithumb')}_holding_result",
+                schema_name=f"{getattr(self.provider, 'exchange', 'upbit')}_holding_result",
             )
             if isinstance(parsed, dict):
                 act = str(parsed.get("ACTION", "HOLD")).upper()
@@ -1708,7 +1708,7 @@ class GeminiAnalyzer:
                 return ranked_candidates
 
         try:
-            reset_desc = "09:00 KST(업비트 기준)" if "upbit" in exchange_scope else "00:00 KST(빗썸 기준)"
+            reset_desc = "09:00 KST(업비트 기준)"
             cand_rows = []
             for i, c in enumerate(candidates[:10], 1):
                 m = c.get("market", "")
@@ -1754,7 +1754,7 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
 """
             parsed = self._call_gemini_json(
                 prompt, timeout=15.0, schema=RANKING_JSON_SCHEMA, context="screener_rank",
-                schema_name=f"{getattr(self.provider, 'exchange', 'bithumb')}_ranking_result",
+                schema_name=f"{getattr(self.provider, 'exchange', 'upbit')}_ranking_result",
             )
             rank_items: list[Any] = []
             if isinstance(parsed, dict) and isinstance(parsed.get("rankings"), list):
@@ -1879,8 +1879,8 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
             "summary": "BTC 정상 안정세 (로컬 규칙)",
             "action_guideline": "정상적인 퀀트 분할 매매 진행",
         }
-        # 빗썸 AI 장애 시 레짐 표기까지 정상으로 보이면 운영 판단을 흐린다.
-        bithumb_unavailable_diag = {
+        # AI 장애 시 레짐 표기까지 정상으로 보이면 운영 판단을 흐린다.
+        ai_unavailable_diag = {
             "regime": "CAUTION_PULLBACK",
             "risk_score": 70,
             "recommended_cash_ratio": 0.7,
@@ -1957,7 +1957,7 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
                 timeout=8.0,
                 schema=MACRO_JSON_SCHEMA,
                 context="macro_regime",
-                schema_name=f"{getattr(self.provider, 'exchange', 'bithumb')}_macro_result",
+                schema_name=f"{getattr(self.provider, 'exchange', 'upbit')}_macro_result",
             )
             if isinstance(parsed, dict) and "regime" in parsed:
                 rg = str(parsed.get("regime", "NORMAL")).upper()
@@ -1980,8 +1980,8 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
         except Exception as e:
             logger.warning(f"diagnose_macro_regime 예외: {e}")
 
-        if getattr(self.provider, "exchange", "") == "bithumb" and AIProviderTelemetry.get_entry_block_reason("bithumb"):
-            return bithumb_unavailable_diag
+        if AIProviderTelemetry.get_entry_block_reason("upbit"):
+            return ai_unavailable_diag
         return fallback_diag
 
     def diagnose_macro_regime(
@@ -2023,7 +2023,7 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
                 return dict(self._macro_diag_cache)
 
             # 캐시가 전혀 없는 콜드 스타트 시점: 0ms로 fallback 즉시 반환하여 메인 사이클 블로킹 방지
-            if getattr(self.provider, "exchange", "") == "bithumb" and AIProviderTelemetry.get_entry_block_reason("bithumb"):
+            if AIProviderTelemetry.get_entry_block_reason("upbit"):
                 return {
                     "regime": "CAUTION_PULLBACK",
                     "risk_score": 70,
@@ -2094,7 +2094,7 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
             # 1단계: Groq 우선 시도 (Gemini RPD 절감)
             try:
                 from groq_provider import GroqProvider
-                scope = "bithumb" if "빗썸" in str(exchange_name) else "upbit"
+                scope = "upbit"
                 groq_provider = GroqProvider(exchange_scope=scope)
                 if groq_provider.is_available:
                     groq_res = groq_provider.complete_text(

@@ -243,7 +243,6 @@ export function formatConfirmedFillEntryType(entryType) {
 
 export function formatExchangeScopeLabel(exchange) {
   const key = String(exchange || '').toLowerCase();
-  if (key === 'bithumb') return '빗썸';
   if (key === 'upbit') return '업비트';
   return exchange || '';
 }

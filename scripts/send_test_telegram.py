@@ -70,29 +70,13 @@ def send_test_report(exchange_name: str):
 
 
 def _resolve_target_exchanges(raw_target: str | None) -> list[str]:
-    """CLI 인자가 없으면 .env의 ENABLED_EXCHANGES를 기준으로 테스트 발송 대상을 결정한다."""
+    """테스트 발송 대상 거래소(업비트 전용)를 반환한다."""
     if raw_target:
         target = raw_target.strip().lower()
-        if target in ("both", "all"):
-            return ["Bithumb", "Upbit"]
-        if target == "bithumb":
-            return ["Bithumb"]
-        if target == "upbit":
+        if target in ("upbit", "all"):
             return ["Upbit"]
         return []
-
-    load_dotenv(ROOT_DIR / ".env")
-    raw_env = str(os.getenv("ENABLED_EXCHANGES", "") or "").strip()
-    if not raw_env:
-        return ["Bithumb", "Upbit"]
-    targets: list[str] = []
-    for token in raw_env.split(","):
-        ex = token.strip().lower()
-        if ex == "bithumb" and "Bithumb" not in targets:
-            targets.append("Bithumb")
-        elif ex == "upbit" and "Upbit" not in targets:
-            targets.append("Upbit")
-    return targets or ["Bithumb", "Upbit"]
+    return ["Upbit"]
 
 
 if __name__ == "__main__":

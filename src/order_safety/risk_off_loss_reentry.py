@@ -49,7 +49,7 @@ def qualifies_risk_off_loss_reentry_record(exit_reason: str, net_pnl_krw: float)
 
 class RiskOffLossReentryGuard:
     """
-    거래소별(업비트/빗썸) 손실 재진입 방어 가드:
+    업비트 손실 재진입 방어 가드:
     1) 당일 1회 손실 시: RISK_OFF + MOMENTUM_BREAKOUT 재진입 차단 (휩소 방어).
     2) 당일 2회 이상 손실 시 (Soft Blacklist): 레짐·진입경로 불문하고 당일 자정까지 해당 종목 신규 매수 전면 차단.
     """
@@ -58,7 +58,7 @@ class RiskOffLossReentryGuard:
         self._lock = threading.RLock()
         self.exchange = str(exchange or "upbit").strip().lower()
         if not data_dir:
-            sub_dir = "bithumb" if self.exchange == "bithumb" else "upbit"
+            sub_dir = "upbit"
             d_dir = os.path.join(
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", sub_dir,
             )
@@ -111,7 +111,7 @@ class RiskOffLossReentryGuard:
         net_pnl_krw: float,
         exit_ts: float | None = None,
     ) -> None:
-        """확정 매도 체결 증가분의 손실 청산만 기록한다 (업비트 및 빗썸 지원)."""
+        """확정 매도 체결 증가분의 손실 청산만 기록한다."""
         ex_norm = str(exchange or "").strip().lower()
         if ex_norm != self.exchange:
             return

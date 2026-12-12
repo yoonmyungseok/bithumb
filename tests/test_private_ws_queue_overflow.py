@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from order_safety import OrderJournal, OrderStatus
-from private_websocket_manager import BithumbPrivateWebSocketClient
+from upbit_private_websocket import UpbitPrivateWebSocketClient
 from upbit_private_websocket import UpbitPrivateWebSocketClient
 
 
@@ -38,7 +38,7 @@ class PrivateWsQueueOverflowTests(unittest.TestCase):
 
     def test_bithumb_queue_full_invokes_overflow_callback(self):
         overflow_calls = []
-        client = BithumbPrivateWebSocketClient(
+        client = UpbitPrivateWebSocketClient(
             "access",
             "secret",
             on_order=lambda _event: None,
@@ -69,7 +69,7 @@ class PrivateWsQueueOverflowTests(unittest.TestCase):
         def on_overflow() -> None:
             journal.suspend_entry_for_reconciliation("private_ws_queue_full")
 
-        client = BithumbPrivateWebSocketClient(
+        client = UpbitPrivateWebSocketClient(
             "access",
             "secret",
             on_order=lambda _event: None,

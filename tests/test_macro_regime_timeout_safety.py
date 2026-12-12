@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from ai_provider import AIProviderTelemetry, BithumbGeminiProvider, GeminiProvider
+from ai_provider import AIProviderTelemetry, GeminiProvider
 from gemini_analyzer import MACRO_JSON_SCHEMA, GeminiAnalyzer
 from gemini_telemetry import GeminiTelemetry
 
@@ -76,7 +76,7 @@ class MacroRegimeTimeoutSafetyTests(unittest.TestCase):
         import requests
         mock_post.side_effect = requests.exceptions.Timeout("Gemini API timeout")
 
-        provider = BithumbGeminiProvider("bithumb-test-key")
+        provider = GeminiProvider("bithumb-test-key")
         result = provider.complete_json(
             "후보 랭킹",
             ["gemini-3.1-flash-lite"],

@@ -59,7 +59,7 @@ class TradeMemoryManager:
                     if record_scope == self.exchange_scope:
                         normalized_trades.append(trade)
                     elif not record_scope and self.legacy_exchange == self.exchange_scope:
-                        # 빗썸 전용 data/의 구형 기록만 명시적으로 빗썸 소유로 승격한다.
+                        # 해당 경로의 구형 기록만 명시적으로 현재 거래소 소유로 승격한다.
                         normalized_trade = dict(trade)
                         normalized_trade["exchange"] = self.exchange_scope
                         normalized_trades.append(normalized_trade)
@@ -136,7 +136,7 @@ class TradeMemoryManager:
         fee: float = 0.0,
         slippage: float = 0.0,
         order_status: str = "FILLED",
-        exchange: str = "bithumb",
+        exchange: str = "upbit",
         btc_regime: str = "UNKNOWN",
         alpha_score: int | None = None,
         indicators: dict[str, Any] | None = None,

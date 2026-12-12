@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../src")))
 
-from ai_provider import BithumbGeminiProvider, GeminiProvider
+from ai_provider import GeminiProvider
 from strategy_engine import StrategyPolicy, entry_signal
 from trading_runtime import MarketExitInputs, TradingCycleEngine
 
@@ -217,8 +217,8 @@ class TestStrategyKpiImprovements(unittest.TestCase):
     def test_ai_system_instructions_include_orderbook_and_atr_rules(self):
         self.assertIn("0.95", GeminiProvider.SYSTEM_INSTRUCTION)
         self.assertIn("0.25%", GeminiProvider.SYSTEM_INSTRUCTION)
-        self.assertIn("0.95", BithumbGeminiProvider.SYSTEM_INSTRUCTION)
-        self.assertIn("0.25%", BithumbGeminiProvider.SYSTEM_INSTRUCTION)
+        self.assertIn("0.95", GeminiProvider.SYSTEM_INSTRUCTION)
+        self.assertIn("0.25%", GeminiProvider.SYSTEM_INSTRUCTION)
 
 
 if __name__ == "__main__":

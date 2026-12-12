@@ -429,7 +429,7 @@ class TradingBotBootstrap:
             except Exception as exc:
                 self.ctx.logger.debug("%s스케줄러 종료 예외: %s", prefix, exc)
         try:
-            scope = getattr(self.profile, "exchange_key", "bithumb").lower()
+            scope = getattr(self.profile, "exchange_key", "upbit").lower()
             MarketIntelligenceService.get_instance(exchange_scope=scope).stop_periodic_updater()
         except Exception as exc:
             self.ctx.logger.debug("%s정기 시장 분석 스레드 종료 예외: %s", prefix, exc)
@@ -500,7 +500,7 @@ def execute_daily_morning_report_shared(
     get_held_markets: Callable[[dict[str, Any], Any], list[str]] | None = None,
     get_fear_and_greed_index: Callable[[], dict[str, Any]] | None = None,
 ) -> None:
-    """빗썸/업비트 공통 매일 아침 09:00 KST 일일 결산 모닝 리포트를 생성 및 전송한다."""
+    """업비트 매일 아침 09:00 KST 일일 결산 모닝 리포트를 생성 및 전송한다."""
     from risk_manager import (
         _fetch_held_prices as _default_held_prices,
     )
@@ -572,7 +572,7 @@ def execute_daily_morning_report_shared(
                 macro_diag = None
                 try:
                     from market_intelligence import MarketIntelligenceService
-                    scope = "bithumb" if "빗썸" in str(exchange_name) else "upbit"
+                    scope = "upbit"
                     groq_intel = MarketIntelligenceService.get_instance(exchange_scope=scope).get_latest_intelligence(
                         max_age_sec=1200.0
                     )

@@ -11,12 +11,12 @@ if SRC_DIR not in sys.path:
 from strategy_engine import entry_signal
 from upbit_websocket import UpbitWebSocketClient
 from upbit_websocket import WebSocketHealthState as UpbitWebSocketHealthState
-from websocket_manager import BithumbWebSocketClient, WebSocketHealthState
+from upbit_websocket import UpbitWebSocketClient, WebSocketHealthState
 
 
 class TestHotfixImprovements(unittest.TestCase):
     def test_bithumb_websocket_grace_period_and_stale_tolerance(self):
-        client = BithumbWebSocketClient(initial_markets=["KRW-BTC"])
+        client = UpbitWebSocketClient(initial_markets=["KRW-BTC"])
         client.is_connected = True
         client.last_tick_time = time.time()
 
@@ -40,7 +40,7 @@ class TestHotfixImprovements(unittest.TestCase):
         self.assertEqual(health_stale["status"], WebSocketHealthState.STALE)
 
     def test_bithumb_websocket_callback_drain_resets_delay(self):
-        client = BithumbWebSocketClient(initial_markets=["KRW-BTC"])
+        client = UpbitWebSocketClient(initial_markets=["KRW-BTC"])
         client.is_connected = True
         client.last_tick_time = time.time()
 

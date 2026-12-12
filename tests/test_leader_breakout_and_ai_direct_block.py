@@ -34,7 +34,7 @@ class TestLeaderBreakoutAndAiDirectBlock(unittest.TestCase):
                     ]
                 }
 
-        screener = MarketScreener(bithumb_api=FakeAPI(), max_change_rate=0.15)
+        screener = MarketScreener(exchange_api=FakeAPI(), max_change_rate=0.15)
         tickers = [
             # 주도주 (+10%, 거래대금 50억, RS +9%)
             {

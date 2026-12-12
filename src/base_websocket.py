@@ -1,4 +1,4 @@
-"""공통 웹소켓 베이스 모듈 (빗썸/업비트 Public 및 Private 웹소켓 공통화)
+"""공통 웹소켓 베이스 모듈 (업비트 Public 및 Private 웹소켓 공통화)
 
 - BasePublicWebSocketClient: 시세/고래 체결 콜백 큐, 상태 머신, 지수 백오프 자동 재연결
 - BasePrivateWebSocketClient: myOrder/myAsset 이벤트 큐, 오버플로우 핸들링, 순차 드레인
@@ -30,7 +30,7 @@ class WebSocketHealthState:
 
 
 class BasePublicWebSocketClient:
-    """빗썸 및 업비트 Public 웹소켓 공통 기본 클래스.
+    """업비트 Public 웹소켓 공통 기본 클래스.
 
     - 상태 머신 및 헬스 체크 SSOT
     - 콜백 큐 (최대 2000) 및 메인 스레드 직렬 드레인
@@ -346,7 +346,7 @@ class BasePublicWebSocketClient:
 
 
 class BasePrivateWebSocketClient:
-    """빗썸 및 업비트 Private 웹소켓 공통 기본 클래스.
+    """업비트 Private 웹소켓 공통 기본 클래스.
 
     - myOrder/myAsset 이벤트 큐 (최대 1000)
     - 큐 오버플로우 안전 차단 훅

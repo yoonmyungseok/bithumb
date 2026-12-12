@@ -103,7 +103,7 @@ class TestOperationalImprovements(unittest.TestCase):
                 ],
             },
         ]
-        screener = MarketScreener(bithumb_api=mock_api, max_spread_pct=0.015, min_trade_value_krw=1000000000.0)
+        screener = MarketScreener(exchange_api=mock_api, max_spread_pct=0.015, min_trade_value_krw=1000000000.0)
         results = screener.scan_markets(top_count=2)
         mock_api.get_orderbooks.assert_called()
         self.assertGreaterEqual(len(results), 1)

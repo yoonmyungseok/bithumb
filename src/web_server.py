@@ -69,7 +69,7 @@ class DashboardWebServer:
         action_handler_func: Callable[[str], str] | None = None,
         data_provider: Callable[[], dict[str, Any]] | None = None,
         action_handler: Callable[[str], str] | None = None,
-        title: str = "Bithumb AI 퀀트 트레이딩 Pro",
+        title: str = "Upbit AI 퀀트 트레이딩 Pro",
         static_dir: str | None = None,
         is_api_only: bool = False,
         config_provider: Callable[[], dict[str, Any]] | None = None,
@@ -84,7 +84,7 @@ class DashboardWebServer:
         self.action_handler = action_handler_func or action_handler or kwargs.get("action_handler")
         self.config_provider = config_provider or kwargs.get("config_provider")
         self.config_updater = config_updater or kwargs.get("config_updater")
-        self.title = title or kwargs.get("title", "Bithumb AI 퀀트 트레이딩 Pro")
+        self.title = title or kwargs.get("title", "Upbit AI 퀀트 트레이딩 Pro")
         self.is_api_only = is_api_only or kwargs.get("is_api_only", False)
         # 설정된 경우에만 원격 제어에 토큰을 요구해 기존 로컬 운영 환경의 호환을 유지한다.
         self.action_token = os.getenv("DASHBOARD_ACTION_TOKEN", "").strip()

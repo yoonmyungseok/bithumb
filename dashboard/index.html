@@ -69,15 +69,6 @@
             </svg>
             <span>통합</span>
           </button>
-          <button id="exchange_bithumb" onclick="window.switchExchange('bithumb')" class="exchange-tab-btn px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white inline-flex items-center gap-1.5">
-            <svg class="w-3.5 h-3.5 shrink-0 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="9" stroke="currentColor" fill="currentColor" fill-opacity="0.15"/>
-              <path d="M9.5 7.5h4a2.2 2.2 0 0 1 0 4.4H9.5v-4.4z" stroke="currentColor"/>
-              <path d="M9.5 11.9h4.5a2.3 2.3 0 0 1 0 4.6H9.5V11.9z" stroke="currentColor"/>
-              <line x1="9.5" y1="6" x2="9.5" y2="18" stroke="currentColor"/>
-            </svg>
-            <span>빗썸</span>
-          </button>
           <button id="exchange_upbit" onclick="window.switchExchange('upbit')" class="exchange-tab-btn px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white inline-flex items-center gap-1.5">
             <svg class="w-3.5 h-3.5 shrink-0 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="currentColor" fill-opacity="0.2"/>
@@ -260,79 +251,8 @@
         </span>
       </div>
 
-      <div id="api_cards_grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5 text-xs">
-        <!-- 1. 빗썸 Open API 카드 -->
-        <div id="api_card_bithumb" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-between space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-amber-400 flex items-center gap-1.5">
-              <span>🟡</span>빗썸 Open API
-            </span>
-            <span id="bithumb_api_badge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-              정상
-            </span>
-          </div>
-          <div>
-            <div class="text-slate-400 text-[11px]">오늘 누적 호출</div>
-            <div id="bithumb_api_calls" class="text-xl font-bold text-white mt-0.5">0<span class="text-xs font-normal text-slate-400 ml-1">회</span></div>
-          </div>
-          <div class="space-y-1 pt-1.5 border-t border-slate-800/80 text-slate-300 text-[11px]">
-            <div class="flex justify-between">
-              <span class="text-slate-400">조회 / 주문:</span>
-              <span id="bithumb_api_methods" class="font-medium">GET 0 / POST 0</span>
-            </div>
-            <div class="flex justify-between">
-              <span class="text-slate-400">오류 / 429 제한:</span>
-              <span id="bithumb_api_errors" class="font-medium text-slate-300">0 / 0회</span>
-            </div>
-            <div class="flex justify-between">
-              <span class="text-slate-400">최근 요청:</span>
-              <span id="bithumb_api_last" class="font-medium truncate max-w-[140px] text-slate-400">-</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- 2. 빗썸 Gemini AI 카드: 업비트 카드와 같은 표시 구조를 사용한다. -->
-        <div id="api_card_gemini_bithumb" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-between space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-purple-400 flex items-center gap-1.5">
-              <span>🟣</span><span id="bithumb_ai_provider_title">빗썸 Gemini AI</span>
-            </span>
-            <span id="gemini_bithumb_api_badge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
-              0.0% 소진
-            </span>
-          </div>
-          <div>
-            <div class="flex justify-between items-baseline text-[11px]">
-              <span class="text-slate-400">일일 유효 사용량 (구글 콘솔 RPD)</span>
-              <span id="gemini_bithumb_api_calls_ratio" class="text-slate-300 font-bold">0 / 1,000회</span>
-            </div>
-            <div class="w-full bg-slate-800 h-1.5 rounded-full mt-1 overflow-hidden">
-              <div id="gemini_bithumb_quota_bar" class="bg-gradient-to-r from-blue-500 to-indigo-500 h-1.5 rounded-full transition-all duration-500" style="width: 0%"></div>
-            </div>
-          </div>
-          <!-- 실제 모델 ID와 목록 조회를 모두 보여 총 호출 수와 합계가 일치하게 한다. -->
-          <div id="gemini_bithumb_models_list" class="bg-slate-950/60 rounded-lg p-1.5 space-y-1 border border-slate-800/60 text-[10px]"></div>
-          <div class="space-y-1 pt-0.5 text-slate-300 text-[11px]">
-            <div class="flex justify-between">
-              <span class="text-slate-400">⚡ AI 캐시 절감:</span>
-              <span id="gemini_bithumb_api_cache" class="font-medium text-emerald-400">0회</span>
-            </div>
-            <div class="flex justify-between">
-              <span class="text-slate-400">로컬 폴백 / 429:</span>
-              <span id="gemini_bithumb_api_fallback" class="font-medium text-slate-300">0 / 429: 0회</span>
-            </div>
-            <div class="flex justify-between">
-              <span class="text-slate-400">쿼터 리셋(PT):</span>
-              <span id="gemini_bithumb_api_reset" class="font-medium text-slate-400">-</span>
-            </div>
-            <div class="flex justify-between">
-              <span class="text-slate-400">최근 이벤트:</span>
-              <span id="gemini_bithumb_api_last" class="font-medium truncate max-w-[140px] text-slate-400">-</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- 3. 업비트 Open API 카드 -->
+      <div id="api_cards_grid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+        <!-- 1. 업비트 Open API 카드 -->
         <div id="api_card_upbit" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-between space-y-2">
           <div class="flex items-center justify-between">
             <span class="font-bold text-blue-400 flex items-center gap-1.5">
@@ -1357,14 +1277,10 @@
       </div>
       <div class="space-y-2">
         <label class="text-xs text-slate-400 block font-medium">대상 거래소 선택</label>
-        <div id="modal-action-exchange-grid" class="grid grid-cols-3 gap-2 text-xs">
+        <div id="modal-action-exchange-grid" class="grid grid-cols-2 gap-2 text-xs">
           <label id="modal_action_label_all" class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
             <input type="radio" name="modal_action_exchange" value="all" checked onchange="window.updateActionTarget()" class="accent-blue-500">
             <span class="text-slate-200 font-semibold">전체</span>
-          </label>
-          <label id="modal_action_label_bithumb" class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
-            <input type="radio" name="modal_action_exchange" value="bithumb" onchange="window.updateActionTarget()" class="accent-amber-500">
-            <span class="text-amber-300 font-semibold">빗썸만</span>
           </label>
           <label id="modal_action_label_upbit" class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer hover:border-slate-600">
             <input type="radio" name="modal_action_exchange" value="upbit" onchange="window.updateActionTarget()" class="accent-blue-400">
@@ -1398,7 +1314,7 @@
               <span>공통 트레이딩 & 리스크 설정</span>
               <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Hot-Reload</span>
             </h3>
-            <p class="text-[11px] sm:text-xs text-slate-400">변경 즉시 .env 파일에 저장되고 양 거래소(빗썸/업비트) 코어에 무중단 적용됩니다.</p>
+            <p class="text-[11px] sm:text-xs text-slate-400">변경 즉시 .env 파일에 저장되고 업비트 코어에 무중단 적용됩니다.</p>
           </div>
         </div>
         <button onclick="window.closeConfigModal()" aria-label="설정 닫기" class="text-slate-400 hover:text-slate-200 p-2 rounded-lg hover:bg-slate-800 transition min-w-[36px] min-h-[36px] flex items-center justify-center shrink-0">

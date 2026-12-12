@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from bithumb_api import BithumbAPI
+from upbit_api import UpbitAPI
 from bot_controller import BotController
 from order_safety import CooldownManager, OrderJournal, OrderStatus, SafeOrderExecutor
 from realtime_engine import RealtimeRiskEngine
@@ -46,23 +46,23 @@ class StartupAndIntegrationAuditTests(unittest.TestCase):
         self.assertIsNotNone(server.server)
         server.stop()
 
-    def test_bithumb_api_round_volume_and_tick(self):
-        # 빗썸 v2: 소수점 8자리까지 보존 및 잔고 초과 방지를 위한 내림(ROUND_DOWN) 검증
-        vol = BithumbAPI.round_volume("KRW-BTC", 0.12345678)
+    def test_upbit_api_round_volume_and_tick(self):
+        # 업비트: 소수점 8자리까지 보존 및 잔고 초과 방지를 위한 내림(ROUND_DOWN) 검증
+        vol = UpbitAPI.round_volume("KRW-BTC", 0.12345678)
         self.assertEqual(vol, 0.12345678)
 
         # 9자리 이상은 올림 없이 내림되어 잔고 초과 방지
-        vol_floor = BithumbAPI.round_volume("KRW-BTC", 0.123456789)
+        vol_floor = UpbitAPI.round_volume("KRW-BTC", 0.123456789)
         self.assertEqual(vol_floor, 0.12345678)
 
-        # EDEN 잔고 이슈 재현 케이스 검증 (283.50009262가 283.5001로 올림되지 않고 283.50009262로 유지)
-        vol_eden = BithumbAPI.round_volume("KRW-EDEN", 283.50009262)
+        # 잔고 이슈 재현 케이스 검증 (283.50009262가 283.5001로 올림되지 않고 283.50009262로 유지)
+        vol_eden = UpbitAPI.round_volume("KRW-EDEN", 283.50009262)
         self.assertEqual(vol_eden, 283.50009262)
 
-        vol_zero = BithumbAPI.round_volume("KRW-XRP", -1.0)
+        vol_zero = UpbitAPI.round_volume("KRW-XRP", -1.0)
         self.assertEqual(vol_zero, 0.0)
 
-        tick = BithumbAPI.round_price_to_tick(12345.67)
+        tick = UpbitAPI.round_price_to_tick(12345.67)
         self.assertEqual(tick, 12350.0)
 
     def test_full_system_wiring(self):
@@ -83,8 +83,8 @@ class StartupAndIntegrationAuditTests(unittest.TestCase):
             get_current_price=lambda m: 1050.0,
             get_open_orders=lambda market=None: [],
             cancel_order=lambda uuid: {"status": "0000"},
-            round_volume=BithumbAPI.round_volume,
-            round_price_to_tick=BithumbAPI.round_price_to_tick,
+            round_volume=UpbitAPI.round_volume,
+            round_price_to_tick=UpbitAPI.round_price_to_tick,
             create_order=lambda market, side, volume, price=None, ord_type="limit", client_order_id="": {"uuid": "ord-999"},
         )
 

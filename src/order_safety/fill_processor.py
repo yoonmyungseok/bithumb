@@ -160,7 +160,7 @@ class OrderFillProcessor:
                         or getattr(self.order_journal, "exchange_scope", "")
                         or ""
                     ).upper()
-                    exchange_tag = "업비트" if "UPBIT" in raw_exchange else "빗썸"
+                    exchange_tag = "업비트"
                     entry_reason = entry_snapshot.get("entry_reason") or order.get("entry_reason") or ""
                     currency = market.replace("KRW-", "")
                     total_fill_krw = int(fill_delta * effective_price)
@@ -345,7 +345,7 @@ class OrderFillProcessor:
                                 or (entry_order or {}).get("exchange")
                                 or getattr(self.trade_memory, "exchange_scope", "")
                                 or getattr(self.order_journal, "exchange_scope", "")
-                                or "bithumb"
+                                or "upbit"
                             ),
                             btc_regime=entry_snapshot.get("entry_btc_regime", "UNKNOWN"),
                             alpha_score=entry_snapshot.get("alpha_score"),

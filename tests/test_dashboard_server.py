@@ -18,17 +18,16 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.server = UnifiedDashboardServer(
             port=17999,
             host="127.0.0.1",
-            bithumb_api_url="http://127.0.0.1:17979",
             upbit_api_url="http://127.0.0.1:17980",
-            enabled_exchanges=["bithumb", "upbit"],
+            enabled_exchanges=["upbit"],
         )
 
     def test_status_observation_preserves_zero_and_distinguishes_fallback(self):
-        """0원 응답을 저장하고 실패·만료·복구를 거래소별로 기록한다."""
+        """0원 응답을 저장하고 실패·만료·복구를 업비트 기준으로 기록한다."""
         zero = MagicMock(status_code=200)
         zero.json.return_value = {"total_equity": 0, "positions": [], "recent_orders": []}
         wrong_exchange = MagicMock(status_code=200)
-        wrong_exchange.json.return_value = {**zero.json.return_value, "exchange": "upbit", "total_equity": 100}
+        wrong_exchange.json.return_value = {**zero.json.return_value, "exchange": "bithumb", "total_equity": 100}
         with (
             patch.object(self.server.http_session, "get", side_effect=[
                 zero, wrong_exchange, TimeoutError(), TimeoutError(), zero,
@@ -37,7 +36,7 @@ class UnifiedDashboardServerTests(unittest.TestCase):
             patch("dashboard_server.time.monotonic", side_effect=[100, 101, 120, 160, 161]),
             patch.object(self.server, "_build_offline_exchange_status", return_value={"online": False}),
         ):
-            read = lambda: self.server.fetch_exchange_status(self.server.bithumb_api_url, "bithumb")
+            read = lambda: self.server.fetch_exchange_status(self.server.upbit_api_url, "upbit")
             received = read()
             self.assertEqual(received["total_equity"], 0)
             self.assertEqual(received["status_observation"]["source"], "bot_response")
@@ -55,24 +54,10 @@ class UnifiedDashboardServerTests(unittest.TestCase):
             self.assertEqual(expired["status_observation"]["source"], "unavailable")
             self.assertEqual(expired["status_observation"]["last_success_at"], 1000)
             self.assertEqual(read()["status_observation"]["last_success_at"], 1061)
-        self.assertNotIn("upbit", self.server._last_known_good)
+        self.assertIn("upbit", self.server._last_known_good)
 
     def test_both_exchanges_online_aggregation(self):
-        """빗썸과 업비트가 모두 온라인일 때 자산, 손익, 포지션이 정확히 합산되는지 검증"""
-        mock_bithumb_resp = {
-            "title": "Bithumb Trading Core",
-            "total_equity": 1_000_000.0,
-            "krw_available": 500_000.0,
-            "daily_start_equity": 1_000_000.0,
-            "daily_pnl_krw": 0.0,
-            "realized_pnl_krw": 25_000.0,
-            "status": "ACTIVE",
-            "positions": [{"market": "KRW-BTC", "korean_name": "비트코인", "balance": 0.005, "avg_buy_price": 100000000.0, "current_price": 105000000.0}],
-            "candidates": [{"market": "KRW-ETH", "korean_name": "이더리움", "alpha_score": 75}],
-            "recent_trades": [{"market": "KRW-BTC", "pnl_krw": 25000.0}],
-            "recent_orders": [{"market": "KRW-BTC", "side": "bid", "price": 100000000.0}],
-            "fear_and_greed": "65점 (탐욕)",
-        }
+        """업비트가 온라인일 때 자산, 손익, 포지션이 정확히 반영되는지 검증"""
         mock_upbit_resp = {
             "title": "Upbit Trading Core",
             "total_equity": 2_000_000.0,
@@ -89,44 +74,32 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         }
 
         def mock_fetch(url, exchange_name):
-            if "17979" in url or exchange_name == "bithumb":
-                data = dict(mock_bithumb_resp)
-                data["online"] = True
-                data["exchange"] = "bithumb"
-                return data
-            else:
-                data = dict(mock_upbit_resp)
-                data["online"] = True
-                data["exchange"] = "upbit"
-                return data
+            data = dict(mock_upbit_resp)
+            data["online"] = True
+            data["exchange"] = "upbit"
+            return data
 
         self.server.fetch_exchange_status = MagicMock(side_effect=mock_fetch)
 
         agg = self.server.get_aggregated_status()
         combined = agg["combined"]
 
-        self.assertEqual(combined["total_equity"], 3_000_000.0)
-        self.assertEqual(combined["krw_available"], 1_700_000.0)
-        self.assertEqual(combined["realized_pnl_krw"], 60_000.0)
-        self.assertEqual(len(combined["positions"]), 2)
-        self.assertTrue(combined["bithumb_online"])
+        self.assertEqual(combined["total_equity"], 2_000_000.0)
+        self.assertEqual(combined["krw_available"], 1_200_000.0)
+        self.assertEqual(combined["realized_pnl_krw"], 35_000.0)
+        self.assertEqual(len(combined["positions"]), 1)
         self.assertTrue(combined["upbit_online"])
 
     def test_combined_watchlist_sorts_by_alpha_score_across_exchanges(self):
-        """통합 Watchlist는 거래소 수집 순서와 무관하게 7대 알파 점수 내림차순이어야 한다."""
+        """Watchlist는 7대 알파 점수 내림차순이어야 한다."""
         def mock_fetch(_url, exchange_name):
-            candidates = (
-                [
-                    {"market": "KRW-BTC", "alpha_score": 68},
-                    {"market": "KRW-ETH", "alpha_score": 91},
-                ]
-                if exchange_name == "bithumb"
-                else [
-                    {"market": "KRW-SOL", "alpha_score": 84},
-                    # 점수가 없거나 비수치인 후보도 화면에서 안전하게 최하위로 정렬한다.
-                    {"market": "KRW-XRP", "alpha_score": "invalid"},
-                ]
-            )
+            candidates = [
+                {"market": "KRW-BTC", "alpha_score": 68},
+                {"market": "KRW-ETH", "alpha_score": 91},
+                {"market": "KRW-SOL", "alpha_score": 84},
+                # 점수가 없거나 비수치인 후보도 화면에서 안전하게 최하위로 정렬한다.
+                {"market": "KRW-XRP", "alpha_score": "invalid"},
+            ]
             return {
                 "online": True,
                 "exchange": exchange_name,
@@ -142,49 +115,36 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         candidates = self.server.get_aggregated_status()["combined"]["candidates"]
 
         self.assertEqual([item["market"] for item in candidates], ["KRW-ETH", "KRW-SOL", "KRW-BTC", "KRW-XRP"])
-        self.assertEqual([item["exchange"] for item in candidates], ["bithumb", "upbit", "bithumb", "upbit"])
+        self.assertEqual([item["exchange"] for item in candidates], ["upbit", "upbit", "upbit", "upbit"])
 
     def test_single_exchange_offline_graceful_handling(self):
-        """한쪽 거래소가 오프라인일 때도 크래시 없이 정상 거래소 데이터와 오프라인 상태가 표시되는지 검증"""
+        """업비트가 오프라인일 때도 크래시 없이 오프라인 상태가 표시되는지 검증"""
         def mock_fetch(url, exchange_name):
-            if exchange_name == "bithumb":
-                return {
-                    "online": True,
-                    "exchange": "bithumb",
-                    "total_equity": 1_000_000.0,
-                    "krw_available": 1_000_000.0,
-                    "realized_pnl_krw": 0.0,
-                    "positions": [],
-                    "recent_orders": [],
-                }
-            else:
-                return {
-                    "online": False,
-                    "status": "OFFLINE",
-                    "exchange": "upbit",
-                    "total_equity": 0.0,
-                    "krw_available": 0.0,
-                    "realized_pnl_krw": 0.0,
-                    "positions": [],
-                    "recent_orders": [],
-                    "message": "오프라인",
-                }
+            return {
+                "online": False,
+                "status": "OFFLINE",
+                "exchange": "upbit",
+                "total_equity": 0.0,
+                "krw_available": 0.0,
+                "realized_pnl_krw": 0.0,
+                "positions": [],
+                "recent_orders": [],
+                "message": "오프라인",
+            }
 
         self.server.fetch_exchange_status = MagicMock(side_effect=mock_fetch)
 
         agg = self.server.get_aggregated_status()
         combined = agg["combined"]
 
-        self.assertEqual(combined["total_equity"], 1_000_000.0)
-        self.assertTrue(combined["bithumb_online"])
+        self.assertEqual(combined["total_equity"], 0.0)
         self.assertFalse(combined["upbit_online"])
         self.assertFalse(combined["safety"]["entry_ready"])
         self.assertIn("업비트 봇 오프라인", combined["safety"]["entry_block_reasons"])
 
     def test_combined_safety_requires_all_exchanges_to_be_entry_ready(self):
-        """통합 탭은 한 거래소라도 대사 또는 시세 상태가 불명확하면 매수를 차단한다."""
+        """대사 또는 시세 상태가 불명확하면 매수를 차단한다."""
         def mock_fetch(_url, exchange_name):
-            is_bithumb = exchange_name == "bithumb"
             return {
                 "online": True,
                 "exchange": exchange_name,
@@ -195,10 +155,10 @@ class UnifiedDashboardServerTests(unittest.TestCase):
                 "recent_trades": [],
                 "recent_orders": [],
                 "safety": {
-                    "entry_ready": is_bithumb,
-                    "entry_block_reasons": [] if is_bithumb else ["체결 대사 진행 주문 1건"],
-                    "entry_blocking_markets": [] if is_bithumb else ["KRW-FOLD"],
-                    "order_status_counts": {"FILLED": 2} if is_bithumb else {"RECONCILIATION_PENDING": 1},
+                    "entry_ready": False,
+                    "entry_block_reasons": ["체결 대사 진행 주문 1건"],
+                    "entry_blocking_markets": ["KRW-FOLD"],
+                    "order_status_counts": {"FILLED": 2, "RECONCILIATION_PENDING": 1},
                 },
             }
 
@@ -221,9 +181,8 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertTrue(protected_server.is_action_authorized("test-action-token"))
 
     def test_combined_safety_includes_exchange_feed_health(self):
-        """통합 탭은 거래소별 시세 스트림 상태를 보존하고 일부 장애를 DEGRADED로 표시한다."""
+        """시세 스트림 장애 시 DEGRADED로 표시한다."""
         def mock_fetch(_url, exchange_name):
-            healthy = exchange_name == "bithumb"
             return {
                 "online": True,
                 "exchange": exchange_name,
@@ -232,10 +191,10 @@ class UnifiedDashboardServerTests(unittest.TestCase):
                 "recent_trades": [],
                 "recent_orders": [],
                 "safety": {
-                    "entry_ready": healthy,
-                    "entry_block_reasons": [] if healthy else ["시세 스트림 비정상 (STALE)"],
+                    "entry_ready": False,
+                    "entry_block_reasons": ["시세 스트림 비정상 (STALE)"],
                     "order_status_counts": {},
-                    "feed": {"is_healthy": healthy, "status": "DATA_AVAILABLE" if healthy else "STALE"},
+                    "feed": {"is_healthy": False, "status": "STALE"},
                 },
             }
 
@@ -243,34 +202,25 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         feed = self.server.get_aggregated_status()["combined"]["safety"]["feed"]
 
         self.assertFalse(feed["is_healthy"])
-        self.assertEqual(feed["status"], "DEGRADED")
-        self.assertEqual(feed["by_exchange"]["bithumb"]["status"], "DATA_AVAILABLE")
+        self.assertEqual(feed["status"], "DATA_UNAVAILABLE")
         self.assertEqual(feed["by_exchange"]["upbit"]["status"], "STALE")
 
     @patch("requests.Session.post")
     def test_forward_action_routing(self, mock_post):
-        """거래소 타겟별 원격 액션 라우팅 검증"""
+        """업비트 타겟 원격 액션 라우팅 검증"""
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"success": True, "message": "일시정지 완료"}
         mock_post.return_value = mock_resp
 
-        # 1. 빗썸 전용 액션
-        res_bt = self.server.forward_action("pause", "bithumb")
-        self.assertTrue(res_bt["success"])
-        self.assertIn("bithumb", res_bt["results"])
-        self.assertNotIn("upbit", res_bt["results"])
-
-        # 2. 업비트 전용 액션
+        # 1. 업비트 전용 액션
         res_up = self.server.forward_action("pause", "upbit")
         self.assertTrue(res_up["success"])
         self.assertIn("upbit", res_up["results"])
-        self.assertNotIn("bithumb", res_up["results"])
 
-        # 3. 전체 액션
+        # 2. 전체 액션 (업비트 전용으로 전달)
         res_all = self.server.forward_action("pause", "all")
         self.assertTrue(res_all["success"])
-        self.assertIn("bithumb", res_all["results"])
         self.assertIn("upbit", res_all["results"])
 
     def test_alert_logs_returns_only_warning_or_higher_and_masks_secret(self):
@@ -283,34 +233,27 @@ class UnifiedDashboardServerTests(unittest.TestCase):
                 "2026-08-31 10:01:00 [WARNING] 지연 감지",
                 "2026-08-31 10:02:00 [ERROR] token=secret-value 주문 실패",
             ],
-            [], [], [], [],
+            [], [],
         ])
-        result = server.get_alert_logs("bithumb")
+        result = server.get_alert_logs("upbit")
 
         self.assertEqual([item["level"] for item in result["alerts"]], ["ERROR", "WARNING"])
-        self.assertEqual(result["exchange"], "bithumb")
+        self.assertEqual(result["exchange"], "upbit")
         self.assertNotIn("secret-value", result["alerts"][0]["message"])
         self.assertIn("token=***", result["alerts"][0]["message"])
 
     def test_alert_logs_filter_sources_by_exchange_tab(self):
-        """거래소 탭에서는 타 거래소의 로그가 섞이지 않아야 한다."""
+        """업비트 탭에서는 업비트 봇/워치독 로그만 조회된다."""
         server = UnifiedDashboardServer(port=17999)
         log_lines = {
-            "trading.log": ["2026-08-31 10:00:00 [WARNING] 빗썸 경고"],
             "trading_upbit.log": ["2026-08-31 10:01:00 [ERROR] 업비트 오류"],
-            "watchdog.log": ["[2026-08-31 10:02:00] [WARNING] [WATCHDOG] 빗썸 감시 경고"],
             "watchdog_upbit.log": ["[2026-08-31 10:03:00] [CRITICAL] [UPBIT-WATCHDOG] 업비트 감시 오류"],
             "dashboard.log": ["2026-08-31 10:04:00 [ERROR] [DASHBOARD] 통합 오류"],
         }
         server._read_recent_lines = MagicMock(side_effect=lambda path: log_lines[os.path.basename(path)])
 
-        bithumb = server.get_alert_logs("bithumb")
-        self.assertEqual({item["source"] for item in bithumb["alerts"]}, {"빗썸 봇", "빗썸 워치독"})
-        self.assertTrue(all("업비트" not in item["message"] for item in bithumb["alerts"]))
-
         upbit = server.get_alert_logs("upbit")
         self.assertEqual({item["source"] for item in upbit["alerts"]}, {"업비트 봇", "업비트 워치독"})
-        self.assertTrue(all("빗썸" not in item["message"] for item in upbit["alerts"]))
 
     def test_default_host_binding_from_env_or_default(self):
         """환경변수 DASHBOARD_HOST 설정 시 해당 값을 채택하고, 미설정 시 127.0.0.1을 기본 채택해야 한다."""
@@ -350,7 +293,7 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertIn('rel="icon"', html_content)
         self.assertIn('href="/favicon.svg"', html_content)
         self.assertIn('id="exchange_combined"', html_content)
-        self.assertIn('id="exchange_bithumb"', html_content)
+        self.assertNotIn('id="exchange_bithumb"', html_content)
         self.assertIn('id="exchange_upbit"', html_content)
         self.assertIn('id="tab_all"', html_content)
         self.assertIn('id="tab_positions"', html_content)
@@ -441,7 +384,7 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            log_path = os.path.join(tmpdir, "trading.log")
+            log_path = os.path.join(tmpdir, "trading_upbit.log")
             with open(log_path, "w", encoding="utf-8") as f:
                 f.write("2026-09-09 12:00:00 [WARNING] 첫 번째 경고 로그\n")
 
@@ -449,12 +392,12 @@ class UnifiedDashboardServerTests(unittest.TestCase):
 
             with patch.object(server, "_read_recent_lines", wraps=server._read_recent_lines) as mock_read:
                 # 첫 번째 호출: 디스크 읽기 발생
-                res1 = server.get_alert_logs("bithumb")
+                res1 = server.get_alert_logs("upbit")
                 self.assertEqual(len(res1["alerts"]), 1)
-                self.assertEqual(mock_read.call_count, 2)  # trading.log, watchdog.log
+                self.assertEqual(mock_read.call_count, 2)  # trading_upbit.log, watchdog_upbit.log
 
                 # 두 번째 호출 (즉시): 디스크 읽기 없이 캐시 반환
-                res2 = server.get_alert_logs("bithumb")
+                res2 = server.get_alert_logs("upbit")
                 self.assertEqual(len(res2["alerts"]), 1)
                 self.assertEqual(mock_read.call_count, 2, "2초 TTL 내에는 _read_recent_lines가 재호출되지 않아야 함")
 
@@ -510,7 +453,7 @@ class UnifiedDashboardServerTests(unittest.TestCase):
                 "candidates": [],
                 "recent_trades": [],
                 "recent_orders": [],
-                "market_intelligence": sample_mi if exchange_name == "bithumb" else {},
+                "market_intelligence": sample_mi if exchange_name == "upbit" else {},
             }
 
         self.server.fetch_exchange_status = MagicMock(side_effect=mock_fetch)
@@ -518,15 +461,13 @@ class UnifiedDashboardServerTests(unittest.TestCase):
 
         # 최상위 키 확인
         self.assertIn("market_intelligence", status)
-        self.assertIn("market_intelligence_bithumb", status)
         self.assertIn("market_intelligence_upbit", status)
 
         # 데이터 값 검증
         self.assertEqual(status["market_intelligence"]["regime"], "BULL_TREND")
         self.assertEqual(status["market_intelligence"]["risk_score"], 25)
         self.assertEqual(status["market_intelligence"]["recommended_cash_ratio"], 0.15)
-        self.assertEqual(status["market_intelligence_bithumb"]["regime"], "BULL_TREND")
-        self.assertEqual(status["market_intelligence_upbit"], {})
+        self.assertEqual(status["market_intelligence_upbit"]["regime"], "BULL_TREND")
 
     @patch("dashboard_server.MarketIntelligenceService.get_instance")
     def test_aggregated_status_falls_back_to_market_intelligence_service_when_missing(self, mock_get_mi):
@@ -561,7 +502,6 @@ class UnifiedDashboardServerTests(unittest.TestCase):
 
         self.assertEqual(status["market_intelligence"]["regime"], "BEAR_REGIME")
         self.assertEqual(status["market_intelligence"]["risk_score"], 70)
-        self.assertEqual(status["market_intelligence_bithumb"]["regime"], "BEAR_REGIME")
         self.assertEqual(status["market_intelligence_upbit"]["regime"], "BEAR_REGIME")
 
     def test_get_daily_reports_listing_sorted(self):
@@ -662,20 +602,6 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         server = UnifiedDashboardServer(port=17999)
 
         def fake_fetch(_api_url: str, exchange_name: str):
-            if exchange_name == "bithumb":
-                return {
-                    "online": True,
-                    "exchange": "bithumb",
-                    "safety": {
-                        "entry_ready": True,
-                        "entry_block_reasons": [],
-                        "entry_blocking_markets": [],
-                        "reconciliation_state": "READY",
-                        "order_status_counts": {},
-                        "feed": {"is_healthy": True, "status": "DATA_AVAILABLE"},
-                        "private_ws": {"is_connected": True, "is_running": True, "status": "CONNECTED", "pending_order_events": 1},
-                    },
-                }
             return {
                 "online": True,
                 "exchange": "upbit",
@@ -694,10 +620,9 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         agg = server.get_aggregated_status()
         safety = agg["combined"]["safety"]
         self.assertFalse(safety["entry_ready"])
-        self.assertEqual(safety["private_ws"]["status"], "DEGRADED")
+        self.assertEqual(safety["private_ws"]["status"], "DISCONNECTED")
         self.assertFalse(safety["private_ws"]["is_connected"])
-        self.assertEqual(safety["private_ws"]["pending_order_events"], 3)
-        self.assertEqual(safety["by_exchange"]["bithumb"]["private_ws"]["status"], "CONNECTED")
+        self.assertEqual(safety["private_ws"]["pending_order_events"], 2)
         self.assertEqual(safety["by_exchange"]["upbit"]["private_ws"]["status"], "RECONNECTING")
         self.assertEqual(safety["entry_blocking_markets"], ["KRW-BTC"])
 
@@ -790,11 +715,10 @@ class UnifiedDashboardServerTests(unittest.TestCase):
 
         server.fetch_exchange_status = fake_fetch
         agg = server.get_aggregated_status()["combined"]
-        self.assertEqual(len(agg["recent_decisions"]), 2)
+        self.assertEqual(len(agg["recent_decisions"]), 1)
         self.assertEqual(agg["recent_decisions"][0]["exchange"], "upbit")
-        self.assertEqual(agg["recent_decisions"][1]["exchange"], "bithumb")
-        self.assertEqual(agg["decision_summary"]["total_count"], 5)
-        self.assertEqual(agg["decision_summary"]["entered_count"], 1)
+        self.assertEqual(agg["decision_summary"]["total_count"], 3)
+        self.assertEqual(agg["decision_summary"]["entered_count"], 0)
         self.assertEqual(agg["decision_summary"]["top_block_reasons"][0]["policy_mode"], "AI_PROVIDER")
 
     def test_alert_logs_level_and_keyword_filtering_preserves_warning_boundary(self):
@@ -810,16 +734,16 @@ class UnifiedDashboardServerTests(unittest.TestCase):
             ],
             [], [], [], [],
         ])
-        err_only = server.get_alert_logs("bithumb", level_filter="ERROR")
+        err_only = server.get_alert_logs("upbit", level_filter="ERROR")
         self.assertEqual(len(err_only["alerts"]), 1)
         self.assertEqual(err_only["alerts"][0]["level"], "ERROR")
         self.assertNotIn("mysecret123", err_only["alerts"][0]["message"])
 
-        warn_only = server.get_alert_logs("bithumb", level_filter="WARNING")
+        warn_only = server.get_alert_logs("upbit", level_filter="WARNING")
         self.assertEqual(len(warn_only["alerts"]), 1)
         self.assertEqual(warn_only["alerts"][0]["level"], "WARNING")
 
-        kw_res = server.get_alert_logs("bithumb", level_filter="ALL", keyword="타임아웃")
+        kw_res = server.get_alert_logs("upbit", level_filter="ALL", keyword="타임아웃")
         self.assertEqual(len(kw_res["alerts"]), 1)
         self.assertIn("타임아웃", kw_res["alerts"][0]["message"])
 
@@ -854,7 +778,6 @@ class UnifiedDashboardServerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             server = UnifiedDashboardServer(
-                bithumb_api_url="http://127.0.0.1:17979",
                 upbit_api_url="http://127.0.0.1:17980",
                 alert_log_dir=tmpdir,
                 reports_dir=tmpdir,

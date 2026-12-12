@@ -96,7 +96,7 @@ class TestBullTrendStrategy(unittest.TestCase):
             "orderbook_units": [{"ask_price": 100.1, "bid_price": 100.0, "bid_size": 500000.0}]
         }
 
-        screener = MarketScreener(bithumb_api=mock_api, min_trade_value_krw=1000000000)
+        screener = MarketScreener(exchange_api=mock_api, min_trade_value_krw=1000000000)
 
         # NORMAL 레짐: 메이저 코인은 단타 풀에서 제외됨
         candidates_normal = screener.scan_markets(top_count=5, held_markets=[], btc_regime="NORMAL")

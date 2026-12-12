@@ -10,8 +10,7 @@ from unittest.mock import MagicMock
 import requests
 
 from bot_controller import BotController
-from bithumb_api import BithumbAPI
-from exchange_adapter import BithumbAdapter
+from exchange_adapter import UpbitAdapter
 from order_safety import (
     AmbiguousOrderError,
     OrderFillProcessor,
@@ -20,6 +19,7 @@ from order_safety import (
     SafeOrderExecutor,
 )
 from realtime_engine import RealtimeRiskEngine
+from upbit_api import UpbitAPI
 
 
 class TestAuditSafetyFixes(unittest.TestCase):
@@ -75,15 +75,15 @@ class TestAuditSafetyFixes(unittest.TestCase):
             self.assertEqual(requoted, 1)
             self.assertEqual(mock_ex.create_order.call_args.args[2], 4.0)
 
-    def test_bithumb_get_order_raises_on_timeout_and_empty_response_fails_reconcile(self) -> None:
-        api = BithumbAPI("k", "s")
+    def test_upbit_get_order_raises_on_timeout_and_empty_response_fails_reconcile(self) -> None:
+        api = UpbitAPI("k", "s")
         api._request = MagicMock(side_effect=requests.exceptions.Timeout("timeout"))
         with self.assertRaises(requests.exceptions.Timeout):
             api.get_order("uuid-123")
 
         with tempfile.TemporaryDirectory() as tmp:
-            journal = OrderJournal(data_dir=tmp, exchange_scope="bithumb")
-            cid = journal.record_intent("KRW-BTC", "bid", 0.01, 100_000_000.0, "limit", exchange="bithumb")
+            journal = OrderJournal(data_dir=tmp, exchange_scope="upbit")
+            cid = journal.record_intent("KRW-BTC", "bid", 0.01, 100_000_000.0, "limit", exchange="upbit")
             journal.mark(cid, OrderStatus.ACKNOWLEDGED, exchange_uuid="uuid-123")
 
             ok = journal.reconcile_client_order(cid, get_order=lambda _u: {})
@@ -102,7 +102,7 @@ class TestAuditSafetyFixes(unittest.TestCase):
             "price": 50_000.0,
             "paid_fee": 25.0,
         }
-        adapter = BithumbAdapter(client)
+        adapter = UpbitAdapter(client)
 
         with tempfile.TemporaryDirectory() as tmp:
             journal = OrderJournal(data_dir=tmp, exchange_scope="bithumb")

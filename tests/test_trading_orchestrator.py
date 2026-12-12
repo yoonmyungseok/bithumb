@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from exchange_adapter import BithumbAdapter
+from exchange_adapter import UpbitAdapter
 from trading_orchestrator import (
     DEFAULT_STRATEGY_INPUT_PREFETCH_TTL_SEC,
     TradingOrchestrator,
@@ -51,7 +51,7 @@ class CountingExchangeClient:
 class TradingOrchestratorPerformanceTests(unittest.TestCase):
     def setUp(self):
         self.client = CountingExchangeClient()
-        self.adapter = BithumbAdapter(self.client)
+        self.adapter = UpbitAdapter(self.client)
         self.orchestrator = TradingOrchestrator(__import__("logging").getLogger("test_trading_orchestrator"))
 
     def _fresh_prefetch(self, market: str = "KRW-XRP") -> dict:

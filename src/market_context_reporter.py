@@ -6,7 +6,7 @@
   (MarketIntelligence 레짐, strategy_decisions 차단 사유, trade_memory 확정 체결)를
   결합해 'reports/market_context_report_{YYYYMMDD}.md'를 생성합니다.
 - Groq -> Gemini Flash -> 로컬 Ollama -> 정량 팩트 템플릿 순으로 안전하게 폴백합니다.
-- 거래소별 DB·캐시 경로 격리 원칙(upbit / bithumb 분리)을 엄격히 준수합니다.
+- 업비트 전용 DB·캐시 경로 격리 원칙(upbit)을 엄격히 준수합니다.
 """
 
 from __future__ import annotations
@@ -321,18 +321,12 @@ class MarketContextReportGenerator:
             self.enabled_exchanges = list(dict.fromkeys(parsed)) or list(DEFAULT_ENABLED_EXCHANGES)
 
         self._gemini_api_key = (
-            (
-                os.getenv("UPBIT_GEMINI_API_KEY", "").strip()
-                or os.getenv("BITHUMB_GEMINI_API_KEY", "").strip()
-            )
+            os.getenv("UPBIT_GEMINI_API_KEY", "").strip()
             if gemini_api_key is None
             else gemini_api_key.strip()
         )
         self._groq_api_key = (
-            (
-                os.getenv("UPBIT_GROQ_API_KEY", "").strip()
-                or os.getenv("BITHUMB_GROQ_API_KEY", "").strip()
-            )
+            os.getenv("UPBIT_GROQ_API_KEY", "").strip()
             if groq_api_key is None
             else groq_api_key.strip()
         )

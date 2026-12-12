@@ -4,7 +4,7 @@
 - 김치 프리미엄(%), 원/달러 환율, 해외 BTC 시세, 거시 일정 카운트다운 등 모든 수치는 Python이 직접 계산합니다.
 - 로컬 LLM(Ollama qwen3.5:9b)은 계산된 확정 수치를 바탕으로 한국어 요약·주의 포인트만 JSON으로 생성하며,
   장애·미가동 시 즉시 수치 기반 기본 요약으로 폴백(Fail-Open)합니다.
-- 거래소 격리 원칙에 따라 bithumb / upbit 인스턴스와 캐시 경로를 엄격히 분리합니다.
+- 업비트 인스턴스와 캐시 경로를 엄격히 관리합니다.
 """
 
 from __future__ import annotations
@@ -402,14 +402,9 @@ def evaluate_macro_calendar(
     return result
 
 
-def fetch_exchange_btc_krw_price(exchange_scope: str, timeout: float = 3.0) -> float | None:
-    """각 거래소 공개 시세 API에서 KRW-BTC 현재가를 독립 조회한다 (인증 키 불필요)."""
-    scope = str(exchange_scope or "bithumb").lower()
-    url = (
-        "https://api.upbit.com/v1/ticker?markets=KRW-BTC"
-        if scope == "upbit"
-        else "https://api.bithumb.com/v1/ticker?markets=KRW-BTC"
-    )
+def fetch_exchange_btc_krw_price(exchange_scope: str = "upbit", timeout: float = 3.0) -> float | None:
+    """업비트 공개 시세 API에서 KRW-BTC 현재가를 독립 조회한다 (인증 키 불필요)."""
+    url = "https://api.upbit.com/v1/ticker?markets=KRW-BTC"
     try:
         res = requests.get(url, timeout=timeout)
         if res.status_code != 200:
@@ -499,7 +494,7 @@ def build_fallback_summary(
     calendar_info: dict[str, Any],
 ) -> dict[str, str]:
     """로컬 LLM 미가동·실패 시 확정 수치만으로 읽기 전용 기본 요약을 생성한다."""
-    ex_label = "업비트" if exchange_scope == "upbit" else "빗썸"
+    ex_label = "업비트"
     fx_text = f"환율 {usd_krw_rate:,.1f}원" if usd_krw_rate else "환율 조회 대기"
     kimchi_text = f"{ex_label} 김치 프리미엄 {kimchi_pct:+.2f}%({kimchi_label})" if kimchi_pct is not None else f"{ex_label} 김프 산출 대기"
 
@@ -547,12 +542,12 @@ class ExternalMacroBriefingService:
     @classmethod
     def get_instance(
         cls,
-        exchange_scope: str = "bithumb",
+        exchange_scope: str = "upbit",
         *,
         data_dir: str | None = None,
         calendar_path: str | None = None,
     ) -> ExternalMacroBriefingService:
-        scope = str(exchange_scope or "bithumb").lower()
+        scope = str(exchange_scope or "upbit").lower()
         with cls._instance_lock:
             if scope not in cls._instances:
                 cls._instances[scope] = cls(
@@ -564,13 +559,13 @@ class ExternalMacroBriefingService:
 
     def __init__(
         self,
-        exchange_scope: str = "bithumb",
+        exchange_scope: str = "upbit",
         *,
         data_dir: str | None = None,
         calendar_path: str | None = None,
         llm_provider: LocalLLMProvider | None = None,
     ) -> None:
-        self.exchange_scope = str(exchange_scope or "bithumb").lower()
+        self.exchange_scope = str(exchange_scope or "upbit").lower()
         base_dir = data_dir or os.path.join(PROJECT_ROOT, "data", self.exchange_scope)
         self.storage_path = os.path.join(base_dir, "external_macro_briefing.json")
         self.calendar_path = calendar_path or DEFAULT_CALENDAR_PATH
@@ -702,7 +697,7 @@ class ExternalMacroBriefingService:
                     if isinstance(next_ev, dict)
                     else "예정된 주요 일정 없음"
                 )
-                ex_label = "업비트(Upbit)" if self.exchange_scope == "upbit" else "빗썸(Bithumb)"
+                ex_label = "업비트(Upbit)"
                 prompt = (
                     f"아래 확정된 외부 시장 수치만을 근거로 한국어 브리핑 JSON을 작성하세요.\n"
                     f"숫자를 임의로 바꾸거나 매매 지시(매수/매도 명령)를 하지 마세요.\n\n"

@@ -52,7 +52,7 @@ class BotController:
         get_is_paused: Callable[[], bool],
         set_is_paused: Callable[[bool], None],
         latest_strategies: dict[str, dict[str, Any]] | None = None,
-        exchange_name: str = "빗썸",
+        exchange_name: str = "업비트",
         web_port: int = 7979,
         get_feed_health: Callable[[], dict[str, Any]] | None = None,
         risk_guard: RiskGuard | None = None,
@@ -227,16 +227,16 @@ class BotController:
     def cancel_bot_open_orders(self, market: str | None = None) -> int:
         canceled = 0
         try:
-            bithumb = self.get_exchange()
-            open_orders = bithumb.get_open_orders(market=market)
+            exchange = self.get_exchange()
+            open_orders = exchange.get_open_orders(market=market)
             for order in open_orders:
                 o_id = order.get("uuid") or order.get("order_id", "")
                 if o_id and self.order_journal.is_managed_order(o_id):
-                    bithumb.cancel_order(o_id)
+                    exchange.cancel_order(o_id)
                     # 취소 직전 부분 체결 유실을 막기 위해 즉시 CANCELED로 확정하지 않고 REST 단건 대사로 확정한다.
                     self.order_journal.mark_by_uuid(o_id, "RECONCILIATION_PENDING")
                     reconcile_fn = getattr(self.order_journal, "reconcile_client_order", None)
-                    get_order = getattr(bithumb, "get_order", None)
+                    get_order = getattr(exchange, "get_order", None)
                     ord_obj = self.order_journal.get_order_by_uuid(o_id)
                     cid = (ord_obj or {}).get("client_order_id", "")
                     if callable(reconcile_fn) and callable(get_order) and cid:
@@ -244,7 +244,7 @@ class BotController:
                             reconcile_fn(
                                 cid,
                                 get_order,
-                                getattr(bithumb, "get_order_by_client_id", None),
+                                getattr(exchange, "get_order_by_client_id", None),
                             )
                         except Exception as rec_exc:
                             logger.warning(f"취소 주문 단건 REST 대사 실패 ({o_id}): {rec_exc}")
@@ -459,11 +459,11 @@ class BotController:
             return self.latest_dashboard_data
 
         try:
-            bithumb = self.get_exchange()
+            exchange = self.get_exchange()
             fng = get_fear_and_greed_index()
-            balances = bithumb.get_balances()
-            held_price_map = _fetch_held_prices(filter_small_manual_holdings(balances, self.order_journal, self.trailing_tracker), bithumb)
-            total_equity = calculate_total_equity(balances, bithumb, price_map=held_price_map)
+            balances = exchange.get_balances()
+            held_price_map = _fetch_held_prices(filter_small_manual_holdings(balances, self.order_journal, self.trailing_tracker), exchange)
+            total_equity = calculate_total_equity(balances, exchange, price_map=held_price_map)
             krw_avail = balances.get("KRW", {}).get("balance", 0.0)
             bot_equity = calculate_bot_equity(
                 balances,
@@ -492,7 +492,7 @@ class BotController:
             # 1. 포지션 및 후보군 데이터 (수동 격리 종목 완전 배제)
             held_markets = get_held_markets(
                 balances,
-                bithumb,
+                exchange,
                 price_map=held_price_map,
                 order_journal=self.order_journal,
                 trailing_tracker=self.trailing_tracker,
@@ -505,7 +505,7 @@ class BotController:
             self.restore_missing_position_strategies(held_markets)
             positions_data = build_positions_data(
                 balances,
-                bithumb,
+                exchange,
                 self.latest_strategies,
                 price_map=held_price_map,
                 order_journal=self.order_journal,
@@ -530,7 +530,7 @@ class BotController:
                 position["strategy_mode"] = eff_mode
                 if isinstance(position.get("risk_state"), dict):
                     position["risk_state"]["strategy_mode"] = eff_mode
-            candidates_data = build_candidates_data(balances, bithumb, self.latest_strategies)
+            candidates_data = build_candidates_data(balances, exchange, self.latest_strategies)
 
             tracker = self.trailing_tracker
             new_listing_fn = getattr(tracker, "get_new_listing_markets", None)
@@ -549,7 +549,7 @@ class BotController:
                 for t in raw_trades:
                     t_copy = dict(t)
                     m = t.get("market", "")
-                    t_copy["korean_name"] = bithumb.get_korean_name(m) if m else ""
+                    t_copy["korean_name"] = exchange.get_korean_name(m) if m else ""
                     recent_trades_data.append(t_copy)
             except Exception as e:
                 logger.debug(f"대시보드 최근 거래 로드 예외: {e}")
@@ -563,7 +563,7 @@ class BotController:
                     recent_orders_data.append({
                         "client_order_id": o.get("client_order_id", ""),
                         "market": m,
-                        "korean_name": bithumb.get_korean_name(m) if m else "",
+                        "korean_name": exchange.get_korean_name(m) if m else "",
                         "side": o.get("side", ""),
                         "status": o.get("status", ""),
                         "price": float(o.get("price", 0.0) or 0.0),
@@ -633,17 +633,17 @@ class BotController:
             btc_threshold = StrategyPolicy.ALPHA_BUY_THRESHOLD_NORMAL
 
             # 7. API 일일 사용량 및 텔레메트리
-            exchange_telemetry = bithumb.get_telemetry() if hasattr(bithumb, "get_telemetry") else {}
+            exchange_telemetry = exchange.get_telemetry() if hasattr(exchange, "get_telemetry") else {}
             ai_telemetry = self._get_ai_telemetry()
             groq_telemetry = self._get_groq_telemetry()
 
             # 8. 거시 시장 인텔리전스 (Groq AI) 실시간 캐시 (15분 주기 유효 데이터)
             scope = (
                 getattr(self, "exchange_key", None)
-                or getattr(bithumb, "exchange_name", None)
+                or getattr(exchange, "exchange_name", None)
                 or getattr(getattr(self, "exchange", None), "exchange_name", None)
                 or getattr(getattr(self, "order_journal", None), "exchange_scope", None)
-                or ("upbit" if "업비트" in str(getattr(self, "exchange_name", "")) else "bithumb")
+                or "upbit"
             )
             scope = str(scope).lower()
             market_intel = MarketIntelligenceService.get_instance(
@@ -652,9 +652,7 @@ class BotController:
 
             confirmed_fill_report: dict[str, Any] = {}
             try:
-                report_exchange = scope if scope in {"bithumb", "upbit"} else (
-                    "upbit" if "업비트" in self.exchange_name else "bithumb"
-                )
+                report_exchange = "upbit"
                 confirmed_fill_report = build_confirmed_fill_report(
                     data_dir=os.path.dirname(self.order_journal.path),
                     exchange=report_exchange,
@@ -678,7 +676,7 @@ class BotController:
                             "decision_ts": ts_val,
                             "time_str": time.strftime("%H:%M:%S", time.localtime(ts_val)) if ts_val > 0 else "-",
                             "market": m,
-                            "korean_name": bithumb.get_korean_name(m) if m else "",
+                            "korean_name": exchange.get_korean_name(m) if m else "",
                             "action": dec.get("action", ""),
                             "policy_mode": dec.get("policy_mode", ""),
                             "block_reasons": dec.get("block_reasons", []),
@@ -937,7 +935,7 @@ class BotController:
         excluded = get_excluded_manual_holdings()
         active_threads = threading.active_count()
         unknown_orders = sum(1 for o in self.order_journal.orders if o.get("status") == "UNKNOWN")
-        exchange_key = (getattr(self.order_journal, "exchange_scope", "") or "bithumb").lower()
+        exchange_key = (getattr(self.order_journal, "exchange_scope", "") or "upbit").lower()
         if "업비트" in self.exchange_name:
             exchange_key = "upbit"
         data_dir = os.path.dirname(self.order_journal.path)
@@ -992,7 +990,7 @@ class BotController:
             "new_listing_enabled": StrategyPolicy.is_new_listing_enabled(),
             "new_listing_enforcement": StrategyPolicy.is_new_listing_enforcement_enabled(),
             "market_intelligence": MarketIntelligenceService.get_instance(
-                exchange_scope=str(getattr(getattr(self, "exchange", None), "exchange_name", exchange_key) or "bithumb").lower()
+                exchange_scope=str(getattr(getattr(self, "exchange", None), "exchange_name", exchange_key) or "upbit").lower()
             ).get_latest_intelligence(max_age_sec=3600.0) or {},
         }
 
@@ -1067,12 +1065,9 @@ class BotController:
         return "\n".join(lines)
 
     def _get_ai_telemetry(self) -> dict[str, Any]:
-        """거래소별 AI Provider를 분리해 빗썸·업비트 Gemini 계측을 혼합하지 않습니다."""
-        if "빗썸" in self.exchange_name:
-            return AIProviderTelemetry.snapshot("bithumb")
+        """업비트 Gemini 계측 스냅샷을 반환합니다."""
         return GeminiTelemetry.snapshot().to_dict()
 
     def _get_groq_telemetry(self) -> dict[str, Any]:
-        """거래소 스코프별로 격리된 Groq 일일 텔레메트리 스냅샷을 반환합니다."""
-        scope = "bithumb" if "빗썸" in self.exchange_name else "upbit"
-        return GroqTelemetry.snapshot(scope)
+        """업비트 Groq 일일 텔레메트리 스냅샷을 반환합니다."""
+        return GroqTelemetry.snapshot("upbit")

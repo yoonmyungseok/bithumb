@@ -89,7 +89,7 @@ def test_screener_grace_period_candidate_selection(monkeypatch):
     ]
 
     screener = MarketScreener(
-        bithumb_api=mock_api,
+        exchange_api=mock_api,
         min_trade_value_krw=1_000_000_000.0,
         min_change_rate=0.005,  # 평상시 +0.5%
         max_change_rate=0.25,
@@ -140,7 +140,7 @@ def test_screener_grace_period_anti_pump(monkeypatch):
     ]
 
     screener = MarketScreener(
-        bithumb_api=mock_api,
+        exchange_api=mock_api,
         min_trade_value_krw=1_000_000_000.0,
         min_change_rate=0.005,
         max_change_rate=0.25,

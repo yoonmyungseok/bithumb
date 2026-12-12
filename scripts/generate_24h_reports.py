@@ -2,9 +2,8 @@
 """수동 매수 종목 24시간 시세 분석 보고서 생성 CLI 스크립트.
 
 사용 예시:
-  python scripts/generate_24h_reports.py --exchange all
+  python scripts/generate_24h_reports.py --exchange upbit
   python scripts/generate_24h_reports.py --exchange upbit --symbol HOLO
-  python scripts/generate_24h_reports.py --exchange bithumb --symbol US
 """
 
 from __future__ import annotations
@@ -21,36 +20,24 @@ if PROJECT_ROOT not in sys.path:
 
 from dotenv import load_dotenv
 
-# 공통 환경만 로드한다(거래소 전용 .env.upbit/.env.bithumb 혼합 로드 금지).
+# 공통 환경만 로드한다(거래소 전용 .env.upbit 혼합 로드 금지).
 load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 
 from src.analysis_24h_generator import Analysis24hGenerator
 
 
 def _resolve_exchange_scope(raw_exchange: str | None) -> str:
-    """CLI 인자가 없으면 ENABLED_EXCHANGES 환경변수를 기준으로 거래소 범위를 결정한다."""
-    if raw_exchange:
-        return raw_exchange
-    raw_env = str(os.getenv("ENABLED_EXCHANGES", "") or "").strip()
-    if not raw_env:
-        return "all"
-    parsed: list[str] = []
-    for token in raw_env.split(","):
-        ex = token.strip().lower()
-        if ex in ("upbit", "bithumb") and ex not in parsed:
-            parsed.append(ex)
-    if len(parsed) == 1:
-        return parsed[0]
-    return "all"
+    """업비트 전용 거래소 범위를 반환한다."""
+    return "upbit"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="수동 매수 종목 24시간 Groq 분석 보고서 생성 도구")
     parser.add_argument(
         "--exchange",
-        choices=["upbit", "bithumb", "all"],
-        default=None,
-        help="대상 거래소 범위 (미지정 시 ENABLED_EXCHANGES 환경변수 기준)",
+        choices=["upbit"],
+        default="upbit",
+        help="대상 거래소 범위 (기본: upbit)",
     )
     parser.add_argument(
         "--symbol",

@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from exchange_adapter import BithumbAdapter
+from exchange_adapter import UpbitAdapter
 from strategy_engine import get_kst_now
 from trading_orchestrator import TradingOrchestrator
 from trading_runtime import (
@@ -125,7 +125,7 @@ class TradingRuntimePrefixTests(unittest.TestCase):
             def get_health_status(self, market=None):
                 return {"is_healthy": True, "status": "OK"}
 
-        self.exchange = BithumbAdapter(FakeExchangeClient(), data_dir=self.tmp_dir.name, web_port=7979)
+        self.exchange = UpbitAdapter(FakeExchangeClient(), data_dir=self.tmp_dir.name, web_port=7979)
         self.journal = Journal()
         self.order_executor = OrderExecutor()
         self.decision_db = DecisionDb()
@@ -239,7 +239,7 @@ class TradingRuntimePrefixTests(unittest.TestCase):
 
     @patch("trading_runtime.get_fear_and_greed_index", return_value={"desc": "중립"})
     @patch("trading_runtime.load_runtime_risk_settings")
-    def test_bithumb_prefix_sets_audit_and_ws_subscription(self, mock_risk_settings, _mock_fng):
+    def test_upbit_prefix_sets_audit_and_ws_subscription(self, mock_risk_settings, _mock_fng):
         mock_risk_settings.return_value = types.SimpleNamespace(
             btc_crash_threshold_pct=-0.03,
             max_daily_loss_pct=0.05,
@@ -247,9 +247,9 @@ class TradingRuntimePrefixTests(unittest.TestCase):
             trailing_stop_pct=0.01,
         )
         profile = ExchangeCycleProfile(
-            exchange_key="bithumb",
+            exchange_key="upbit",
             reconcile_label="",
-            decision_exchange="bithumb",
+            decision_exchange="upbit",
             log_prefix="",
             extra_excluded_markets=frozenset(),
             create_screener=self.create_screener,
@@ -262,15 +262,15 @@ class TradingRuntimePrefixTests(unittest.TestCase):
         engine = self._build_engine(profile)
         prefix = engine.run_cycle_prefix()
 
-        self.assertEqual(prefix.exchange.key, "bithumb")
+        self.assertEqual(prefix.exchange.key, "upbit")
         self.assertEqual(prefix.target_markets, ["KRW-BTC", "KRW-XRP"])
         self.assertEqual(self.ws_subscriptions[-1], ["KRW-BTC", "KRW-XRP"])
         self.assertEqual(prefix.excluded_markets, frozenset())
-        self.assertEqual(self.purged[-1][0], "bithumb")
+        self.assertEqual(self.purged[-1][0], "upbit")
         self.assertEqual(self.dashboard_calls, 1)
 
         prefix.audit_decision("KRW-XRP", "BLOCKED", "TEST", ["reason"], {"ok": True})
-        self.assertEqual(self.recorded_decisions[-1]["exchange"], "bithumb")
+        self.assertEqual(self.recorded_decisions[-1]["exchange"], "upbit")
         self.assertEqual(self.recorded_decisions[-1]["market"], "KRW-XRP")
 
     @patch("trading_runtime.get_fear_and_greed_index", return_value={"desc": "중립"})
@@ -1012,7 +1012,7 @@ class UpbitMarketLoopSnapshotBudgetTests(unittest.TestCase):
 
     def test_upbit_market_loop_reduces_repeat_candle_calls(self):
         client = FakeExchangeClient()
-        exchange = BithumbAdapter(client, data_dir="data/upbit", web_port=7978)
+        exchange = UpbitAdapter(client, data_dir="data/upbit", web_port=7978)
         orchestrator = TradingOrchestrator(__import__("logging").getLogger("test_upbit_perf"))
         profile = ExchangeCycleProfile(
             exchange_key="upbit",
@@ -1125,7 +1125,7 @@ class UpbitMarketLoopSnapshotBudgetTests(unittest.TestCase):
     def test_bithumb_market_loop_uses_candle_prefetch_cache(self):
         """빗썸 마켓 루프에서도 캔들 프리패치 캐시가 적용되어 캔들 중복 호출이 억제되는지 검증"""
         client = FakeExchangeClient()
-        exchange = BithumbAdapter(client)
+        exchange = UpbitAdapter(client)
         orchestrator = TradingOrchestrator(__import__("logging").getLogger("test_bithumb_budget"))
         profile = ExchangeCycleProfile(
             exchange_key="bithumb",

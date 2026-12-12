@@ -185,32 +185,6 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
         self.assertIn("### [업비트 (Upbit)]", outcome.content)
         self.assertNotIn("빗썸", outcome.content)
 
-    @patch("src.daily_quant_reporter.analyze_exchange_data")
-    @patch("src.daily_quant_reporter.fetch_btc_macro")
-    @patch.object(DailyQuantReportGenerator, "_call_gemini_flash")
-    def test_dual_enabled_exchanges_includes_both(self, mock_gemini, mock_btc, mock_ex):
-        """ENABLED_EXCHANGES=bithumb,upbit일 때 양 거래소 모두 조회 및 프롬프트 포함 검증."""
-        mock_btc.return_value = {"open": 100, "close": 101, "change_pct": 1.0, "summary": "안정"}
-        mock_ex.return_value = None
-        captured_prompts = []
-
-        def _capture_prompt(prompt, timeout=20.0):
-            captured_prompts.append(prompt)
-            return "# 암호화폐 퀀트 매매 성과 분석 보고서 (24시간 롤링)\n양 거래소 테스트", "gemini-3.5-flash"
-
-        mock_gemini.side_effect = _capture_prompt
-
-        with patch.dict(os.environ, {"ENABLED_EXCHANGES": "bithumb,upbit"}):
-            generator = DailyQuantReportGenerator(output_dir=self.output_dir, groq_api_key="")
-            outcome = generator.generate(start_dt=self.start_dt, end_dt=self.end_dt)
-
-        self.assertTrue(outcome.success)
-        self.assertEqual(mock_ex.call_count, 2)
-        prompt = captured_prompts[0]
-        self.assertIn("### [업비트 (Upbit)]", prompt)
-        self.assertIn("### [빗썸 (Bithumb)]", prompt)
-        self.assertIn("정량적 성과 및 거래소 간 비교", prompt)
-
 
 if __name__ == "__main__":
     unittest.main()

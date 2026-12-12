@@ -24,7 +24,7 @@ from risk_manager import DailyRiskManager, TrailingStopTracker
 from strategy_engine import StrategyPolicy
 from trade_memory import TradeMemoryManager
 from upbit_websocket import UpbitWebSocketClient
-from websocket_manager import BithumbWebSocketClient, WebSocketHealthState
+from upbit_websocket import UpbitWebSocketClient, WebSocketHealthState
 
 
 class TestExecutionSafetyComprehensive(unittest.TestCase):
@@ -229,8 +229,8 @@ class TestExecutionSafetyComprehensive(unittest.TestCase):
     # 5. 시장별 웹소켓 헬스체크 (Per-market WebSocket Health)
     # -------------------------------------------------------------------------
     def test_bithumb_websocket_per_market_health(self):
-        """BithumbWebSocketClient의 시장별 개별 헬스 상태 판정 검증"""
-        ws = BithumbWebSocketClient(initial_markets=["KRW-BTC", "KRW-ETH"])
+        """UpbitWebSocketClient의 시장별 개별 헬스 상태 판정 검증"""
+        ws = UpbitWebSocketClient(initial_markets=["KRW-BTC", "KRW-ETH"])
         ws.is_connected = True
 
         # 1. 미구독 종목
@@ -317,7 +317,7 @@ class TestExecutionSafetyComprehensive(unittest.TestCase):
     # -------------------------------------------------------------------------
     def test_backtest_pessimistic_stop_loss_priority_and_round_trip(self):
         """동일 봉에서 Stop Loss와 Take Profit에 동시 도달 시 손절이 우선 처리되고 포지션 승률에 반영되는지 검증"""
-        backtester = QuantBacktester(initial_capital=1_000_000.0, bithumb_api=MagicMock())
+        backtester = QuantBacktester(initial_capital=1_000_000.0, api_client=MagicMock())
 
         mock_candles = []
         base_p = 10_000.0

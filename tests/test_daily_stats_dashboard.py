@@ -224,25 +224,22 @@ class TestDailyStatsDashboard(unittest.TestCase):
         }
 
         with patch.object(server, "fetch_exchange_status") as mock_fetch:
-            mock_fetch.side_effect = lambda url, name: bithumb_sample if name == "bithumb" else upbit_sample
+            mock_fetch.return_value = upbit_sample
             status = server.get_aggregated_status()
 
             combined = status.get("combined", {})
             self.assertIn("daily_stats_history", combined)
             comb_hist = combined["daily_stats_history"]
 
-            self.assertEqual(len(comb_hist), 3)
+            self.assertEqual(len(comb_hist), 2)
             self.assertEqual(comb_hist[0]["date"], "2026-09-02")
-            self.assertEqual(comb_hist[1]["date"], "2026-09-01")
-            self.assertEqual(comb_hist[2]["date"], "2026-08-31")
+            self.assertEqual(comb_hist[1]["date"], "2026-08-31")
 
             day_today = comb_hist[0]
-            self.assertEqual(day_today["start_equity"], 4000000)
-            self.assertEqual(day_today["realized_pnl_krw"], 30000)
-            self.assertEqual(day_today["total_trades"], 8)
-            self.assertEqual(day_today["win_trades"], 5)
-            self.assertAlmostEqual(day_today["pnl_pct"], 0.75, places=2)
-            self.assertAlmostEqual(day_today["win_rate"], 62.5, places=1)
+            self.assertEqual(day_today["start_equity"], 2600000)
+            self.assertEqual(day_today["realized_pnl_krw"], -50000)
+            self.assertEqual(day_today["total_trades"], 3)
+            self.assertEqual(day_today["win_trades"], 1)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from ai_provider import AIProviderTelemetry, BithumbGeminiProvider
+from ai_provider import AIProviderTelemetry, GeminiProvider
 from cycle_observability import (
     CycleGeminiDerivedBlockAggregator,
     assert_cycle_prefix_phase_order,
@@ -42,11 +42,11 @@ class CycleObservabilityTests(unittest.TestCase):
     def test_gemini_http_failure_blocks_new_buy(self):
         temp_dir = tempfile.mkdtemp()
         try:
-            AIProviderTelemetry.configure(data_dir=temp_dir, storage_filename="obs_bithumb.json")
+            AIProviderTelemetry.configure(data_dir=temp_dir, storage_filename="obs_upbit.json")
             AIProviderTelemetry.reset(persist=True)
             with patch("ai_provider.requests.post") as mock_post:
                 mock_post.return_value = MagicMock(status_code=503)
-                provider = BithumbGeminiProvider("bithumb-test-key")
+                provider = GeminiProvider("upbit-test-key")
                 result = provider.complete_json(
                     "분석",
                     ["gemini-3.5-flash-lite"],
@@ -56,7 +56,7 @@ class CycleObservabilityTests(unittest.TestCase):
                     max_tokens=64,
                 )
             self.assertIsNone(result.value)
-            snap = AIProviderTelemetry.snapshot("bithumb")
+            snap = AIProviderTelemetry.snapshot("upbit")
             self.assertTrue(snap["entry_safety"]["entry_blocked"])
             self.assertGreaterEqual(snap["observability"]["root_api_failures"], 1)
         finally:

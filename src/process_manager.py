@@ -27,7 +27,7 @@ except ImportError:
     pass
 
 
-DEFAULT_ENABLED_EXCHANGES = ("bithumb", "upbit")
+DEFAULT_ENABLED_EXCHANGES = ("upbit",)
 
 
 def get_enabled_exchanges() -> list[str]:
@@ -311,7 +311,7 @@ def status_action(exchange: str = "upbit"):
         print()
         return
 
-    ex_name = "업비트 (Upbit)" if ex == "upbit" else "빗썸 (Bithumb)"
+    ex_name = "업비트 (Upbit)" if ex == "upbit" else ex
     internal_port = 17980 if ex == "upbit" else 17979
     pid_file, hb_file = _runtime_paths(exchange)
 
@@ -580,7 +580,7 @@ def stop_action(exchange: str = "upbit"):
             print("ℹ️ 현재 실행 중인 대시보드 프로세스가 없습니다.")
         return
 
-    ex_name = "업비트 (Upbit)" if ex == "upbit" else "빗썸 (Bithumb)"
+    ex_name = "업비트 (Upbit)" if ex == "upbit" else ex
     print("======================================================")
     print(f" [{ex_name} AI Pro Quant Trading Bot 종료] ")
     print("======================================================\n")
@@ -624,7 +624,7 @@ def stop_action(exchange: str = "upbit"):
             print(f"🛑 [백그라운드 잔여 프로세스 강제 정리] {ex_name} PID: {opid}")
             stopped_count += 1
 
-    bat_name = "restart_upbit.bat" if ex == "upbit" else "restart_bithumb.bat"
+    bat_name = "restart_upbit.sh"
     closed_consoles = _find_and_kill_console_windows(bat_name, script_patterns)
     if closed_consoles > 0:
         print(f"🛑 [이전 {ex_name} 콘솔 창 닫기] 총 {closed_consoles}개 창 종료")
@@ -657,7 +657,7 @@ def stop_action(exchange: str = "upbit"):
 
 
 def logs_action(exchange: str = "upbit"):
-    ex_name = "업비트 (Upbit)" if exchange.lower() == "upbit" else "빗썸 (Bithumb)"
+    ex_name = "업비트 (Upbit)" if exchange.lower() == "upbit" else exchange
     log_filename = "trading_upbit.log" if exchange.lower() == "upbit" else "trading.log"
     log_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
     os.makedirs(log_dir, exist_ok=True)
@@ -721,11 +721,11 @@ def _spawn_background_process(python_exe: str, script_path: str, cwd: str) -> in
 
 
 def start_action(exchange: str = "upbit", background: bool = True) -> bool:
-    """프로세스 안전 시작 (bithumb | upbit | dashboard | all)"""
+    """프로세스 안전 시작 (upbit | dashboard | all)"""
     ex = exchange.lower()
     if ex == "all":
         enabled = get_enabled_exchanges()
-        labels = ["업비트" if item == "upbit" else "빗썸" for item in enabled]
+        labels = ["업비트" for _ in enabled]
         print("======================================================")
         print(f" [{' + '.join(labels)} + 통합 대시보드 일괄 가동 시작] ")
         print("======================================================\n")
@@ -777,7 +777,7 @@ def start_action(exchange: str = "upbit", background: bool = True) -> bool:
                 print("\n👋 대시보드 콘솔 실행을 종료합니다.")
             return True
 
-    ex_name = "업비트 (Upbit)" if ex == "upbit" else "빗썸 (Bithumb)"
+    ex_name = "업비트 (Upbit)" if ex == "upbit" else ex
     print("======================================================")
     print(f" [{ex_name} AI Pro Quant Trading Bot 가동 시작] ")
     print("======================================================\n")
@@ -831,9 +831,9 @@ def start_action(exchange: str = "upbit", background: bool = True) -> bool:
 
 def main():
     parser = argparse.ArgumentParser(description="Trading Bot Process Manager")
-    parser.add_argument("action_or_exchange", nargs="?", default="status", help="status | start | stop | logs | upbit | bithumb | dashboard | all")
+    parser.add_argument("action_or_exchange", nargs="?", default="status", help="status | start | stop | logs | upbit | dashboard | all")
     parser.add_argument("action_sub", nargs="?", default="", help="status | start | stop | logs")
-    parser.add_argument("--exchange", "-e", default="", help="bithumb | upbit | dashboard | all")
+    parser.add_argument("--exchange", "-e", default="", help="upbit | dashboard | all")
     parser.add_argument("--background", "-b", action="store_true", default=True, help="Run in background (pythonw)")
     parser.add_argument("--foreground", "-f", action="store_true", help="Run in foreground console")
 
@@ -843,7 +843,7 @@ def main():
     second = (args.action_sub or "").lower()
     exchange = (args.exchange or "").lower()
 
-    if first in ("upbit", "bithumb", "dashboard", "all"):
+    if first in ("upbit", "dashboard", "all"):
         exchange = first
         action = second if second else "status"
     else:
@@ -868,7 +868,7 @@ def main():
         print(f"알 수 없는 액션: {action}")
         print("사용법:")
         print("  python src/process_manager.py [start|status|stop|logs]")
-        print("  python src/process_manager.py [bithumb|upbit|dashboard|all] [start|status|stop|logs]")
+        print("  python src/process_manager.py [upbit|dashboard|all] [start|status|stop|logs]")
 
 
 if __name__ == "__main__":

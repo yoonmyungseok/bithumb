@@ -1,6 +1,6 @@
 """
 통합 퀀트 트레이딩 대시보드 게이트웨이 서버 (v5.0)
-- 빗썸(127.0.0.1:17979) 및 업비트(127.0.0.1:17980) 트레이딩 코어와 통신
+- 업비트(127.0.0.1:17980) 트레이딩 코어와 통신
 - 단일 포트(기본 7979)에서 통합 자산/포지션 및 거래소별 개별 모니터링 제공
 - 트레이딩 엔진과 UI 프로세스의 완전한 물리적/논리적 분리 보장
 - 트레이딩 코어가 오프라인이어도 무중단 안전 서빙 및 상태 표시
@@ -81,12 +81,9 @@ logger.propagate = False
 # 대시보드에서 조회할 운영 로그를 고정한다. 요청값으로 파일 경로를 받지 않아
 # 경로 조작을 통한 임의 파일 노출을 원천 차단한다.
 ALERT_LOG_SOURCES = {
-    "trading.log": ("빗썸 봇", "bithumb"),
     "trading_upbit.log": ("업비트 봇", "upbit"),
-    "watchdog.log": ("빗썸 워치독", "bithumb"),
     "watchdog_upbit.log": ("업비트 워치독", "upbit"),
-    # 통합 화면에서만 대시보드 자체 오류를 보조 정보로 제공한다.
-    "dashboard.log": ("통합 대시보드", "combined"),
+    "dashboard.log": ("대시보드", "combined"),
 }
 ALERT_LEVEL_PATTERN = re.compile(r"\[(WARNING|ERROR|CRITICAL)\]", re.IGNORECASE)
 ALERT_TIMESTAMP_PATTERN = re.compile(r"^\[?(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})")
@@ -138,28 +135,27 @@ class QuietThreadingHTTPServer(ThreadingHTTPServer):
 
 class UnifiedDashboardServer:
     """
-    빗썸 및 업비트 듀얼 퀀트 트레이딩 통합 대시보드 서버
+    업비트 퀀트 트레이딩 대시보드 서버
     """
 
     def __init__(
         self,
         port: int | None = None,
         host: str | None = None,
-        bithumb_api_url: str = "http://127.0.0.1:17979",
         upbit_api_url: str = "http://127.0.0.1:17980",
         static_dir: str | None = None,
         alert_log_dir: str | None = None,
         reports_dir: str | None = None,
         analysis_24h_dir: str | None = None,
         enabled_exchanges: list[str] | tuple[str, ...] | None = None,
+        **kwargs,
     ):
         self.port = port if port is not None else int(os.getenv("DASHBOARD_PORT", "7979"))
         # 개인 Tailscale IP 하드코딩 대신 안전한 로컬 루프백을 기본값으로 사용한다.
         self.host = host if host is not None else os.getenv("DASHBOARD_HOST", "127.0.0.1")
-        self.bithumb_api_url = bithumb_api_url.rstrip("/")
         self.upbit_api_url = upbit_api_url.rstrip("/")
         self._explicit_enabled_exchanges = (
-            [str(x).strip().lower() for x in enabled_exchanges if str(x).strip().lower() in ("bithumb", "upbit")]
+            [str(x).strip().lower() for x in enabled_exchanges if str(x).strip().lower() == "upbit"]
             if enabled_exchanges is not None
             else None
         )
@@ -201,18 +197,8 @@ class UnifiedDashboardServer:
         self.http_session.trust_env = False
 
     def get_enabled_exchanges(self) -> list[str]:
-        """활성화된 거래소 목록을 반환한다 (ENABLED_EXCHANGES 미설정 시 bithumb, upbit 모두 활성)."""
-        if self._explicit_enabled_exchanges:
-            return list(self._explicit_enabled_exchanges)
-        raw = str(os.getenv("ENABLED_EXCHANGES", "") or "").strip()
-        if not raw:
-            return ["bithumb", "upbit"]
-        parsed: list[str] = []
-        for token in raw.split(","):
-            ex = token.strip().lower()
-            if ex in ("bithumb", "upbit") and ex not in parsed:
-                parsed.append(ex)
-        return parsed if parsed else ["bithumb", "upbit"]
+        """활성화된 거래소 목록을 반환한다 (업비트 전용)."""
+        return ["upbit"]
 
     def get_default_exchange(self) -> str:
         """활성 거래소가 1개뿐이면 해당 거래소를, 2개 이상이면 combined를 기본 탭으로 반환한다."""
@@ -435,7 +421,7 @@ class UnifiedDashboardServer:
     ) -> dict[str, Any]:
         """선택한 거래소 범위의 WARNING 이상 로그만 최신순으로 반환한다 (2.0초 TTL 및 mtime 캐싱)."""
         target = exchange_target.lower()
-        if target not in {"combined", "bithumb", "upbit"}:
+        if target not in {"combined", "upbit"}:
             target = "combined"
 
         now = time.time()
@@ -1247,7 +1233,7 @@ class UnifiedDashboardServer:
 
         local_llm_status = self.get_local_llm_status()
         combined = {
-            "title": "Bithumb & Upbit AI 퀀트 트레이딩 Pro (통합)",
+            "title": "Upbit AI 퀀트 트레이딩 Pro",
             "total_equity": total_bot_equity,
             "account_total_equity": total_equity,
             "bot_equity": total_bot_equity,
@@ -1400,14 +1386,6 @@ class UnifiedDashboardServer:
         target = exchange_target.lower()
         enabled = set(self.get_enabled_exchanges())
 
-        if target in ("bithumb", "all") and "bithumb" in enabled:
-            try:
-                headers = {"X-Dashboard-Action-Token": self.action_token} if self.action_token else None
-                res = self.http_session.post(f"{self.bithumb_api_url}/api/action/{action}", timeout=2.0, headers=headers)
-                results["bithumb"] = res.json() if res.status_code == 200 else {"success": False, "message": f"HTTP {res.status_code}"}
-            except Exception as e:
-                results["bithumb"] = {"success": False, "message": f"빗썸 연결 실패: {e}"}
-
         if target in ("upbit", "all") and "upbit" in enabled:
             try:
                 headers = {"X-Dashboard-Action-Token": self.action_token} if self.action_token else None
@@ -1433,7 +1411,7 @@ class UnifiedDashboardServer:
         headers = {"X-Dashboard-Action-Token": self.action_token} if self.action_token else None
         enabled = set(self.get_enabled_exchanges())
         active_api_urls = [
-            url for name, url in (("bithumb", self.bithumb_api_url), ("upbit", self.upbit_api_url))
+            url for name, url in (("upbit", self.upbit_api_url),)
             if name in enabled
         ]
         for api_url in active_api_urls:
@@ -1536,7 +1514,7 @@ class UnifiedDashboardServer:
         headers = {"X-Dashboard-Action-Token": self.action_token} if self.action_token else None
         enabled = set(self.get_enabled_exchanges())
 
-        for name, api_url in [("bithumb", self.bithumb_api_url), ("upbit", self.upbit_api_url)]:
+        for name, api_url in [("upbit", self.upbit_api_url)]:
             if name not in enabled:
                 continue
             try:
@@ -1600,8 +1578,7 @@ class UnifiedDashboardServer:
                 QuietThreadingHTTPServer.allow_reuse_address = True
                 self.server = QuietThreadingHTTPServer((self.host, self.port), handler_cls)
                 display_host = self.host if self.host not in ("0.0.0.0", "") else "localhost"
-                logger.info(f"🌐 [통합 퀀트 트레이딩 대시보드 가동] 접속 주소: http://{display_host}:{self.port}")
-                logger.info(f"   • 빗썸 내부 API 연동: {self.bithumb_api_url}")
+                logger.info(f"🌐 [업비트 퀀트 트레이딩 대시보드 가동] 접속 주소: http://{display_host}:{self.port}")
                 logger.info(f"   • 업비트 내부 API 연동: {self.upbit_api_url}")
 
                 # 백그라운드 캐시 폴링 워커 가동
@@ -1630,7 +1607,7 @@ class UnifiedDashboardServer:
     def stop(self):
         """서버 안전 종료"""
         self._running = False
-        for ex_scope in ("bithumb", "upbit"):
+        for ex_scope in ("upbit",):
             try:
                 ExternalMacroBriefingService.get_instance(exchange_scope=ex_scope).stop_periodic_updater()
             except Exception:
@@ -2108,7 +2085,7 @@ class UnifiedDashboardServer:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Bithumb & Upbit AI 퀀트 트레이딩 Pro</title>
+    <title>Upbit AI 퀀트 트레이딩 Pro</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <style>
         body { background-color: #0b0e14; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 32px 16px; }
@@ -2139,10 +2116,9 @@ class UnifiedDashboardServer:
 def main():
     load_dotenv(os.path.join(project_root, ".env"))
 
-    parser = argparse.ArgumentParser(description="Unified Quant Trading Dashboard Server")
+    parser = argparse.ArgumentParser(description="Upbit Quant Trading Dashboard Server")
     parser.add_argument("--host", type=str, default=os.getenv("DASHBOARD_HOST", "100.76.22.126"), help="대시보드 바인딩 호스트 IP (기본: 100.76.22.126)")
     parser.add_argument("--port", type=int, default=int(os.getenv("DASHBOARD_PORT", "7979")), help="Dashboard Port (default: 7979)")
-    parser.add_argument("--bithumb-url", type=str, default=os.getenv("BITHUMB_API_URL", "http://127.0.0.1:17979"), help="Bithumb Internal API URL")
     parser.add_argument("--upbit-url", type=str, default=os.getenv("UPBIT_API_URL", "http://127.0.0.1:17980"), help="Upbit Internal API URL")
     args = parser.parse_args()
 
@@ -2163,7 +2139,6 @@ def main():
     server = UnifiedDashboardServer(
         port=args.port,
         host=args.host,
-        bithumb_api_url=args.bithumb_url,
         upbit_api_url=args.upbit_url,
     )
     server.start(block=False)

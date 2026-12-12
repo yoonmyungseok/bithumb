@@ -116,7 +116,7 @@ UPBIT_PRIVATE_WEBSOCKET_URL = os.getenv("UPBIT_PRIVATE_WEBSOCKET_URL", "wss://ap
 UPBIT_EXCLUDED_MARKETS = os.getenv("UPBIT_EXCLUDED_MARKETS", "KRW-HOLO,HOLO").strip()
 os.environ["UPBIT_EXCLUDED_MARKETS"] = UPBIT_EXCLUDED_MARKETS
 
-# 업비트 전용 텔레그램·웹포트 설정 (공용 빗썸 키/포트 폴백 금지)
+# 업비트 전용 텔레그램·웹포트 설정 (공용 키/포트 폴백 금지)
 TELEGRAM_BOT_TOKEN = os.getenv("UPBIT_TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("UPBIT_TELEGRAM_CHAT_ID", "").strip()
 
@@ -126,7 +126,7 @@ TOP_COUNT = int(os.getenv("TOP_COUNT", "3"))
 MIN_TRADE_VALUE = float(os.getenv("MIN_TRADE_VALUE", "1000000000"))  # 최소 10억 원
 MIN_CHANGE_RATE = float(os.getenv("MIN_CHANGE_RATE", "0.005"))        # 최소 +0.5%
 MAX_CHANGE_RATE = float(os.getenv("MAX_CHANGE_RATE", "0.06"))        # 최대 +6.0%
-# 업비트도 빗썸과 같은 확정봉 모멘텀 돌파 정책을 사용하되, 기존 환경 변수는 호환한다.
+# 업비트 확정봉 모멘텀 돌파 정책을 사용하되, 기존 환경 변수는 호환한다.
 MOMENTUM_BREAKOUT_ENABLED = os.getenv("UPBIT_MOMENTUM_BREAKOUT_ENABLED", os.getenv("MOMENTUM_BREAKOUT_ENABLED", os.getenv("EARLY_BREAKOUT_ENABLED", "true"))).strip().lower() in {"1", "true", "yes", "on"}
 MOMENTUM_BREAKOUT_MIN_CHANGE_RATE = float(os.getenv("UPBIT_MOMENTUM_BREAKOUT_MIN_CHANGE_RATE", os.getenv("MOMENTUM_BREAKOUT_MIN_CHANGE_RATE", os.getenv("EARLY_BREAKOUT_MIN_CHANGE_RATE", "0.003"))))
 MOMENTUM_BREAKOUT_MAX_CANDIDATES = int(os.getenv("UPBIT_MOMENTUM_BREAKOUT_MAX_CANDIDATES", os.getenv("MOMENTUM_BREAKOUT_MAX_CANDIDATES", os.getenv("EARLY_BREAKOUT_MAX_CANDIDATES", "2"))))
@@ -134,7 +134,7 @@ MOMENTUM_BREAKOUT_MAX_CANDIDATES = int(os.getenv("UPBIT_MOMENTUM_BREAKOUT_MAX_CA
 INTERVAL_MINUTES = int(os.getenv("INTERVAL_MINUTES", "5"))
 # 타 거래소와의 동시 퀀트 사이클 호출 분산을 위한 오프셋 (기본값: 0초, 독립 계정 운영 시 동시 즉시 가동)
 CYCLE_OFFSET_SECONDS = int(os.getenv("UPBIT_CYCLE_OFFSET_SECONDS", os.getenv("CYCLE_OFFSET_SECONDS", "0")))
-# 한 사이클 런타임 분석 종목 수 상한 (빗썸과 동일하게 기본값은 None/0으로 제한 해제, 환경 변수로 양수 지정 시에만 제한)
+# 한 사이클 런타임 분석 종목 수 상한 (기본값은 None/0으로 제한 해제, 환경 변수로 양수 지정 시에만 제한)
 _upbit_max_markets_raw = os.getenv("UPBIT_MAX_CYCLE_MARKETS", "0").strip()
 UPBIT_MAX_CYCLE_MARKETS: int | None = (
     int(_upbit_max_markets_raw) if _upbit_max_markets_raw.isdigit() and int(_upbit_max_markets_raw) > 0 else None
