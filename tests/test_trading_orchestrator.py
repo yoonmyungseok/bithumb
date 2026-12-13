@@ -451,18 +451,19 @@ class TradingOrchestratorPerformanceTests(unittest.TestCase):
 
         metrics = {}
         screened_meta = []
-        result = self.orchestrator.select_target_markets(
-            self.adapter,
-            held_markets=["KRW-BTC"],
-            is_auto_mode=True,
-            raw_markets="",
-            max_positions=3,
-            top_count=2,
-            create_screener=lambda: mock_screener,
-            btc_regime="NORMAL",
-            on_screened_candidates=screened_meta.extend,
-            metrics=metrics,
-        )
+        with patch("strategy_engine.StrategyPolicy.SWING_ONLY_MODE", False):
+            result = self.orchestrator.select_target_markets(
+                self.adapter,
+                held_markets=["KRW-BTC"],
+                is_auto_mode=True,
+                raw_markets="",
+                max_positions=3,
+                top_count=2,
+                create_screener=lambda: mock_screener,
+                btc_regime="NORMAL",
+                on_screened_candidates=screened_meta.extend,
+                metrics=metrics,
+            )
 
         self.assertEqual(result, ["KRW-BTC", "KRW-ETH", "KRW-SOL"])
         self.assertEqual(metrics["후보스캔"], 1.234)
@@ -480,17 +481,18 @@ class TradingOrchestratorPerformanceTests(unittest.TestCase):
                 raise RuntimeError("스윙 스캔 장애")
 
         metrics = {}
-        result = self.orchestrator.select_target_markets(
-            self.adapter,
-            held_markets=["KRW-BTC"],
-            is_auto_mode=True,
-            raw_markets="",
-            max_positions=3,
-            top_count=2,
-            create_screener=lambda: LegacyScreener(),
-            btc_regime="NORMAL",
-            metrics=metrics,
-        )
+        with patch("strategy_engine.StrategyPolicy.SWING_ONLY_MODE", False):
+            result = self.orchestrator.select_target_markets(
+                self.adapter,
+                held_markets=["KRW-BTC"],
+                is_auto_mode=True,
+                raw_markets="",
+                max_positions=3,
+                top_count=2,
+                create_screener=lambda: LegacyScreener(),
+                btc_regime="NORMAL",
+                metrics=metrics,
+            )
 
         self.assertEqual(result, ["KRW-BTC", "KRW-XRP"])
         self.assertEqual(metrics["후보스캔"], 0.0)

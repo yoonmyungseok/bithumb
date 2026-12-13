@@ -318,6 +318,7 @@ class MarketBuyInputs:
     strategy_mode: str = "SCALP"
     btc_regime: str = "NORMAL"
     candles_4h: list[dict[str, Any]] = field(default_factory=list)
+    candles_1h: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -2272,19 +2273,25 @@ class TradingCycleEngine:
                 candles_4h,
                 current_price,
                 evaluate_swing_trend_entry,
+                candles_1h=completed_candles_1h,
             )
             if not swing_ok:
                 action = "HOLD"
                 reason = f"스윙 전략 4H 추세 미달 최종 차단: {swing_reason} | {reason}"
                 alloc_pct = 0.0
             else:
-                target_price = entry_price * (1.0 + StrategyPolicy.SWING_TARGET_PCT)
+                swing_target_pct = (
+                    StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT
+                    if is_major_market(market)
+                    else StrategyPolicy.SWING_TARGET_PCT
+                )
+                target_price = entry_price * (1.0 + swing_target_pct)
                 stop_loss = entry_price * (1.0 - StrategyPolicy.SWING_STOP_LOSS_PCT)
                 alloc_pct = min(dyn_max_pos_pct, StrategyPolicy.SWING_ALLOC_RATIO)
                 logger.info(
                     f"[{market}] 🌊 {swing_reason} (목표가: {target_price:,.2f}원, 손절가: {stop_loss:,.2f}원, 배분비중: {alloc_pct * 100:.0f}%)"
                 )
-                reason = f"[🌊중기/추세추종 스윙 전략(목표 +15.0%, 손절 -5.5%)] {reason}"
+                reason = f"[🌊중기/추세추종 스윙 전략(목표 +{swing_target_pct * 100:.1f}%, 손절 -{StrategyPolicy.SWING_STOP_LOSS_PCT * 100:.1f}%)] {reason}"
 
         if is_night_session() and action == "BUY":
             alloc_pct = alloc_pct * StrategyPolicy.NIGHT_SESSION_ALLOC_RATIO
@@ -2331,7 +2338,15 @@ class TradingCycleEngine:
             "alloc_pct": alloc_pct,
             "reason": reason,
             "alpha_score": alpha_score_val,
-            "policy_mode": "RECOVERY_REBOUND" if use_recovery_rebound else "STANDARD",
+            "policy_mode": (
+                "RECOVERY_REBOUND"
+                if use_recovery_rebound
+                else (
+                    "SWING"
+                    if (effective_candidate_type == "SWING" or str(candidate_metadata.get("strategy_mode", "")).upper() == "SWING")
+                    else "STANDARD"
+                )
+            ),
             "momentum_phase": momentum_phase,
             "allow_buy": allow_buy_val,
             "factor_breakdown": factor_breakdown,
@@ -2352,6 +2367,10 @@ class TradingCycleEngine:
 
         ctx.latest_strategies[market] = latest_strategy_record
 
+        is_swing_policy = (
+            effective_candidate_type == "SWING"
+            or str(candidate_metadata.get("strategy_mode", "")).upper() == "SWING"
+        )
         entry_policy_mode = (
             "RISK_OFF_LOSS_REENTRY_BLOCK"
             if risk_off_loss_reentry_blocked
@@ -2361,7 +2380,7 @@ class TradingCycleEngine:
                 else (
                     "SHAKEOUT_SWEEP"
                     if use_shakeout_sweep
-                    else ("RECOVERY_REBOUND" if use_recovery_rebound else "STANDARD")
+                    else ("RECOVERY_REBOUND" if use_recovery_rebound else ("SWING" if is_swing_policy else "STANDARD"))
                 )
             )
         )
@@ -2686,22 +2705,24 @@ class TradingCycleEngine:
         is_major = is_major_market(market)
         is_swing = (strategy_mode == "SWING")
         if is_swing and getattr(market_inputs, "candles_4h", None):
+            buy_candles_1h = getattr(market_inputs, "candles_1h", None) or None
             swing_entry_ok, swing_fail_reason = evaluate_swing_entry_cached(
                 self._swing_entry_cycle_cache,
                 market,
                 market_inputs.candles_4h,
                 current_price,
                 evaluate_swing_trend_entry,
+                candles_1h=buy_candles_1h,
             )
             if not swing_entry_ok:
                 logger.warning("[%s] 스윙 주문 실행 직전 4H 추세 미달 fail-closed 차단: %s", market, swing_fail_reason)
                 audit_decision(market, "BLOCKED", "SWING_TREND_ENTRY_FAILED", [swing_fail_reason], {})
                 return True
 
-        if not is_major and not is_swing and current_total_equity > 0:
+        if not is_major and current_total_equity > 0:
             is_risk_off = (getattr(market_inputs, "btc_regime", "") == "RISK_OFF")
             if is_risk_off:
-                # 약세장 RISK_OFF 시: 알트코인 단타 적극 매수 허용 (설정 및 환경변수 반영)
+                # 약세장 RISK_OFF 시: 알트코인(단타/스윙 포함) 비중 및 40만 원 상한 일관 적용
                 max_alt_alloc = (
                     StrategyPolicy.get_risk_off_max_alt_alloc_pct()
                     if hasattr(StrategyPolicy, "get_risk_off_max_alt_alloc_pct")
@@ -2716,12 +2737,20 @@ class TradingCycleEngine:
                     ),
                 )
                 min_alt_budget = safe_order_krw
-            else:
+            elif not is_swing:
                 min_alt_budget = current_total_equity * getattr(StrategyPolicy, "MIN_ALT_ALLOC_PCT", 0.10)
                 max_alt_alloc = (
                     getattr(StrategyPolicy, "NIGHT_SESSION_MAX_ALLOC_PCT", 0.10)
                     if is_night_session()
                     else getattr(StrategyPolicy, "MAX_ALT_ALLOC_PCT", 0.15)
+                )
+                max_alt_budget = current_total_equity * max_alt_alloc
+            else:
+                min_alt_budget = safe_order_krw
+                max_alt_alloc = (
+                    getattr(StrategyPolicy, "NIGHT_SESSION_MAX_ALLOC_PCT", 0.20)
+                    if is_night_session()
+                    else getattr(StrategyPolicy, "SWING_ALLOC_RATIO", 0.50)
                 )
                 max_alt_budget = current_total_equity * max_alt_alloc
 
@@ -2878,6 +2907,8 @@ class TradingCycleEngine:
             # 체결 이후에도 이 포지션이 초입 모멘텀 경로였음을 보존한다.
             "momentum_phase": market_inputs.momentum_phase,
             "strategy_mode": strategy_mode,
+            "candidate_type": candidate_type,
+            "policy_mode": "RECOVERY_REBOUND" if use_recovery_rebound else ("SWING" if is_swing else "STANDARD"),
         })
         position_id = f"{buy_profile.exchange_name}:{market}:{int(time.time() * 1000)}"
         ctx.order_executor.submit(
@@ -2895,7 +2926,7 @@ class TradingCycleEngine:
         audit_decision(
             market,
             "BUY_SUBMITTED",
-            "RECOVERY_REBOUND" if use_recovery_rebound else "STANDARD",
+            "RECOVERY_REBOUND" if use_recovery_rebound else ("SWING" if is_swing else "STANDARD"),
             [],
             {
                 "order_price": order_price,
@@ -3256,6 +3287,7 @@ class TradingCycleEngine:
                     strategy_mode=strategy_mode,
                     btc_regime=btc_regime,
                     candles_4h=candles_4h,
+                    candles_1h=candles_1h,
                 )):
                     perf_slice = getattr(self, "_cycle_perf", None)
                     if perf_slice is not None:

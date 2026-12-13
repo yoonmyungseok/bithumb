@@ -2,6 +2,19 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-13 스윙 전용 모드 감사 결함 수정 및 SSOT/회귀 테스트 복구
+
+- **Critical / High 실거래·리스크 결함 수정**:
+  - `src/market_screener.py`: `StrategyPolicy.is_macro_shock_active()`의 튜플 반환값을 안전 언패킹해 `RISK_OFF` 비쇼크 구간 스윙 스캔이 차단되던 결함을 수정했다.
+  - `src/strategy_engine.py`: `entry_signal(..., entry_type="SWING")`에서 `RISK_OFF` `relative_strength`를 소수 비율(`SWING_RISK_OFF_MIN_RS_PCT / 100.0`) 기준으로 비교하도록 통일했다.
+  - `src/trading_runtime.py`: 스윙 알트코인에도 `RISK_OFF` 비중(25%)·금액(40만 원) 상한 및 심야 비중 상한이 일관 적용되도록 보강하고, 메이저 스윙 목표가(+5.0%), `policy_mode="SWING"`, `candles_1h` 캐시 키 일관화를 반영했다.
+  - `src/risk_manager.py`: `TrailingStopTracker.check_position()`의 메이저 스윙 자동 본전 스탑 기준(+1.8%)을 `is_breakeven_active()`와 통일하고, `reconcile_markets()` 복구 시 `order_journal`의 `entry_strategy_snapshot.strategy_mode`를 우선 복원하도록 수정했다.
+- **SSOT · AI 폴백 · 백테스트 · 문서 동기화**:
+  - `src/gemini_analyzer.py`: `_run_local_quant_engine()`에 `SWING` 알파 기준 분기를 추가하고, 도달 불가 중복 `elif` 및 구버전 단타 문구를 정리했다.
+  - `src/order_safety/fill_processor.py`: `trade_memory.record_completed_trade()`에 `strategy_mode`, `candidate_type`, `policy_mode`를 전달하도록 보완했다.
+  - `src/backtest.py`: `run_backtest(..., entry_type="SWING")` 및 `synthesize_4h_candles()` 기반 스윙 백테스트 모드를 추가했다.
+  - `docs/project-design/strategy-and-risk.md`의 `AI_DIRECT_ENTRY_MAX_24H_GAIN_PCT`(+20.0%) 표기를 코드 SSOT와 동기화했다.
+
 ## 2026-12-13 단타 폐지 및 스윙(1H/4H 추세 추종) 중심 전환
 
 - **스윙 전용 모드 (`StrategyPolicy.SWING_ONLY_MODE = True`) 및 레짐별 스윙 슬롯 확대**:

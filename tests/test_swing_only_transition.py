@@ -82,12 +82,12 @@ class TestSwingOnlyTransition(unittest.TestCase):
             exchange="upbit",
             entry_type="SWING",
             is_night=False,
-            relative_strength=0.5,
+            relative_strength=0.005,
         )
         self.assertEqual(res_normal["entry_type"], "SWING")
         self.assertTrue(res_normal["allow_buy"], f"NORMAL swing blocked: {res_normal['reason']}")
 
-        # RISK_OFF에서 RS < +1.5%면 차단
+        # RISK_OFF에서 RS < +1.5%(0.015)면 차단
         res_risk_off_weak = entry_signal(
             candles=candles_5m,
             candles_1h=candles_1h,
@@ -97,11 +97,11 @@ class TestSwingOnlyTransition(unittest.TestCase):
             exchange="upbit",
             entry_type="SWING",
             is_night=False,
-            relative_strength=0.8,
+            relative_strength=0.008,
         )
         self.assertFalse(res_risk_off_weak["allow_buy"])
 
-        # RISK_OFF에서 RS >= +1.5%면 허용
+        # RISK_OFF에서 RS >= +1.5%(0.015)면 허용
         res_risk_off_leader = entry_signal(
             candles=candles_5m,
             candles_1h=candles_1h,
@@ -111,7 +111,7 @@ class TestSwingOnlyTransition(unittest.TestCase):
             exchange="upbit",
             entry_type="SWING",
             is_night=False,
-            relative_strength=2.5,
+            relative_strength=0.025,
         )
         self.assertTrue(res_risk_off_leader["allow_buy"], f"RISK_OFF RS leader blocked: {res_risk_off_leader['reason']}")
 
@@ -225,6 +225,79 @@ class TestSwingOnlyTransition(unittest.TestCase):
         sent_prompt = sent_payload["contents"][0]["parts"][0]["text"]
         self.assertIn("100억 원 이상", sent_prompt)
         self.assertIn("RS +1.5% 이상", sent_prompt)
+
+    def test_screener_risk_off_uses_real_macro_shock_tuple_and_e2e_rs_unit(self):
+        """실제 StrategyPolicy.is_macro_shock_active() 튜플 반환((False, 0.0, ''))에서도 RISK_OFF 스윙 스캔이 차단되지 않고
+        스크리너의 소수 relative_strength가 entry_signal까지 End-to-End로 일치해야 한다."""
+        mock_api = MagicMock()
+        mock_api.get_all_markets.return_value = [
+            {"market": "KRW-BTC"},
+            {"market": "KRW-ALTA"},
+        ]
+        mock_api.get_tickers.return_value = [
+            {"market": "KRW-BTC", "trade_price": 100_000_000.0, "signed_change_rate": -0.005, "acc_trade_price_24h": 200_000_000_000.0},
+            {"market": "KRW-ALTA", "trade_price": 104.2, "signed_change_rate": 0.020, "acc_trade_price_24h": 15_000_000_000.0},
+        ]
+        mock_api.get_candles_4h.return_value = _make_candles([105.0] + [100.0] * 24)
+
+        StrategyPolicy.clear_macro_shock("upbit")
+        screener = MarketScreener(mock_api)
+        cands = screener.scan_swing_markets(top_count=4, held_markets=[], btc_regime="RISK_OFF")
+        self.assertEqual([c["market"] for c in cands], ["KRW-ALTA"])
+
+        pattern_5m = [104.2, 103.6, 103.9, 103.4, 103.7, 103.2, 103.5, 103.0, 103.3, 102.9] + [
+            102.5 + (0.3 if i % 2 == 0 else -0.2) for i in range(20)
+        ]
+        candles_5m = _make_candles(pattern_5m, volume=1000.0)
+        candles_5m[0]["candle_acc_trade_volume"] = 3500.0
+        candles_5m[0]["opening_price"] = 103.5
+        candles_5m[0]["high_price"] = 104.25
+        candles_5m[0]["low_price"] = 103.4
+        candles_1h = _make_candles([104.2] * 5 + [102.0] * 15 + [95.0] * 35, volume=5000.0)
+        orderbook = {
+            "orderbook_units": [
+                {"bid_price": 104.1, "ask_price": 104.2, "bid_size": 300.0, "ask_size": 100.0}
+            ]
+        }
+        sig = entry_signal(
+            candles=candles_5m,
+            candles_1h=candles_1h,
+            btc_regime="RISK_OFF",
+            orderbook=orderbook,
+            market="KRW-ALTA",
+            exchange="upbit",
+            entry_type="SWING",
+            is_night=False,
+            relative_strength=cands[0]["relative_strength"],
+        )
+        self.assertTrue(sig["allow_buy"], f"E2E RISK_OFF swing blocked: {sig['reason']}")
+
+    def test_reconcile_markets_restores_swing_mode_from_order_journal_for_altcoin(self):
+        """상태 파일 유실 후 reconcile_markets() 복구 시 비메이저 알트코인도 order_journal의 SWING 모드를 복원한다."""
+        import tempfile
+        from risk_manager import TrailingStopTracker
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracker = TrailingStopTracker(data_dir=tmpdir, exchange="upbit")
+            mock_journal = MagicMock()
+            mock_journal.has_active_bot_position.return_value = True
+            mock_journal.orders = [
+                {
+                    "market": "KRW-ALTSWING",
+                    "side": "bid",
+                    "processed_executed_volume": 100.0,
+                    "entry_strategy_snapshot": {"strategy_mode": "SWING"},
+                }
+            ]
+            with patch.object(StrategyPolicy, "SWING_ONLY_MODE", False):
+                tracker.reconcile_markets(["KRW-ALTSWING"], order_journal=mock_journal)
+            self.assertTrue(tracker.is_swing_position("KRW-ALTSWING"))
+
+    def test_evaluate_swing_trend_entry_require_1h_fail_closed(self):
+        candles_4h = _make_candles([105.0] + [100.0] * 24)
+        ok, reason = evaluate_swing_trend_entry(candles_4h, 105.0, candles_1h=None, require_1h=True)
+        self.assertFalse(ok)
+        self.assertIn("1H 확정봉 미제공", reason)
 
 
 if __name__ == "__main__":

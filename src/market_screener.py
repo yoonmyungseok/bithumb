@@ -695,7 +695,9 @@ class MarketScreener:
             logger.info("⚠️ BTC CRASH 레짐으로 인해 스윙 신규 스캔 중단")
             return []
         ex_scope = str(getattr(self, "exchange_name", "upbit") or "upbit").lower()
-        if regime_upper == "RISK_OFF" and StrategyPolicy.is_macro_shock_active(ex_scope):
+        shock_raw = StrategyPolicy.is_macro_shock_active(ex_scope)
+        is_macro_shock = bool(shock_raw[0]) if isinstance(shock_raw, (tuple, list)) else bool(shock_raw)
+        if regime_upper == "RISK_OFF" and is_macro_shock:
             logger.info("⚠️ BTC 매크로 쇼크 쿨다운 중으로 인해 RISK_OFF 유연형 스윙 스캔 중단")
             return []
 

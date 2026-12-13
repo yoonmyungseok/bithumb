@@ -974,7 +974,13 @@ class GeminiAnalyzer:
 
         # 판정: 레짐·경로별 StrategyPolicy 알파 기준을 따른다 (60점 고정 BUY 우회 방지)
         normalized_candidate_type = str(candidate_type or "CONFIRMED").upper()
-        if normalized_candidate_type == "MOMENTUM_BREAKOUT":
+        if normalized_candidate_type == "SWING":
+            buy_threshold = (
+                StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+                if str(btc_regime or "NORMAL").upper() == "RISK_OFF"
+                else StrategyPolicy.SWING_MIN_ALPHA_SCORE
+            )
+        elif normalized_candidate_type == "MOMENTUM_BREAKOUT":
             buy_threshold = get_momentum_breakout_alpha_threshold(btc_regime, is_night)
         elif normalized_candidate_type == "NEW_LISTING":
             buy_threshold = get_new_listing_alpha_threshold(btc_regime, is_night)
@@ -1256,16 +1262,6 @@ class GeminiAnalyzer:
                 f"{StrategyPolicy.RECOVERY_REBOUND_MTF_EMA20_RATIO:.3f}배 이상을 모두 충족해야 합니다. "
                 f"초기 주문 비중은 일반 슬롯의 {StrategyPolicy.RECOVERY_REBOUND_ALLOC_RATIO * 100:.0f}%입니다."
             )
-        elif normalized_candidate_type == "SWING":
-            current_alpha_threshold = get_alpha_buy_threshold(regime_upper, night_active)
-            policy_details = (
-                "중기/추세추종 스윙(SWING) 경로입니다. 4시간봉(4H) 확정 EMA20 상단 지지(현재가 >= 4H EMA20)가 필수 전제 조건이며, "
-                "4H EMA20 미달 상태(하향 이탈/역배열)인 종목은 진입 즉시 SWING_TREND_STOP에 의해 청산되므로 절대 BUY를 승인하지 마세요. "
-                f"기본 목표 수익률 +{StrategyPolicy.SWING_TARGET_PCT * 100:.1f}%, 기본 손절 -{StrategyPolicy.SWING_STOP_LOSS_PCT * 100:.1f}%, "
-                f"1차 익절 +{StrategyPolicy.SWING_PARTIAL_TP_1_PCT * 100:.1f}%({StrategyPolicy.SWING_PARTIAL_TP_1_RATIO * 100:.0f}%), "
-                f"2차 익절 +{StrategyPolicy.SWING_PARTIAL_TP_2_PCT * 100:.1f}%({StrategyPolicy.SWING_PARTIAL_TP_2_RATIO * 100:.0f}%), "
-                "타임스탑 미적용, 4H EMA20 -1.5% 하회 시 추세 이탈 청산을 적용합니다."
-            )
         else:
             current_alpha_threshold = get_alpha_buy_threshold(regime_upper, night_active)
             policy_details = (
@@ -1296,10 +1292,8 @@ class GeminiAnalyzer:
                 )
             else:
                 risk_off_instruction = (
-                    "알트코인 독립 매수 원칙: 비트코인이 일상적 조정 또는 약세(RISK_OFF)이더라도, "
-                    "개별 알트코인이 자체 거래량 폭발, 모멘텀 돌파, 우수한 기술적 지표 및 지지선을 확보하고 있다면 "
-                    "비트코인 거시 상태에 얽매이지 말고 독립적으로 매수를 적극 승인하세요. "
-                    "단, 비트코인 15분 대폭락(CRASH) 상황에서만 신규 매수를 차단합니다."
+                    "약세장(RISK_OFF) 구간입니다. 스윙 전용 모드에서는 4H EMA20(+0.5% 이상) 및 1H 정배열, "
+                    "BTC 대비 상대강도(RS +1.5% 이상)가 확인된 주도주만 선별적으로 검토하고 그 외 약세 종목은 HOLD를 반환하세요."
                 )
         else:
             risk_off_instruction = "비트코인 15분 대폭락(CRASH)이거나 시장 데이터가 불확실한 경우에만 신규 매수를 차단하고 HOLD를 반환하세요. 그 외에는 개별 종목의 기술적 지표와 수급을 최우선 평가하여 독립적으로 승인하세요."

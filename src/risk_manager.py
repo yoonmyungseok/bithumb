@@ -623,7 +623,11 @@ class TrailingStopTracker:
                 self.peaks[m_upper] = current_peak
                 self._save_state()
 
-            auto_be_trigger = getattr(StrategyPolicy, "AUTO_BREAKEVEN_TRIGGER_PCT", 0.030)
+            auto_be_trigger = (
+                0.018
+                if (is_major and is_swing)
+                else getattr(StrategyPolicy, "AUTO_BREAKEVEN_TRIGGER_PCT", 0.030)
+            )
             if (current_peak - avg_buy_price) / avg_buy_price >= auto_be_trigger:
                 if not (self.auto_breakeven_active.get(m_upper, False) or self.auto_breakeven_active.get(market, False)):
                     self.auto_breakeven_active[m_upper] = True
@@ -944,8 +948,22 @@ class TrailingStopTracker:
                         )
                         continue
 
+                    journal_mode = ""
+                    if order_journal is not None and hasattr(order_journal, "orders"):
+                        for ord_rec in reversed(getattr(order_journal, "orders", []) or []):
+                            if str(ord_rec.get("market", "")).upper() != m_upper:
+                                continue
+                            if str(ord_rec.get("side", "")).lower() not in ("bid", "buy"):
+                                continue
+                            if float(ord_rec.get("processed_executed_volume", 0.0) or 0.0) <= 0.0:
+                                continue
+                            snap_mode = str((ord_rec.get("entry_strategy_snapshot") or {}).get("strategy_mode") or "").upper()
+                            if snap_mode:
+                                journal_mode = snap_mode
+                                break
                     is_major = m_upper in ("KRW-BTC", "KRW-ETH", "KRW-SOL")
-                    mode = current_mode or ("SWING" if is_major else "SCALP")
+                    fallback_mode = "SWING" if (is_major or StrategyPolicy.is_swing_only_mode(self.exchange)) else "SCALP"
+                    mode = current_mode or journal_mode or fallback_mode
                     self.entry_times[m_upper] = time.time()
                     self.entry_times[market] = self.entry_times[m_upper]
                     self.strategy_modes[m_upper] = mode

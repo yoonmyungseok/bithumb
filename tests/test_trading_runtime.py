@@ -237,6 +237,7 @@ class TradingRuntimePrefixTests(unittest.TestCase):
         )
         return TradingCycleEngine(config, context)
 
+    @patch("strategy_engine.StrategyPolicy.SWING_ONLY_MODE", False)
     @patch("trading_runtime.get_fear_and_greed_index", return_value={"desc": "중립"})
     @patch("trading_runtime.load_runtime_risk_settings")
     def test_upbit_prefix_sets_audit_and_ws_subscription(self, mock_risk_settings, _mock_fng):
@@ -413,6 +414,7 @@ class TradingRuntimePrefixTests(unittest.TestCase):
     @patch("trading_runtime.entry_signal", return_value={"allow_buy": False, "reason": "관망", "entry_price": 100.0, "target_price": 103.0, "stop_loss": 98.0})
     @patch("trading_runtime.recovery_rebound_signal", return_value={"allow_buy": False})
     @patch("trading_runtime.select_completed_candles")
+    @patch("strategy_engine.StrategyPolicy.SWING_ONLY_MODE", False)
     def test_entry_gating_records_hold_strategy(self, mock_select_candles, _mock_recovery, _mock_entry):
         mock_select_candles.side_effect = lambda candles, minimum_count=25: candles or []
         candles_4h = [{"trade_price": 100.0 + i} for i in range(21)]

@@ -10,8 +10,28 @@ from strategy_engine import (
     classify_btc_regime,
     entry_signal,
     get_time_stop_bars_5m,
+    evaluate_swing_trend_entry,
+    is_major_market,
     select_completed_candles,
 )
+
+
+def synthesize_4h_candles(candles_5m_chronological: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """5분봉(과거->현재) 데이터를 48봉 단위로 합성해 4H 캔들(최신순)을 생성한다."""
+    n = len(candles_5m_chronological)
+    candles_4h = []
+    for i in range(0, n, 48):
+        chunk = candles_5m_chronological[i:i + 48]
+        if len(chunk) < 24:
+            continue
+        candles_4h.append({
+            "opening_price": float(chunk[0].get("opening_price", chunk[0].get("trade_price", 0.0))),
+            "high_price": max(float(c.get("high_price", c.get("trade_price", 0.0))) for c in chunk),
+            "low_price": min(float(c.get("low_price", c.get("trade_price", 0.0))) for c in chunk),
+            "trade_price": float(chunk[-1].get("trade_price", 0.0)),
+            "candle_acc_trade_volume": sum(float(c.get("candle_acc_trade_volume", 0.0)) for c in chunk),
+        })
+    return candles_4h[::-1]
 from upbit_api import UpbitAPI
 
 # 윈도우 cp949 인코딩 표준화
@@ -112,7 +132,10 @@ class QuantBacktester:
         count: int = 200,
         candles: list[dict[str, Any]] | None = None,
         btc_candles: list[dict[str, Any]] | None = None,
+        entry_type: str = "CONFIRMED",
     ) -> dict[str, Any]:
+        normalized_entry_type = str(entry_type or "CONFIRMED").upper()
+        is_swing_mode = normalized_entry_type == "SWING"
         logger.info(f"🧪 [{market}] 과거 {count}개 {unit}분봉 캔들 백테스팅 시작 (초기 자본: {self.initial_capital:,.0f}원)")
 
         if candles is None:
@@ -179,12 +202,21 @@ class QuantBacktester:
                     if gap_pct <= max_allowable_gap:
                         entry_price = open_price * (1.0 + self.slippage_rate)
 
-                        # 실제 체결가 기준으로 StrategyPolicy ATR 동적 목표가/손절가 재계산
+                        # 실제 체결가 기준으로 StrategyPolicy 동적 목표가/손절가 재계산
                         current_atr = prior_atr
-                        target_offset = max(entry_price * StrategyPolicy.MIN_TARGET_PCT, current_atr * StrategyPolicy.ATR_TARGET_MULTIPLIER)
-                        stop_offset = max(entry_price * StrategyPolicy.MIN_STOP_PCT, current_atr * StrategyPolicy.ATR_STOP_MULTIPLIER)
-                        active_target = entry_price + target_offset
-                        active_stop = entry_price - stop_offset
+                        if is_swing_mode:
+                            swing_tp_pct = (
+                                StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT
+                                if is_major_market(market)
+                                else StrategyPolicy.SWING_TARGET_PCT
+                            )
+                            active_target = entry_price * (1.0 + swing_tp_pct)
+                            active_stop = entry_price * (1.0 - StrategyPolicy.SWING_STOP_LOSS_PCT)
+                        else:
+                            target_offset = max(entry_price * StrategyPolicy.MIN_TARGET_PCT, current_atr * StrategyPolicy.ATR_TARGET_MULTIPLIER)
+                            stop_offset = max(entry_price * StrategyPolicy.MIN_STOP_PCT, current_atr * StrategyPolicy.ATR_STOP_MULTIPLIER)
+                            active_target = entry_price + target_offset
+                            active_stop = entry_price - stop_offset
 
                         # 1% 고정 리스크 포지션 사이징
                         trade_budget = calculate_risk_position_size(
@@ -345,18 +377,28 @@ class QuantBacktester:
                     position_vol = 0.0
                     continue
 
-            # 2. 미보유 상태: 퀀트 진입 신호 검사 (동적 BTC 레짐 및 합성 1시간봉 MTF 결합)
+            # 2. 미보유 상태: 퀀트 진입 신호 검사 (동적 BTC 레짐 및 합성 1H/4H MTF 결합)
             elif not in_position and capital >= 10_000 and i >= cooldown_until_idx:
                 candles_1h_synth = synthesize_1h_candles(sorted_candles[: i + 1])
                 completed_window = select_completed_candles(window_desc, minimum_count=25)
                 if not completed_window:
                     continue
+                if is_swing_mode:
+                    candles_4h_synth = synthesize_4h_candles(sorted_candles[: i + 1])
+                    swing_ok, _ = evaluate_swing_trend_entry(
+                        candles_4h_synth,
+                        cur_price,
+                        candles_1h=candles_1h_synth,
+                    )
+                    if not swing_ok:
+                        continue
                 signal = entry_signal(
                     completed_window,
                     candles_1h=candles_1h_synth,
                     btc_regime=curr_btc_regime,
                     market=market,
                     exchange="backtest",
+                    entry_type=normalized_entry_type,
                 )
                 if signal["allow_buy"]:
                     # 익봉 시가에 진입하기 위해 예약

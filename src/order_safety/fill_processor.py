@@ -356,6 +356,9 @@ class OrderFillProcessor:
                             entry_decision_at=entry_snapshot.get("entry_decision_at", ""),
                             target_price=entry_snapshot.get("target_price"),
                             stop_loss=entry_snapshot.get("stop_loss"),
+                            strategy_mode=entry_snapshot.get("strategy_mode", "SCALP"),
+                            candidate_type=entry_snapshot.get("candidate_type", ""),
+                            policy_mode=entry_snapshot.get("policy_mode", ""),
                         )
                     logger.info(
                         "🎉 [%s] 실제 매도 체결 확인 (%s): 증가분=%.6f, 체결단가=%.2f, 손익=%+.0f원(%.2f%%), 슬리피지=%+.1fbps",

@@ -122,8 +122,8 @@ class TestSwingMajorAndBreakeven(unittest.TestCase):
         market = "KRW-NEAR"
         entry_price = 5000.0
 
-        # +2.0% 상승으로 자동 본전 스탑 활성화
-        tracker1.check_position(market, 5100.0, entry_price)
+        # +3.0% 상승으로 자동 본전 스탑 활성화 (AUTO_BREAKEVEN_TRIGGER_PCT = 0.030)
+        tracker1.check_position(market, 5150.0, entry_price)
         self.assertTrue(tracker1.is_breakeven_active(market))
 
         # 새 인스턴스로 복원

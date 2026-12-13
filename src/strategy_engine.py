@@ -2163,8 +2163,9 @@ def entry_signal(
         swing_not_dumping = current >= (open_0 * 0.992)
         swing_rs_ok = True
         if regime_upper == "RISK_OFF":
-            # 약세장 유연형 스윙은 BTC 대비 독자 강세(RS +1.5% 이상) 주도주만 허용한다.
-            swing_rs_ok = float(relative_strength or 0.0) >= StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT
+            # 약세장 유연형 스윙은 BTC 대비 독자 강세(RS +1.5% 이상, 소수 비율 기준) 주도주만 허용한다.
+            min_risk_off_rs_ratio = StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT / 100.0
+            swing_rs_ok = float(relative_strength or 0.0) >= min_risk_off_rs_ratio
             entry_alpha_threshold = StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
         else:
             entry_alpha_threshold = StrategyPolicy.SWING_MIN_ALPHA_SCORE
@@ -2630,6 +2631,7 @@ def evaluate_swing_trend_entry(
     current_price: float,
     buffer_ratio: float = StrategyPolicy.SWING_ENTRY_EMA20_BUFFER_RATIO,
     candles_1h: list[dict[str, Any]] | None = None,
+    require_1h: bool = False,
 ) -> tuple[bool, str]:
     """
     스윙 포지션의 추세 지지선 진입 적격성 (Trend-Support Entry Gate) 판정
@@ -2653,6 +2655,9 @@ def evaluate_swing_trend_entry(
     if current_price < threshold:
         gap_pct = (current_price - ema20) / ema20 * 100.0
         return False, f"스윙 4H EMA20 지지선 미달 진입 차단: 현재가 {current_price:,.2f}원 < 4H EMA20 {ema20:,.2f}원 ({gap_pct:+.2f}%)"
+
+    if require_1h and not candles_1h:
+        return False, "1H 확정봉 미제공으로 스윙 진입 차단"
 
     if candles_1h:
         completed_1h = select_completed_candles(candles_1h, 20)
