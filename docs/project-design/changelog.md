@@ -2,6 +2,15 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-13 Groq `CAUTION_PULLBACK` 레짐의 `RISK_OFF` 격상 조건 완화
+
+- **Groq 조정 경계 임계값 도입 (`src/strategy_engine.py`, `src/trading_orchestrator.py`)**:
+  - `StrategyPolicy.GROQ_CAUTION_PULLBACK_RISK_OFF_MIN_SCORE = 65`를 추가하고, `TradingOrchestrator.classify_market_regime()`에서 Groq 거시 인텔리전스가 `CAUTION_PULLBACK`을 반환하더라도 `risk_score >= 65`일 때만 `RISK_OFF`로 격상하도록 완화했다. (`risk_score < 65`이면 로컬 BTC 레짐 유지)
+  - `BEAR_REGIME`(즉시 `RISK_OFF`) 및 `CRASH` / `risk_score >= 85`(즉시 `CRASH` 차단) 규칙은 그대로 유지했다.
+- **테스트 및 문서 갱신**:
+  - `tests/test_market_intelligence.py`에 `CAUTION_PULLBACK` 위험도 경계(`60 < 65` 시 `NORMAL` 유지, `65 >= 65` 시 `RISK_OFF` 격상) 검증을 반영하고 통과 확인했다.
+  - `docs/project-design/strategy-and-risk.md`를 갱신했다.
+
 ## 2026-12-13 KST 날짜 변경 시 연속 손실(`consecutive_losses`) 리셋 반영
 
 - **리스크 배율 날짜 격리 (`src/risk_manager.py`)**:

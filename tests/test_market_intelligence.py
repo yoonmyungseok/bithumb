@@ -163,7 +163,7 @@ class TestMarketIntelligence(unittest.TestCase):
         self.assertEqual(regime, "CRASH")
         self.assertIn("Groq 거시 위기 경보", reason)
 
-        # Groq 시장 분석에서 CAUTION_PULLBACK 판정 시뮬레이션
+        # Groq 시장 분석에서 CAUTION_PULLBACK(위험도 60 < 65) 판정 시 NORMAL 유지 검증
         service._cached_data = {
             "regime": "CAUTION_PULLBACK",
             "risk_score": 60,
@@ -185,8 +185,33 @@ class TestMarketIntelligence(unittest.TestCase):
         )
 
         self.assertFalse(blocked2)
-        self.assertEqual(regime2, "RISK_OFF")
-        self.assertIn("Groq: 단기 숨고르기", reason2)
+        self.assertEqual(regime2, "NORMAL")
+        self.assertIn("Groq 조정경계(위험도 60<65, 정상유지): 단기 숨고르기", reason2)
+
+        # Groq 시장 분석에서 CAUTION_PULLBACK(위험도 65 >= 65) 판정 시 RISK_OFF 격상 검증
+        service._cached_data = {
+            "regime": "CAUTION_PULLBACK",
+            "risk_score": 65,
+            "market_summary": "단기 조정 위험 확대",
+            "analyzed_at": time.time(),
+        }
+
+        mock_exchange.get_candles.side_effect = [
+            [{"trade_price": 95000000.0, "opening_price": 95000000.0, "high_price": 95100000.0, "low_price": 94900000.0} for _ in range(20)],
+            [{"trade_price": 95000000.0, "opening_price": 95000000.0, "high_price": 95100000.0, "low_price": 94900000.0} for _ in range(50)],
+        ]
+
+        blocked3, regime3, reason3 = orchestrator.classify_market_regime(
+            mock_exchange,
+            interval_minutes=5,
+            crash_threshold_pct=1.0,
+            analyzer=None,
+            fng_index=None,
+        )
+
+        self.assertFalse(blocked3)
+        self.assertEqual(regime3, "RISK_OFF")
+        self.assertIn("Groq: 단기 조정 위험 확대", reason3)
 
     def test_concurrent_update_deduplication(self):
         """동시에 update_intelligence 호출 시 중복 실행되지 않고 기존 작업이 완료될 때까지 단일 실행만 보장되는지 검증"""

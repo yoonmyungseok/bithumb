@@ -932,9 +932,19 @@ class TradingOrchestrator:
 
                     if groq_regime == "CRASH" or groq_risk >= 85:
                         return True, "CRASH", f"Groq 거시 위기 경보 (위험도 {groq_risk}/100): {groq_summary}"
-                    elif groq_regime in ("BEAR_REGIME", "CAUTION_PULLBACK") and regime != "CRASH":
+                    elif groq_regime == "BEAR_REGIME" and regime != "CRASH":
                         regime = "RISK_OFF"
                         reason = f"{reason} | Groq: {groq_summary}"
+                    elif groq_regime == "CAUTION_PULLBACK" and regime != "CRASH":
+                        # CAUTION_PULLBACK은 공포지수 등으로 빈번히 발생하므로 실제 위험도가 임계치(기본 65) 이상일 때만 RISK_OFF 격상
+                        caution_min_risk = int(
+                            getattr(StrategyPolicy, "GROQ_CAUTION_PULLBACK_RISK_OFF_MIN_SCORE", 65)
+                        )
+                        if groq_risk >= caution_min_risk:
+                            regime = "RISK_OFF"
+                            reason = f"{reason} | Groq: {groq_summary}"
+                        else:
+                            reason = f"{reason} | Groq 조정경계(위험도 {groq_risk}<{caution_min_risk}, 정상유지): {groq_summary}"
                     elif groq_regime == "BULL_TREND" and regime == "NORMAL":
                         regime = "BULL_TREND"
                         reason = f"{reason} | Groq: {groq_summary}"

@@ -234,5 +234,7 @@
   - **레짐별 스윙 슬롯 확대 및 `RISK_OFF` 유연형 적용 (`REGIME_SWING_CAP`)**: `BULL_TREND=8`, `NORMAL=4`(기존 1에서 확대), `RISK_OFF=2`(기존 0에서 확대, 단 매크로 쇼크/CRASH 시 즉시 0), `CRASH=0`으로 설정한다.
   - **스윙 스크리너 거래대금 현실화 및 메이저 편향 완화**: `SWING_MIN_TRADE_VALUE_KRW`를 `100억 원`(`10_000_000_000.0`)으로 조정하고 `SWING_MAJOR_SCORE_BONUS`를 `15.0`으로 낮춰 알트 강세장에서 유동성·RS 상위 알트코인이 정상 선별되도록 개선한다. `RISK_OFF` 비쇼크 구간에서는 `RS >= +1.5%`(`SWING_RISK_OFF_MIN_RS_PCT`) 및 양봉 상승세가 확인된 주도주만 스윙 후보로 허용한다.
   - **1H/4H 추세 정배열 및 스윙 전용 진입 게이트**: `evaluate_swing_trend_entry()`는 4H EMA20(+0.5% 이상 지지)과 1H 확정봉 기준 `현재가 >= 1H EMA20` 및 `1H EMA20 >= 1H EMA50 * 0.995` 정배열을 검증하며, `entry_signal(..., entry_type="SWING")`은 5분봉 단타 눌림목 조건 대신 1H 정배열·단기 과열(`SWING_MAX_RSI=75.0`)·윗꼬리·매도벽·음봉 급락 여부와 알파 점수(`SWING_MIN_ALPHA_SCORE=55`, `RISK_OFF` 60점 및 `RS >= +1.5%`)로 판정한다.
+- **Groq 거시 인텔리전스 `CAUTION_PULLBACK`의 `RISK_OFF` 격상 임계값 적용 (2026-12-13)**:
+  - `TradingOrchestrator.classify_market_regime()`에서 Groq 거시 시장 인텔리전스(`MarketIntelligenceService`)가 `CAUTION_PULLBACK`을 반환할 때, 극단적 공포 지수 등으로 인한 과도한 `RISK_OFF` 고착을 방지하기 위해 `risk_score >= StrategyPolicy.GROQ_CAUTION_PULLBACK_RISK_OFF_MIN_SCORE`(기본 `65`)일 때만 `RISK_OFF`로 격상하고 `65` 미만은 로컬 BTC 캔들 판별(`NORMAL` 등)을 유지한다. (`BEAR_REGIME` 즉시 `RISK_OFF`, `CRASH` 또는 `risk_score >= 85` 즉시 `CRASH` 차단은 기존과 동일하게 유지)
 
 

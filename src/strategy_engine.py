@@ -498,6 +498,8 @@ class StrategyPolicy:
     ENABLE_V_SHAPE_SHOCK_RELEASE: bool = True    # V자 반등 시 조기 해제 활성화
     V_SHAPE_REBOUND_THRESHOLD: float = 0.015     # 저점 대비 +1.5% 이상 반등
     V_SHAPE_VOLUME_RATIO: float = 1.8            # 20이평 거래량 대비 1.8배(180%) 이상
+    # Groq 거시 인텔리전스 CAUTION_PULLBACK의 RISK_OFF 격상 최소 위험도 (극단적 공포 지수 등으로 인한 과도한 RISK_OFF 방지)
+    GROQ_CAUTION_PULLBACK_RISK_OFF_MIN_SCORE: int = 65
     _MACRO_SHOCK_STATE: dict[str, dict[str, Any]] = {}
     _MACRO_SHOCK_LOCK = threading.RLock()
 
