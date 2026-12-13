@@ -8,11 +8,11 @@ from strategy_engine import StrategyPolicy
 class TradingRuntimeRiskOffGuardTests(unittest.TestCase):
     """trading_runtime의 RISK_OFF 진입 가드(알파 80점, MACD 가속도 양수) 동작 검증."""
 
-    def test_risk_off_guard_logic_blocks_below_80_alpha(self):
-        """알파 점수가 80점 미만이면 RISK_OFF에서 risk_off_alpha_ok가 False가 되는지 검증."""
-        cand_alpha = 78
+    def test_risk_off_guard_logic_blocks_below_72_alpha(self):
+        """알파 점수가 72점 미만이면 RISK_OFF에서 risk_off_alpha_ok가 False가 되는지 검증."""
+        cand_alpha = 70
         min_risk_off_alpha = StrategyPolicy.ALPHA_BUY_THRESHOLD_RISK_OFF
-        self.assertEqual(min_risk_off_alpha, 80)
+        self.assertEqual(min_risk_off_alpha, 72)
         self.assertLess(cand_alpha, min_risk_off_alpha)
 
     def test_risk_off_guard_logic_requires_positive_macd(self):

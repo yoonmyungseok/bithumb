@@ -18,7 +18,7 @@ class TestLeaderBreakoutAndAiDirectBlock(unittest.TestCase):
     def test_ssot_constants_and_breakout_pct_b_cap(self):
         """기본 SSOT 상수의 일관성 검증"""
         self.assertEqual(StrategyPolicy.PCT_B_MAX, 0.70)
-        self.assertEqual(StrategyPolicy.PCT_B_MAX_RISK_OFF, 0.65)
+        self.assertEqual(StrategyPolicy.PCT_B_MAX_RISK_OFF, 0.72)
         self.assertEqual(StrategyPolicy.RSI_MIN_NORMAL, 42.0)
 
     def test_screener_weights_leaders_properly(self):

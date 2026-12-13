@@ -56,7 +56,7 @@ class StrategyPolicy:
     PROFIT_TARGET_PCT: float = 0.040     # 기본 목표 수익률 호환 별칭 (+4.0%)
     MIN_STOP_PCT: float = 0.015          # 기본 최소 손절선 -1.5%
     STOP_LOSS_PCT: float = 0.018         # 기본 손절 -1.8% (눌림목 바닥 진입으로 손실폭 제한)
-    PULLBACK_MIN_DISTANCE_BELOW_HIGH: float = 0.006 # 전고점 대비 최소 눌림 마진 0.6% (상투 꼭지 매수 차단)
+    PULLBACK_MIN_DISTANCE_BELOW_HIGH: float = 0.003 # 전고점 대비 최소 눌림 마진 0.3% (과도한 진입 차단 완화)
 
     # 1-0. 주말 저유동성 세션 전용 파라미터 (Adaptive Weekend Regime)
     WEEKEND_MOMENTUM_ALPHA_THRESHOLD: int = 78       # 주말 저유동성 모멘텀 돌파 알파 (78점 상향)
@@ -445,7 +445,7 @@ class StrategyPolicy:
     # 4. 하드 안전 게이트 (Hard Safety Gates) & 상대 강도(RS) 임계값
     ALPHA_BUY_THRESHOLD: int = 70        # 7대 팩터 복합 알파 승인 점수 (100점 만점, 잡매매 방지 70점 상향)
     ALPHA_BUY_THRESHOLD_NORMAL: int = 70 # 정상장 7대 팩터 복합 알파 승인 점수 (70점)
-    ALPHA_BUY_THRESHOLD_RISK_OFF: int = 80 # 약세장(RISK_OFF) 단타 승인 점수 (80점 이상 엄격 상향)
+    ALPHA_BUY_THRESHOLD_RISK_OFF: int = 72 # 약세장(RISK_OFF) 단타 승인 점수 (균형 완화: 80 -> 72)
     RS_MIN_RISK_OFF: float = 0.008       # RISK_OFF 시 BTC 대비 최소 상대 강도 (+0.8% 초과 주도주)
     MIN_TRADE_VALUE_RISK_OFF: float = 1_000_000_000.0  # 약세장 최소 24시간 거래대금 10억 원 (기존 20억 -> 10억 하향)
     MIN_ASSET_PRICE_KRW: float = float(os.getenv("MIN_ASSET_PRICE_KRW", "0.0001"))  # 초저가 코인 제한 전면 해제 (기본 0.0001원, 0원 이하만 차단)
@@ -455,11 +455,11 @@ class StrategyPolicy:
     RSI_MAX_RISK_OFF: float = 70.0       # RISK_OFF 추격 허용 RSI 최대치 (주도주 반등 수용)
     PCT_B_MIN: float = 0.20              # 볼린저 밴드 %B 최소치
     PCT_B_MAX: float = 0.70              # NORMAL/BULL_TREND 상단권 과열 차단 상한 (0.70으로 상투 차단)
-    PCT_B_MAX_RISK_OFF: float = 0.65     # RISK_OFF 상단 과열 차단 상한 (0.65로 하향하여 상투 차단)
+    PCT_B_MAX_RISK_OFF: float = 0.72     # RISK_OFF 상단 과열 차단 상한 (균형 완화: 0.65 -> 0.72)
     PULLBACK_PCT_B_MIN_NORMAL: float = 0.25  # 정상장 저점권 반등 후보 하한
     PULLBACK_PCT_B_MAX_NORMAL: float = 0.70  # 정상장 저점권 반등 후보 상한
     PULLBACK_PCT_B_MIN_RISK_OFF: float = 0.28  # RISK_OFF 반등 후보 하한
-    PULLBACK_PCT_B_MAX_RISK_OFF: float = 0.65  # RISK_OFF 반등 후보 상한
+    PULLBACK_PCT_B_MAX_RISK_OFF: float = 0.72  # RISK_OFF 반등 후보 상한 (균형 완화: 0.65 -> 0.72)
     PULLBACK_LOOKBACK_BARS: int = 12      # 최근 지지 저점 산정에 사용하는 5분봉 수
     PULLBACK_MAX_DISTANCE_NORMAL: float = 0.035  # 정상장 최근 저점 대비 최대 허용 거리 (+3.5% 이내 눌림)
     PULLBACK_MAX_DISTANCE_RISK_OFF: float = 0.045  # RISK_OFF 최근 저점 대비 최대 허용 거리 (+4.5% 이내 눌림, 6.5% 과열 차단)
@@ -781,7 +781,7 @@ class StrategyPolicy:
     NIGHT_SESSION_START_HOUR: int = 0
     NIGHT_SESSION_END_HOUR: int = 7
     ALPHA_BUY_THRESHOLD_NIGHT: int = 75           # 심야 정상장 알파 승인 점수 (60 -> 75 상향)
-    ALPHA_BUY_THRESHOLD_NIGHT_RISK_OFF: int = 80  # 심야 약세장 엄선 알파 승인 점수 (80점 이상 상향)
+    ALPHA_BUY_THRESHOLD_NIGHT_RISK_OFF: int = 75  # 심야 약세장 엄선 알파 승인 점수 (균형 완화: 80 -> 75)
     NIGHT_SESSION_ALLOC_RATIO: float = 0.50       # 심야 진입 자금 비중 50% 축소
     NIGHT_PARTIAL_TP_1_PCT: float = 0.015         # 심야 1차 분할 익절 +1.5% (조기 수익 확정)
     NIGHT_TIME_STOP_SECONDS: int = 5400           # 심야 90분 단축 타임스탑

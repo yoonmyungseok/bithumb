@@ -2,6 +2,18 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-13 `RISK_OFF` 진입 임계값 균형 완화 (옵션 2)
+
+- **진입 필터 임계값 조정 (`src/strategy_engine.py`, `src/trading_runtime.py`)**:
+  - 최근 7일간 업비트 운영 데이터(`strategy_decisions` 19,328건)에서 `RISK_OFF` 94.56% 고착 및 1차 퀀트 통과율 0.61% 병목이 확인되어 임계값을 균형 완화했다.
+  - `StrategyPolicy.ALPHA_BUY_THRESHOLD_RISK_OFF`: `80` → `72` (`src/trading_runtime.py` 폴백 기본값 포함)
+  - `StrategyPolicy.ALPHA_BUY_THRESHOLD_NIGHT_RISK_OFF`: `80` → `75`
+  - `StrategyPolicy.PCT_B_MAX_RISK_OFF` 및 `PULLBACK_PCT_B_MAX_RISK_OFF`: `0.65` → `0.72`
+  - `StrategyPolicy.PULLBACK_MIN_DISTANCE_BELOW_HIGH`: `0.006` (0.6%) → `0.003` (0.3%)
+- **테스트 및 문서 갱신**:
+  - `tests/test_risk_off_enhanced_gates.py`, `tests/test_trading_runtime_risk_off_guards.py`, `tests/test_leader_breakout_and_ai_direct_block.py`를 새 임계값 기준으로 갱신했다.
+  - `docs/project-design/strategy-and-risk.md`를 갱신했다.
+
 ## 2026-12-13 Groq `CAUTION_PULLBACK` 레짐의 `RISK_OFF` 격상 조건 완화
 
 - **Groq 조정 경계 임계값 도입 (`src/strategy_engine.py`, `src/trading_orchestrator.py`)**:

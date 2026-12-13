@@ -25,7 +25,7 @@
   - `StrategyPolicy._MACRO_SHOCK_STATE`는 `RLock`으로 스레드 보호되며 스코프별 조기 해제 시 타 스코프(`global` 포함)를 교차 삭제하지 않는다. `TrailingStopTracker.reconcile_markets()`는 청산된 종목의 `strategy_modes`와 `auto_breakeven_active` 상태까지 함께 정리한다.
   - 4H 확정봉이 20개 미만인 경우 스윙 진입은 Fail-Closed로 차단된다.
 - **약세장(RISK_OFF) 진입 안전 가드 강화**:
-  - `RISK_OFF` 레짐에서는 로컬 룰 및 AI 단독 승인 모두 5분봉 상 반등 확정(`rebound_confirmed == True`), 호가 잔량비(`orderbook_ratio >= StrategyPolicy.RISK_OFF_MIN_ORDERBOOK_RATIO`, 1.00 이상), 최소 알파 점수 80점 이상(`StrategyPolicy.ALPHA_BUY_THRESHOLD_RISK_OFF = 80`), 그리고 MACD 가속도 양수(`slope > 0` 또는 `is_accelerating == True`)를 필수로 충족해야만 진입이 허용된다. 떨어지는 칼날 잡기, 매도벽 압박, 모멘텀 미완성 역추세 진입을 원천 차단한다.
+  - `RISK_OFF` 레짐에서는 로컬 룰 및 AI 단독 승인 모두 5분봉 상 반등 확정(`rebound_confirmed == True`), 호가 잔량비(`orderbook_ratio >= StrategyPolicy.RISK_OFF_MIN_ORDERBOOK_RATIO`, 1.00 이상), 최소 알파 점수 72점(심야 75점) 이상(`StrategyPolicy.ALPHA_BUY_THRESHOLD_RISK_OFF = 72`, `ALPHA_BUY_THRESHOLD_NIGHT_RISK_OFF = 75`), 그리고 MACD 가속도 양수(`slope > 0` 또는 `is_accelerating == True`)를 필수로 충족해야만 진입이 허용된다. 떨어지는 칼날 잡기, 매도벽 압박, 모멘텀 미완성 역추세 진입을 원천 차단한다.
 - **타임스탑 청산 라벨링 세분화**:
   - 타임스탑(`TIME_STOP`) 청산 시 실현 손익률에 따라 사유를 명확히 분리 기록한다:
     * `+1.5% 이상`: `타임스탑 고수익익절 (PROFIT_TIMESTOP)`
@@ -134,9 +134,9 @@
 - `QuantBacktester`는 실거래와 같은 확정봉·정책 값을 사용한다. 전략 변경 시 Gemini 프롬프트와 단위·회귀 테스트를 함께 갱신한다.
 - **매수 종목 선정·진입 타점·청산 타이밍 손익비 정상화 정책 (상투 매수 및 푼돈 익절 근절)**:
   - **호가 잔량비(Orderbook Ratio) 하드 게이트 일원화**: 매수벽 대비 매도벽이 두터운 종목(`orderbook_smoothed_ratio < 1.0`, 약세장 기준)은 AI 및 로컬 룰 승인 여부와 무관하게 신규 BUY를 Fail-Closed로 전면 차단하여 매도 폭탄 알트코인 선정을 원천 방어한다.
-  - **전고점 상투(꼭지) 매수 원천 차단**: 직전 12개 봉(60분) 최고점 턱밑(거리 0.0%~0.3%) 추격매수 예외(알파 점수 55점 이상 시 면제)를 전면 삭제하고, 최소 0.6%(주도주 0.3%) 이상 눌림목 지지가 형성된 자리에서만 진입을 허용한다(`PULLBACK_MIN_DISTANCE_BELOW_HIGH = 0.006`).
+  - **전고점 상투(꼭지) 매수 방어 마진 균형 완화**: 직전 12개 봉(60분) 최고점 턱밑(거리 0.0%~0.3%) 추격매수 예외(알파 점수 55점 이상 시 면제)는 삭제 상태를 유지하되, 최소 0.3%(주도주/고알파 소프트 패스 0.15%) 이상 눌림목 지지가 형성된 자리에서 진입을 허용한다(`PULLBACK_MIN_DISTANCE_BELOW_HIGH = 0.003`).
   - **약세장(`RISK_OFF`) 모멘텀 돌파 전면 금지**: 비트코인이 약세/조정 국면일 때는 알트코인의 돌파 신호가 대다수 페이크 돌파(Bull Trap) 및 윗꼬리 급락으로 이어지므로, `RISK_OFF`에서는 모멘텀 돌파(`MOMENTUM_BREAKOUT`) 신규 진입을 전면 차단하고 바닥 지지 반등(`PULLBACK`) 및 개미털기 역매수(`SHAKEOUT_SWEEP`)만 허용한다.
-  - **볼린저 밴드 과열 상한 정상화**: %B 상한을 일반장 `0.70`(`PCT_B_MAX`), 약세장 `0.65`(`PCT_B_MAX_RISK_OFF`), RSI 상한을 일반장 68.0, 약세장 62.0으로 정상화하여 꼭대기 매수를 원천 차단한다.
+  - **볼린저 밴드 과열 상한 균형 조정**: %B 상한을 일반장 `0.70`(`PCT_B_MAX`), 약세장 `0.72`(`PCT_B_MAX_RISK_OFF`, `PULLBACK_PCT_B_MAX_RISK_OFF = 0.72`), RSI 상한을 일반장 75.0, 약세장 70.0으로 설정해 과도한 기회 차단을 완화하면서도 상투 매수를 방어한다.
   - **타임스탑 푼돈 익절 폐지 및 자동 본전 보장(Auto Break-Even) 홀딩 전환**: 120분 경과 시 손익률이 실질 본전(+0.3% 이상)인 경우 푼돈(300원~400원) 시장가 투매를 전면 폐지하고, 즉시 본전 보장 스탑(`Auto Break-Even`)을 락인한 후 목표가(+4.0%) 또는 트레일링 스탑까지 끝까지 추세를 추종하도록 전환한다.
   - **1차 분할익절 비중 현실화 및 소액 계좌 Dust 방지 자동 전량 전환**: 1차 분할익절 비중(`PARTIAL_TP_1_RATIO`)을 기존 40%에서 **60%**로 상향하여 1차 목표 달성 시 의미 있는 수익금을 확정한다. 단, 소액 계좌에서 분할 매도액 또는 잔여 평가액이 거래소 최소 주문금액(`MIN_ORDER_KRW`, 5,000원) 미만이면 `calculate_partial_take_profit_volume()`이 자동으로 전량 익절로 전환하며, 시드 증액 시 자동으로 분할익절이 재개된다. 리스크 기반 사이징(`calculate_risk_position_size()`)이 최소 주문금액 미달(`0.0`)을 반환한 경우에는 슬롯 한도로 우회 진입하지 않고 신규 매수를 차단한다.
 - **BTC 매크로 쇼크 필터(Macro Shock Filter) 및 30분 신규 BUY 쿨다운 정책**:
@@ -236,5 +236,7 @@
   - **1H/4H 추세 정배열 및 스윙 전용 진입 게이트**: `evaluate_swing_trend_entry()`는 4H EMA20(+0.5% 이상 지지)과 1H 확정봉 기준 `현재가 >= 1H EMA20` 및 `1H EMA20 >= 1H EMA50 * 0.995` 정배열을 검증하며, `entry_signal(..., entry_type="SWING")`은 5분봉 단타 눌림목 조건 대신 1H 정배열·단기 과열(`SWING_MAX_RSI=75.0`)·윗꼬리·매도벽·음봉 급락 여부와 알파 점수(`SWING_MIN_ALPHA_SCORE=55`, `RISK_OFF` 60점 및 `RS >= +1.5%`)로 판정한다.
 - **Groq 거시 인텔리전스 `CAUTION_PULLBACK`의 `RISK_OFF` 격상 임계값 적용 (2026-12-13)**:
   - `TradingOrchestrator.classify_market_regime()`에서 Groq 거시 시장 인텔리전스(`MarketIntelligenceService`)가 `CAUTION_PULLBACK`을 반환할 때, 극단적 공포 지수 등으로 인한 과도한 `RISK_OFF` 고착을 방지하기 위해 `risk_score >= StrategyPolicy.GROQ_CAUTION_PULLBACK_RISK_OFF_MIN_SCORE`(기본 `65`)일 때만 `RISK_OFF`로 격상하고 `65` 미만은 로컬 BTC 캔들 판별(`NORMAL` 등)을 유지한다. (`BEAR_REGIME` 즉시 `RISK_OFF`, `CRASH` 또는 `risk_score >= 85` 즉시 `CRASH` 차단은 기존과 동일하게 유지)
+- **업비트 7일 운영 병목 진단 기반 `RISK_OFF` 진입 임계값 균형 완화 (2026-12-13)**:
+  - 최근 7일간 `RISK_OFF` 94.56% 구간에서 1차 퀀트 통과율이 0.61%(115/18,778건)로 과도하게 축소된 병목을 해소하기 위해 `StrategyPolicy` 임계값을 균형 조정한다: `ALPHA_BUY_THRESHOLD_RISK_OFF = 72`, `ALPHA_BUY_THRESHOLD_NIGHT_RISK_OFF = 75`, `PCT_B_MAX_RISK_OFF = 0.72`, `PULLBACK_PCT_B_MAX_RISK_OFF = 0.72`, `PULLBACK_MIN_DISTANCE_BELOW_HIGH = 0.003`. (과거 7일 데이터 시뮬레이션 기준 1차 퀀트 통과율 0.61% → 4.68%로 개선, 최종 매수 승인은 Gemini 2차 검증 유지)
 
 

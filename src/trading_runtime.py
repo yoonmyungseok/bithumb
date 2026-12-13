@@ -1984,7 +1984,7 @@ class TradingCycleEngine:
 
             # 1. 최소 알파 점수 80점 허들 검증 (MET 78점형 진입 차단)
             cand_alpha = max(ai_alpha, local_alpha_score, int(selected_entry.get("alpha_score", 0) or 0))
-            min_risk_off_alpha = getattr(StrategyPolicy, "ALPHA_BUY_THRESHOLD_RISK_OFF", 80)
+            min_risk_off_alpha = getattr(StrategyPolicy, "ALPHA_BUY_THRESHOLD_RISK_OFF", 72)
             if cand_alpha < min_risk_off_alpha:
                 risk_off_alpha_ok = False
                 risk_off_guard_reason = f"RISK_OFF 알파 점수 미달({cand_alpha}점 < {min_risk_off_alpha}점) 매수 차단"
