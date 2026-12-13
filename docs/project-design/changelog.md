@@ -2,6 +2,15 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-13 KST 날짜 변경 시 연속 손실(`consecutive_losses`) 리셋 반영
+
+- **리스크 배율 날짜 격리 (`src/risk_manager.py`)**:
+  - `DailyRiskManager.update_daily_equity()`에서 KST 날짜가 바뀔 때 일일 손익·거래 통계와 함께 `consecutive_losses = 0`으로 초기화하도록 수정했다.
+  - `DailyRiskManager._load_state()`에서도 저장된 상태 파일의 `date`가 현재 KST 날짜와 다르면 `consecutive_losses = 0`으로 초기화해, 재시작 직후에도 이전 날짜의 연속 손실이 당일 자본 배율(`get_risk_scale_factor()`)을 축소하지 않도록 보강했다.
+- **테스트 및 문서 갱신**:
+  - `tests/test_risk_manager.py`에 `test_daily_risk_manager_resets_consecutive_losses_on_kst_date_change`를 추가해 자정 전환 및 다음 날 재시작 시 `consecutive_losses`와 자본 배율(1.0) 복원을 검증했다.
+  - `docs/project-design/strategy-and-risk.md`를 갱신했다.
+
 ## 2026-12-13 스윙 전용 모드 감사 결함 수정 및 SSOT/회귀 테스트 복구
 
 - **Critical / High 실거래·리스크 결함 수정**:

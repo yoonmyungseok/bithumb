@@ -1027,8 +1027,10 @@ class DailyRiskManager:
                 self.kill_switch_latched_date = data.get("kill_switch_latched_date", "")
                 self.daily_history = data.get("history", [])
 
-                # 오늘 날짜와 일치하는 킬스위치 Latch 복원
+                # 오늘 날짜와 일치하는 킬스위치 Latch 복원 (이전 날짜 연속 손실은 당일 로드 시 초기화)
                 now_kst_date = get_kst_now().strftime("%Y-%m-%d")
+                if self.current_date_str and self.current_date_str != now_kst_date:
+                    self.consecutive_losses = 0
                 if self.kill_switch_latched_date == now_kst_date:
                     self.kill_switch_active = True
                     logger.warning(f"🛑 [일일 킬 스위치 복원] {now_kst_date} 킬스위치 Latch가 활성 상태입니다.")
@@ -1147,6 +1149,8 @@ class DailyRiskManager:
                     self.realized_pnl_krw = 0.0
                     self.total_trades_today = 0
                     self.win_trades_today = 0
+                    # 이전 날짜의 연속 손실이 다음 날 자본 배율(0.8x/0.5x)을 축소하지 않도록 KST 날짜 변경 시 초기화
+                    self.consecutive_losses = 0
 
                 self.current_date_str = date_key
                 effective_start = bot_equity if (bot_equity is not None and bot_equity > 0) else current_total_equity

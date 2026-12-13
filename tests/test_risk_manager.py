@@ -119,6 +119,50 @@ class DailyRiskManagerDualTrackTests(unittest.TestCase):
         self.assertEqual(restored.bot_equity, 1_000_000.0)
         self.assertEqual(restored.manual_isolated_equity, 2_000_000.0)
 
+    def test_daily_risk_manager_resets_consecutive_losses_on_kst_date_change(self):
+        """KST 날짜가 변경되거나 이전 날짜 상태를 로드할 때 consecutive_losses가 0으로 리셋됨을 검증."""
+        import datetime
+        from unittest.mock import patch
+
+        test_dir = ".test-tmp-current"
+        os.makedirs(test_dir, exist_ok=True)
+        stats_path = os.path.join(test_dir, "daily_stats.json")
+        if os.path.exists(stats_path):
+            os.remove(stats_path)
+
+        day1 = datetime.datetime(2026, 10, 12, 23, 55, 0)
+        day2 = datetime.datetime(2026, 10, 13, 0, 5, 0)
+
+        with patch("risk_manager.get_kst_now", return_value=day1):
+            manager = DailyRiskManager(data_dir=test_dir)
+            manager.update_daily_equity(current_total_equity=1_000_000.0, now_kst=day1)
+            manager.add_realized_trade(-5_000.0, is_win=False)
+            manager.add_realized_trade(-5_000.0, is_win=False)
+            self.assertEqual(manager.consecutive_losses, 2)
+            self.assertEqual(manager.get_risk_scale_factor(), 0.5)
+
+            # 같은 날짜 내에서는 연속 손실 유지
+            manager.update_daily_equity(current_total_equity=990_000.0, now_kst=day1)
+            self.assertEqual(manager.consecutive_losses, 2)
+            self.assertEqual(manager.get_risk_scale_factor(), 0.5)
+
+            # KST 자정이 지나 날짜가 바뀌면 연속 손실 및 자본 배율 리셋
+            manager.update_daily_equity(current_total_equity=990_000.0, now_kst=day2)
+            self.assertEqual(manager.consecutive_losses, 0)
+            self.assertEqual(manager.get_risk_scale_factor(), 1.0)
+
+        # 파일에 이전 날짜의 연속 손실이 남아있는 상태에서 다음 날 재시작 로드 시에도 리셋되는지 검증
+        with patch("risk_manager.get_kst_now", return_value=day1):
+            manager.add_realized_trade(-3_000.0, is_win=False)
+            manager.add_realized_trade(-3_000.0, is_win=False)
+            manager.current_date_str = "2026-10-12"
+            manager._save_state()
+
+        with patch("risk_manager.get_kst_now", return_value=day2):
+            restarted = DailyRiskManager(data_dir=test_dir)
+            self.assertEqual(restarted.consecutive_losses, 0)
+            self.assertEqual(restarted.get_risk_scale_factor(), 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
