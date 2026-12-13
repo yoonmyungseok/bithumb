@@ -207,6 +207,7 @@ class StrategyPolicy:
         return cls.NEW_LISTING_ENABLED
 
     # 1-5. 동적 슬롯(Dynamic Slots) 및 시장 레짐별 자본 노출도(Exposure) 정책
+    SWING_ONLY_MODE: bool = True                 # 단타 폐지 및 스윙(1H/4H 추세 추종) 전용 모드 기본 활성화
     DYNAMIC_SLOTS_ENABLED: bool = True           # 레짐 연동 동적 슬롯 모드 기본 활성화
     DYNAMIC_SLOT_SAFETY_MAX_POSITIONS: int = 8   # 동적 슬롯 모드 물리적 안전 상한선 (최대 동시 보유 8종목)
 
@@ -220,11 +221,31 @@ class StrategyPolicy:
 
     # 레짐별 스윙 허용 한도 (스윙 슬롯 캡)
     REGIME_SWING_CAP: dict[str, int] = {
-        "BULL_TREND": 8,     # 강세장: 스윙 무제한 허용 (안전 상한선 8개 및 익스포저 85% 내에서 자율 확장)
-        "NORMAL": 1,         # 횡보/일반: 스윙 최대 1개 엄선
-        "RISK_OFF": 0,       # 조정/약세: 스윙 진입 전면 금지 (단타만 적극 매수)
+        "BULL_TREND": 8,     # 강세장: 스윙 무제한 허용 (안전 상한선 8개 및 익스포저 90% 내에서 자율 확장)
+        "NORMAL": 4,         # 횡보/일반: BTC 횡보 시 알트/메이저 스윙 슬롯 확대 (최대 4개)
+        "RISK_OFF": 2,       # 조정/약세(유연형): 비쇼크 구간에서 RS 주도주 알트 스윙 최대 2개 허용
         "CRASH": 0,          # 급락/위기: 전면 금지
     }
+
+    # 스윙 전용 스크리너 및 1H/4H 추세 추종 진입 정책
+    SWING_MIN_TRADE_VALUE_KRW: float = 10_000_000_000.0  # 스윙 일반 알트 최소 24h 거래대금 (100억 원)
+    SWING_MAJOR_SCORE_BONUS: float = 15.0                # 스윙 스크리너 메이저 가산점 (알트 강세장 편향 완화)
+    SWING_RISK_OFF_MIN_RS_PCT: float = 1.5               # RISK_OFF 유연형 스윙 최소 상대강도 (+1.5% 이상)
+    SWING_MIN_ALPHA_SCORE: int = 55                      # 스윙 최소 알파 점수
+    SWING_MIN_ALPHA_SCORE_RISK_OFF: int = 60             # RISK_OFF 유연형 스윙 최소 알파 점수
+    SWING_MAX_RSI: float = 75.0                          # 스윙 5분봉 단기 과열 상한 (극단 과열만 차단)
+    SWING_1H_EMA20_MIN_RATIO: float = 1.000              # 1H 현재가 >= 1H EMA20 지지 비율
+    SWING_1H_EMA_ALIGNMENT_RATIO: float = 0.995          # 1H EMA20 >= 1H EMA50 * 0.995 정배열 유지 비율
+
+    @classmethod
+    def is_swing_only_mode(cls, exchange: str | None = None) -> bool:
+        """단타 폐지 및 스윙 전용 모드 활성화 여부를 반환한다. 거래소별 설정 우선."""
+        env_val = cls._get_new_listing_env_value("SWING_ONLY_MODE", exchange)
+        if env_val in ("true", "1", "yes", "y", "on", "enable", "enabled"):
+            return True
+        if env_val in ("false", "0", "no", "n", "off", "disable", "disabled"):
+            return False
+        return cls.SWING_ONLY_MODE
 
     @classmethod
     def is_dynamic_slots_enabled(cls, exchange: str | None = None) -> bool:
@@ -2126,6 +2147,38 @@ def entry_signal(
     elif normalized_entry_type == "SHAKEOUT_SWEEP":
         entry_alpha_threshold = get_shakeout_sweep_alpha_threshold(btc_regime, night_active)
         allowed = hard_gate_btc and shakeout_sweep_passed and total_score >= entry_alpha_threshold
+    elif normalized_entry_type == "SWING":
+        # 스윙(1H/4H 추세 추종): 5분봉 단타 눌림목 필터 대신 1H/4H 추세 및 단기 과열/매도벽/윗꼬리만 검증한다.
+        swing_1h_ok = True
+        if candles_1h and len(candles_1h) >= 20:
+            p1h_swing = [float(c.get("trade_price", 0.0)) for c in candles_1h]
+            ema20_1h_swing = calculate_ema(p1h_swing, 20)
+            ema50_1h_swing = calculate_ema(p1h_swing, min(len(p1h_swing), 50))
+            swing_1h_ok = (
+                current_1h >= ema20_1h_swing * StrategyPolicy.SWING_1H_EMA20_MIN_RATIO
+                and ema20_1h_swing >= ema50_1h_swing * StrategyPolicy.SWING_1H_EMA_ALIGNMENT_RATIO
+            )
+        swing_rsi_ok = rsi_hard_min <= rsi <= StrategyPolicy.SWING_MAX_RSI
+        swing_disparity_ok = current <= (ma20 * StrategyPolicy.MAX_MA20_DISPARITY_MOMENTUM)
+        swing_not_dumping = current >= (open_0 * 0.992)
+        swing_rs_ok = True
+        if regime_upper == "RISK_OFF":
+            # 약세장 유연형 스윙은 BTC 대비 독자 강세(RS +1.5% 이상) 주도주만 허용한다.
+            swing_rs_ok = float(relative_strength or 0.0) >= StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT
+            entry_alpha_threshold = StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+        else:
+            entry_alpha_threshold = StrategyPolicy.SWING_MIN_ALPHA_SCORE
+        allowed = (
+            hard_gate_btc
+            and swing_1h_ok
+            and swing_rsi_ok
+            and swing_disparity_ok
+            and hard_gate_shadow
+            and hard_gate_orderbook
+            and swing_not_dumping
+            and swing_rs_ok
+            and total_score >= entry_alpha_threshold
+        )
     else:
         # 알파 점수는 후보 품질 확인용이며, 저점권 반등 하드 게이트를 우회할 수 없다.
         # 심야 기준도 점수 계산과 같은 단일 함수에서 가져와 주문 경로 불일치를 막는다.
@@ -2139,7 +2192,14 @@ def entry_signal(
 
     is_major = is_major_market(market)
     is_bull = (regime_upper == "BULL_TREND")
-    if normalized_entry_type == "SHAKEOUT_SWEEP":
+    if normalized_entry_type == "SWING":
+        target_offset = current * (
+            StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT if is_major else StrategyPolicy.SWING_TARGET_PCT
+        )
+        stop_offset = current * StrategyPolicy.SWING_STOP_LOSS_PCT
+        target_price = current + target_offset
+        stop_loss = current - stop_offset
+    elif normalized_entry_type == "SHAKEOUT_SWEEP":
         # 개미털기 역매수: 스윕 최저점 바로 아래를 손절선으로 잡되 -1.0%~-2.0% 범위로 클램프
         sweep_stop = sweep_low * 0.995
         max_sl = current * (1.0 - StrategyPolicy.SHAKEOUT_SWEEP_MAX_STOP_PCT)
@@ -2569,10 +2629,12 @@ def evaluate_swing_trend_entry(
     candles_4h: list[dict[str, Any]] | None,
     current_price: float,
     buffer_ratio: float = StrategyPolicy.SWING_ENTRY_EMA20_BUFFER_RATIO,
+    candles_1h: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str]:
     """
     스윙 포지션의 추세 지지선 진입 적격성 (Trend-Support Entry Gate) 판정
-    - 4시간봉 확정 캔들의 EMA20 대비 buffer_ratio(기본 1.000, 100% 이상 지지) 상단 안착 여부 검증
+    - 4시간봉 확정 캔들의 EMA20 대비 buffer_ratio(기본 1.005, +0.5% 이상 지지) 상단 안착 여부 검증
+    - 1시간봉 확정 캔들이 전달된 경우 1H 현재가 >= 1H EMA20 및 1H EMA20/EMA50 정배열을 함께 검증
     - 현재가가 4H EMA20 * buffer_ratio 미달인 역배열/하락추세 종목은 진입을 차단하여
       진입 직후 SWING_TREND_STOP에 걸려 조기 청산되는 자가당착을 원천 방지함
     - 4H 확정봉 부족(20개 미만) 시 Fail-Closed 차단
@@ -2592,8 +2654,22 @@ def evaluate_swing_trend_entry(
         gap_pct = (current_price - ema20) / ema20 * 100.0
         return False, f"스윙 4H EMA20 지지선 미달 진입 차단: 현재가 {current_price:,.2f}원 < 4H EMA20 {ema20:,.2f}원 ({gap_pct:+.2f}%)"
 
+    if candles_1h:
+        completed_1h = select_completed_candles(candles_1h, 20)
+        if not completed_1h:
+            return False, "1H 확정봉 부족으로 스윙 진입 차단"
+        prices_1h = [float(c.get("trade_price", 0.0)) for c in completed_1h]
+        ema20_1h = calculate_ema(prices_1h, 20)
+        ema50_1h = calculate_ema(prices_1h, min(len(prices_1h), 50))
+        if current_price < ema20_1h * StrategyPolicy.SWING_1H_EMA20_MIN_RATIO:
+            gap_1h_pct = (current_price - ema20_1h) / ema20_1h * 100.0
+            return False, f"스윙 1H EMA20 지지선 미달 진입 차단: 현재가 {current_price:,.2f}원 < 1H EMA20 {ema20_1h:,.2f}원 ({gap_1h_pct:+.2f}%)"
+        if ema20_1h < ema50_1h * StrategyPolicy.SWING_1H_EMA_ALIGNMENT_RATIO:
+            return False, f"스윙 1H EMA20/50 역배열 진입 차단: 1H EMA20 {ema20_1h:,.2f}원 < EMA50 {ema50_1h:,.2f}원"
+
     gap_pct = (current_price - ema20) / ema20 * 100.0
-    return True, f"스윙 4H EMA20 추세 지지 확인: 현재가 {current_price:,.2f}원 >= 4H EMA20 {ema20:,.2f}원 ({gap_pct:+.2f}%)"
+    label = "1H/4H 추세 지지 확인" if candles_1h else "4H EMA20 추세 지지 확인"
+    return True, f"스윙 {label}: 현재가 {current_price:,.2f}원 >= 4H EMA20 {ema20:,.2f}원 ({gap_pct:+.2f}%)"
 
 
 def evaluate_swing_trend_exit(

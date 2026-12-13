@@ -1543,6 +1543,13 @@ class TradingCycleEngine:
                 effective_candidate_type == "SWING"
                 or str(candidate_metadata.get("strategy_mode", "")).upper() == "SWING"
             )
+            if (
+                StrategyPolicy.is_swing_only_mode(entry_profile.signal_exchange)
+                and not is_swing_candidate
+                and not is_holding
+            ):
+                logger.info("[%s] 스윙 전용 모드 활성화로 단타 신규 진입 차단 (candidate_type=%s)", market, effective_candidate_type)
+                return EntryGatingResult(should_continue=True)
             if is_swing_candidate and not is_holding:
                 is_swing_entry_ok, swing_entry_reason = evaluate_swing_entry_cached(
                     self._swing_entry_cycle_cache,
@@ -1550,6 +1557,7 @@ class TradingCycleEngine:
                     candles_4h,
                     current_price,
                     evaluate_swing_trend_entry,
+                    candles_1h=completed_candles_1h,
                 )
                 if not is_swing_entry_ok:
                     logger.info("[%s] %s", market, swing_entry_reason)

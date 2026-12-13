@@ -694,6 +694,10 @@ class MarketScreener:
         if regime_upper in ("CRASH", "BEAR_VOLATILE"):
             logger.info("⚠️ BTC CRASH 레짐으로 인해 스윙 신규 스캔 중단")
             return []
+        ex_scope = str(getattr(self, "exchange_name", "upbit") or "upbit").lower()
+        if regime_upper == "RISK_OFF" and StrategyPolicy.is_macro_shock_active(ex_scope):
+            logger.info("⚠️ BTC 매크로 쇼크 쿨다운 중으로 인해 RISK_OFF 유연형 스윙 스캔 중단")
+            return []
 
         try:
             try:
@@ -739,8 +743,9 @@ class MarketScreener:
             swing_candidates: list[dict[str, Any]] = []
             excluded_manual = get_excluded_manual_holdings()
 
-            # 스윙 최소 거래대금 (기본 300억 원)
-            min_swing_trade_val = 30_000_000_000.0
+            # 스윙 최소 거래대금 (기본 100억 원: 알트 강세장 후보 고갈 방지)
+            min_swing_trade_val = StrategyPolicy.SWING_MIN_TRADE_VALUE_KRW
+            min_risk_off_rs_ratio = StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT / 100.0
 
             for t in all_tickers:
                 market = t.get("market", "")
@@ -755,9 +760,12 @@ class MarketScreener:
                     continue
                 if market in held_set:
                     continue
+                # RISK_OFF 유연형 스윙: BTC 대비 독자 강세(RS >= +1.5%)와 양봉 상승세가 확인된 주도주만 선별
+                if regime_upper == "RISK_OFF" and (relative_strength < min_risk_off_rs_ratio or change_rate <= 0.0):
+                    continue
 
                 is_major = market in EXCLUDED_MAJOR_SCALPING_MARKETS
-                # 메이저는 거래대금 조건 완화(50억 이상), 일반 알트는 300억 이상
+                # 메이저는 거래대금 조건 완화(50억 이상), 일반 알트는 100억 이상
                 if is_major and acc_price_24h < 5_000_000_000.0:
                     continue
                 elif not is_major and acc_price_24h < min_swing_trade_val:
@@ -770,8 +778,8 @@ class MarketScreener:
                     if not is_swing_ok:
                         continue
 
-                # 스윙 점수 산출: 메이저 가산점(50점) + 거래대금 로그 점수 + 상대강도 보너스
-                major_bonus = 50.0 if is_major else 0.0
+                # 스윙 점수 산출: 메이저 소폭 가산점(15점) + 거래대금 로그 점수 + 상대강도 보너스
+                major_bonus = StrategyPolicy.SWING_MAJOR_SCORE_BONUS if is_major else 0.0
                 rs_bonus = max(-10.0, min(30.0, relative_strength * 100.0))
                 score = major_bonus + (math.log10(max(1.0, acc_price_24h)) * 5.0) + rs_bonus
 

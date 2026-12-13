@@ -228,6 +228,10 @@
   - **포지션 집중화 및 노출 확대**: `MIN_ALT_ALLOC_PCT=0.20`, `MAX_ALT_ALLOC_PCT=0.30`, `NIGHT_SESSION_MAX_ALLOC_PCT=0.20`, `RISK_OFF_MAX_ALT_ALLOC_PCT=0.25`(`RISK_OFF_MAX_ALT_BUDGET_KRW=400000`)로 상향하고, `REGIME_MAX_EXPOSURE`를 `RISK_OFF 0.70 / NORMAL 0.80 / BULL_TREND 0.90`으로 확대해 25~30% 비중으로 3종목 이상 동시 보유가 가능하도록 조정한다.
   - **모멘텀·이격·RSI 진입 필터 완화**: `MOMENTUM_EARLY_MAX_CHANGE_RATE=0.080`, `RS_LEADER_EARLY_MAX_CHANGE_RATE=0.150`, `MAX_MA20_DISPARITY=1.050`, `MAX_MA20_DISPARITY_MOMENTUM=1.080`, `RSI_MAX_NORMAL=75.0`, `RSI_MAX_RISK_OFF=70.0`, `MOMENTUM_BREAKOUT_RSI_MAX=82.0`, `AI_DIRECT_ENTRY_MAX_24H_GAIN_PCT=0.20`, `MOMENTUM_BREAKOUT_ALLOC_RATIO=1.00`, `MOMENTUM_EXTENDED_ALLOC_RATIO=0.60`으로 조정해 급등 초입 및 주도주 돌파 진입을 허용한다.
   - **익절 축소 및 러너 트레일링(+20~50% 랠리 추종)**: `PARTIAL_TP_1_PCT=0.060`/`PARTIAL_TP_1_RATIO=0.30`, `PARTIAL_TP_2_PCT=0.150`/`PARTIAL_TP_2_RATIO=0.30`, `TRAILING_START_PCT=0.050`, `TRAILING_DROP_PCT=0.045`(상승장 `BULL_PARTIAL_TP_1_PCT=0.080`, `BULL_PARTIAL_TP_2_PCT=0.200`, `BULL_TRAILING_START_PCT=0.070`, `BULL_TRAILING_DROP_PCT=0.050`)로 개편한다. `TrailingStopTracker`의 +15% 이상 고수익 러너 구간은 드롭폭을 `-5.5%` 이상으로 유지해 급등 중 눌림목 조기 청산을 방지하고, `TIME_STOP_SECONDS_NORMAL`/`RISK_OFF=14400`(240분), `BULL_TIME_STOP_SECONDS=21600`(360분)으로 타임스탑을 완화한다.
-
+- **단타 폐지 및 스윙(1H/4H 추세 추종) 중심 전환 (2026-12-13)**:
+  - **스윙 전용 모드 (`StrategyPolicy.SWING_ONLY_MODE = True`)**: `TradingOrchestrator`에서 일반 단타 스크리닝(`scan_markets`) 호출을 중단하고 보유 종목 감시 슬롯과 `scan_swing_markets()` 스윙 후보만 운용한다. `TradingRuntime.process_entry_gating()`에서도 보유 중이 아닌 비-스윙 후보의 신규 매수를 이중 차단한다(기존 보유 포지션의 손절·익절·트레일링·타임스탑 감시는 유지).
+  - **레짐별 스윙 슬롯 확대 및 `RISK_OFF` 유연형 적용 (`REGIME_SWING_CAP`)**: `BULL_TREND=8`, `NORMAL=4`(기존 1에서 확대), `RISK_OFF=2`(기존 0에서 확대, 단 매크로 쇼크/CRASH 시 즉시 0), `CRASH=0`으로 설정한다.
+  - **스윙 스크리너 거래대금 현실화 및 메이저 편향 완화**: `SWING_MIN_TRADE_VALUE_KRW`를 `100억 원`(`10_000_000_000.0`)으로 조정하고 `SWING_MAJOR_SCORE_BONUS`를 `15.0`으로 낮춰 알트 강세장에서 유동성·RS 상위 알트코인이 정상 선별되도록 개선한다. `RISK_OFF` 비쇼크 구간에서는 `RS >= +1.5%`(`SWING_RISK_OFF_MIN_RS_PCT`) 및 양봉 상승세가 확인된 주도주만 스윙 후보로 허용한다.
+  - **1H/4H 추세 정배열 및 스윙 전용 진입 게이트**: `evaluate_swing_trend_entry()`는 4H EMA20(+0.5% 이상 지지)과 1H 확정봉 기준 `현재가 >= 1H EMA20` 및 `1H EMA20 >= 1H EMA50 * 0.995` 정배열을 검증하며, `entry_signal(..., entry_type="SWING")`은 5분봉 단타 눌림목 조건 대신 1H 정배열·단기 과열(`SWING_MAX_RSI=75.0`)·윗꼬리·매도벽·음봉 급락 여부와 알파 점수(`SWING_MIN_ALPHA_SCORE=55`, `RISK_OFF` 60점 및 `RS >= +1.5%`)로 판정한다.
 
 

@@ -2,6 +2,19 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-13 단타 폐지 및 스윙(1H/4H 추세 추종) 중심 전환
+
+- **스윙 전용 모드 (`StrategyPolicy.SWING_ONLY_MODE = True`) 및 레짐별 스윙 슬롯 확대**:
+  - `src/strategy_engine.py`, `src/trading_orchestrator.py`, `src/trading_runtime.py`, `src/runtime/swing_cache.py`를 개편해 단타 신규 진입 경로를 차단하고 스윙(`SWING`) 후보 중심으로 전환했다. (기존 보유 포지션 감시·청산 로직은 유지)
+  - `REGIME_SWING_CAP`을 `BULL_TREND=8`, `NORMAL=4`, `RISK_OFF=2`(비쇼크 구간 RS 주도주 한정), `CRASH=0`으로 조정했다.
+- **스윙 스크리너·1H/4H 진입 게이트·AI 프롬프트 동기화**:
+  - `src/market_screener.py`의 일반 알트 스윙 최소 거래대금을 `100억 원`(`SWING_MIN_TRADE_VALUE_KRW`), 메이저 가산점을 `15.0`으로 조정하고 `RISK_OFF` 비쇼크 시 `RS >= +1.5%` 주도주 필터를 적용했다.
+  - `evaluate_swing_trend_entry()`와 `entry_signal(..., entry_type="SWING")`에 1H EMA20/50 정배열·지지 및 스윙 전용 진입 게이트를 구현했다.
+  - `src/gemini_analyzer.py`와 `src/ai_provider.py`(`GeminiProvider.SYSTEM_INSTRUCTION`)를 스윙 중심 및 `RISK_OFF` 유연형 기준으로 동기화했다.
+- **검증 및 문서**:
+  - `tests/test_swing_only_transition.py`를 추가해 `tests/test_swing_4h_safety.py`, `tests/test_swing_strategy.py`와 함께 18개 테스트 통과를 확인했다.
+  - `docs/project-design/strategy-and-risk.md`를 갱신했다.
+
 ## 2026-12-12 로그·리포트 외장 저장소(`/Volumes/WD/upbit-logs/`) 이전 및 마운트 가드 추가
 
 - **외장 볼륨 심볼릭 링크 이전 (`logs`, `reports`, `24h`)**:

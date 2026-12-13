@@ -407,41 +407,57 @@ class TradingOrchestrator:
         self._last_screener_ticker_seed = {}
         if is_auto_mode:
             screener = create_screener()
-            try:
-                screened = screener.scan_markets(top_count=top_count, held_markets=held, btc_regime=btc_regime, analyzer=analyzer)
-            except TypeError:
-                screened = screener.scan_markets(top_count=top_count, held_markets=held, btc_regime=btc_regime)
+            ex_scope = (
+                getattr(exchange, "exchange_name", None)
+                or getattr(getattr(exchange, "client", None), "exchange_name", None)
+                or "upbit"
+            )
+            swing_only_mode = StrategyPolicy.is_swing_only_mode(str(ex_scope).lower())
 
-            # 스크리너의 세부 계측(후보스캔, AI후보랭킹)을 안전하게 추출한다.
-            screener_metrics = getattr(screener, "last_scan_metrics", {}) or {}
-            candidate_scan_sec = max(0.0, float(screener_metrics.get("candidate_scan", 0.0) or 0.0))
-            ai_ranking_sec = max(0.0, float(screener_metrics.get("ai_ranking", 0.0) or 0.0))
+            if swing_only_mode:
+                # 단타 폐지 모드: 보유 포지션 감시 슬롯만 유지하고 신규 후보는 스윙 스캐너에서만 선별한다.
+                screened = [
+                    {
+                        "market": m,
+                        "candidate_type": "HELD",
+                        "is_held": True,
+                    }
+                    for m in held
+                ]
+                candidate_scan_sec = 0.0
+                ai_ranking_sec = 0.0
+                ticker_seed = []
+            else:
+                try:
+                    screened = screener.scan_markets(top_count=top_count, held_markets=held, btc_regime=btc_regime, analyzer=analyzer)
+                except TypeError:
+                    screened = screener.scan_markets(top_count=top_count, held_markets=held, btc_regime=btc_regime)
 
-            ticker_seed = getattr(screener, "last_scan_tickers", None) or []
-            for ticker in ticker_seed:
-                if isinstance(ticker, dict) and isinstance(ticker.get("market"), str):
-                    self._last_screener_ticker_seed[ticker["market"]] = ticker
+                # 스크리너의 세부 계측(후보스캔, AI후보랭킹)을 안전하게 추출한다.
+                screener_metrics = getattr(screener, "last_scan_metrics", {}) or {}
+                candidate_scan_sec = max(0.0, float(screener_metrics.get("candidate_scan", 0.0) or 0.0))
+                ai_ranking_sec = max(0.0, float(screener_metrics.get("ai_ranking", 0.0) or 0.0))
 
-            # [Dual-Track] 스윙 전용 유망 후보군 병합 스캔 (레짐 연동 동적 수량)
+                ticker_seed = getattr(screener, "last_scan_tickers", None) or []
+                for ticker in ticker_seed:
+                    if isinstance(ticker, dict) and isinstance(ticker.get("market"), str):
+                        self._last_screener_ticker_seed[ticker["market"]] = ticker
+
+            # [Dual-Track / Swing-Only] 스윙 전용 유망 후보군 스캔 (레짐 연동 동적 수량)
             swing_scan_sec = 0.0
             if hasattr(screener, "scan_swing_markets"):
                 swing_started_at = time.monotonic()
                 try:
-                    ex_scope = (
-                        getattr(exchange, "exchange_name", None)
-                        or getattr(getattr(exchange, "client", None), "exchange_name", None)
-                        or "upbit"
-                    )
                     if StrategyPolicy.is_dynamic_slots_enabled(str(ex_scope).lower()):
                         regime_cap = StrategyPolicy.get_regime_swing_cap(btc_regime)
                         if regime_cap <= 0:
                             swing_top_count = 0
                         elif str(btc_regime).upper() == "BULL_TREND":
-                            swing_top_count = min(3, regime_cap)
+                            swing_top_count = min(5, regime_cap)
                         else:
-                            swing_top_count = min(1, regime_cap)
+                            swing_top_count = min(4, regime_cap)
                     else:
-                        swing_top_count = 1
+                        swing_top_count = 3 if swing_only_mode else 1
 
                     if swing_top_count > 0:
                         swing_kwargs: dict[str, Any] = {

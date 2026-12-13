@@ -1177,11 +1177,17 @@ class GeminiAnalyzer:
 
         # 6. 현재 StrategyPolicy를 AI 요청에도 그대로 주입해 정책 불일치를 방지한다.
         if normalized_candidate_type == "SWING":
-            current_alpha_threshold = 60
+            current_alpha_threshold = (
+                StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+                if regime_upper == "RISK_OFF"
+                else StrategyPolicy.SWING_MIN_ALPHA_SCORE
+            )
             policy_details = (
-                "중기/추세추종 스윙(SWING) 전용 경로입니다. 대형 메이저(BTC/ETH/SOL/XRP) 또는 거래대금 최상위 우량 코인을 대상으로 하며, "
-                "일봉/4시간봉/1시간봉 상위 추세 지지와 주요 매물대 지지 여부를 중점 평가합니다. "
-                "목표 수익률은 +15.0%, 손절선은 -5.5% 기준이며, 단기 120분 타임스탑을 면제하고 추세 추종 홀딩을 유지합니다. "
+                "중기/추세추종 스윙(SWING) 전용 경로입니다. 대형 메이저 및 24h 거래대금 100억 원 이상 우량 알트코인을 대상으로 하며, "
+                "4시간봉 확정 EMA20 상단 지지(>= +0.5%)와 1시간봉 EMA20/EMA50 정배열·추세 지지를 필수 검증합니다. "
+                f"RISK_OFF 약세장에서는 비쇼크 구간에 한해 BTC 대비 상대강도(RS +{StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT:.1f}% 이상) 주도주만 제한 허용합니다. "
+                f"목표 수익률은 +{StrategyPolicy.SWING_TARGET_PCT * 100:.1f}%(메이저 +{StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT * 100:.1f}%), "
+                f"손절선은 -{StrategyPolicy.SWING_STOP_LOSS_PCT * 100:.1f}% 기준이며, 시간 기반 타임스탑을 면제하고 4H 추세 이탈 시에만 청산합니다. "
                 f"기본 배분 비중은 최대 {StrategyPolicy.SWING_ALLOC_RATIO * 100:.0f}%입니다."
             )
         elif normalized_candidate_type == "MOMENTUM_BREAKOUT":
@@ -1281,6 +1287,12 @@ class GeminiAnalyzer:
                 risk_off_instruction = (
                     f"반등 전용 경로이므로 BTC 대비 RS +{StrategyPolicy.RECOVERY_REBOUND_RS_MIN * 100:.1f}% 이상과 "
                     "독자 수급이 확인되지 않으면 HOLD를 반환하세요."
+                )
+            elif normalized_candidate_type == "SWING":
+                risk_off_instruction = (
+                    f"약세장 유연형 스윙(SWING) 경로입니다. 매크로 쇼크나 CRASH가 아닌 일반 RISK_OFF에서는 "
+                    f"BTC 대비 상대강도(RS +{StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT:.1f}% 이상)가 확인된 독자 강세 주도주이면서 "
+                    "4H EMA20 지지 및 1H 추세가 살아있을 때만 BUY를 검토하고, 그 외 역배열·약세 종목은 HOLD를 반환하세요."
                 )
             else:
                 risk_off_instruction = (
