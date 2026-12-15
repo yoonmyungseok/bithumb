@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 import time
 from typing import Any
 
+from order_safety.cooldown import CooldownManager
+from order_safety.fee_allocation import apply_confirmed_fill, confirmed_fill_delta
 from order_safety.journal import OrderJournal
+from order_safety.risk_off_loss_reentry import RiskOffLossReentryGuard
 from order_safety.types import OrderStatus
 
 logger = logging.getLogger(__name__)
@@ -56,6 +60,7 @@ class OrderFillProcessor:
         timestamp_str: str | None = None,
         expected_price: float | None = None,
         chart_img: bytes | None = None,
+        rest_confirmed: bool = False,
     ) -> dict[str, Any]:
         """
         체결 내역을 멱등(Idempotent)하고 단조적(Monotonic)으로 반영하며 슬리피지를 추적하는 단일 체결 처리기 (P0-1, P0-3)
@@ -76,6 +81,12 @@ class OrderFillProcessor:
                 logger.debug("체결 처리 대상 주문 미발견: %s", order_identifier)
                 return {"processed": False, "fill_delta": 0.0, "pnl_krw": 0.0, "status": status}
 
+            managed = rest_confirmed and isinstance(self.order_journal, OrderJournal)
+            pending = order.get("pending_confirmed_fill") if managed else None
+            if pending and (pending["executed_volume"], pending["avg_price"], pending["fee"]) != (executed_volume, avg_price, fee):
+                # 먼저 영속된 REST 증빙을 적용해야 이후 누적 응답의 증분이 어긋나지 않는다.
+                self.process_order_fill(order_identifier=order["client_order_id"], rest_confirmed=True, **pending)
+
             client_order_id = order["client_order_id"]
             market = order["market"]
             side = str(order.get("side", "")).lower()
@@ -85,6 +96,19 @@ class OrderFillProcessor:
 
             prev_processed_vol = float(order.get("processed_executed_volume", 0.0) or 0.0)
             prev_processed_fee = float(order.get("processed_fee", 0.0) or 0.0)
+
+            if managed and (executed_volume < prev_processed_vol or fee < prev_processed_fee or (
+                prev_processed_vol > 0 and executed_volume == prev_processed_vol and (
+                    fee != prev_processed_fee or (
+                        order.get("confirmed_cumulative_average") is not None and
+                        avg_price != order["confirmed_cumulative_average"]
+                    )
+                )
+            )):
+                # 단조성을 잃은 REST 응답으로 과거에 확정한 기준점을 덮어쓰지 않는다.
+                self.order_journal.suspend_entry_for_reconciliation("rest_fill_watermark_conflict")
+                return {"processed": False, "fill_delta": 0.0, "pnl_krw": 0.0,
+                        "status": OrderStatus.RECONCILIATION_PENDING}
 
             fill_delta = max(0.0, float(executed_volume) - prev_processed_vol)
             fee_delta = max(0.0, float(fee) - prev_processed_fee)
@@ -116,7 +140,82 @@ class OrderFillProcessor:
             pnl_krw = 0.0
             pnl_pct = 0.0
             effective_price = avg_price if avg_price > 0 else float(order.get("price", 0.0) or 0.0)
+            cumulative_average = effective_price
+            prior_average = order.get("confirmed_cumulative_average")
+            if fill_delta > 0 and prior_average is not None:
+                # 누적 평균을 증분 단가로 쓰면 두 번째 부분 체결부터 금액이 왜곡된다.
+                try:
+                    delta = confirmed_fill_delta(
+                        {"volume": prev_processed_vol, "average": prior_average, "fee": prev_processed_fee},
+                        {"volume": executed_volume, "average": avg_price, "fee": fee},
+                    )
+                except ValueError:
+                    self.order_journal.mark(
+                        client_order_id, OrderStatus.RECONCILIATION_PENDING,
+                        reconciliation_reason="누적 확정 체결 정보의 증가분을 검증할 수 없음",
+                    )
+                    return {"processed": False, "fill_delta": 0.0, "pnl_krw": 0.0,
+                            "status": OrderStatus.RECONCILIATION_PENDING}
+                effective_price = float(delta["price"])
+                fill_delta = float(delta["volume"])
+                fee_delta = float(delta["fee"])
             now_str = timestamp_str or time.strftime("%Y-%m-%d %H:%M:%S")
+
+            event_ts = time.time()
+            accounting_fields: dict[str, Any] = {}
+            allocated_fee = 0.0
+            net_pnl = None
+            net_cost = None
+            if managed and fill_delta > 0:
+                pending = order.get("pending_confirmed_fill")
+                # 영속화된 최초 확인 시각을 재처리에서도 사용한다.
+                if pending is None:
+                    pending = {
+                        "status": status, "executed_volume": executed_volume, "avg_price": avg_price,
+                        "fee": fee, "remaining_volume": remaining_volume, "exchange_uuid": exchange_uuid,
+                        "exchange_state": exchange_state, "exit_reason": stored_exit_reason,
+                        "avg_buy_price": avg_buy_price, "timestamp_str": now_str, "expected_price": expected_price,
+                    }
+                    self.order_journal.mark(client_order_id, order["status"],
+                                            pending_confirmed_fill=pending, confirmed_event_ts=event_ts)
+                event_ts = order["confirmed_event_ts"]
+                now_str = pending["timestamp_str"]
+                # 최초 체크포인트는 신규 매수의 첫 증분으로만 만들고 기존 원가를 추정하지 않는다.
+                prior = self.order_journal.get_fill_cost_checkpoint(market, position_id)
+                if any(o is not order and o.get("pending_confirmed_fill") and
+                       o.get("market") == market and o.get("position_id") == position_id and
+                       o.get("confirmed_event_ts", 0) < event_ts for o in self.order_journal.orders):
+                    raise RuntimeError("같은 포지션의 먼저 확인된 체결을 대사해야 합니다")
+                blocked = bool(order.get("accounting_blocked"))
+                if (not is_buy and (prior is None or position_id == market)) or (
+                    prev_processed_vol > 0 and prior_average is None
+                ):
+                    blocked = True
+                if not blocked and avg_price > 0:
+                    try:
+                        basis_key = f"{client_order_id}:{executed_volume}"
+                        state, outcome = apply_confirmed_fill(
+                            prior["fill_cost_state"] if prior else None,
+                            {"event_key": basis_key, "side": "buy" if is_buy else "sell",
+                             "volume": fill_delta, "price": effective_price, "fee": fee_delta},
+                        )
+                    except ValueError:
+                        blocked = True
+                    else:
+                        # 주문 저널 누적량이 이미 중복을 막으므로 원가 체크포인트에 개별 키를 남기지 않는다.
+                        state["events"] = {}
+                        accounting_fields.update(fill_cost_state=state,
+                                                 fill_cost_revision=(prior["fill_cost_revision"] + 1 if prior else 1))
+                        if not is_buy:
+                            allocated_fee = float(outcome["entry_fee"])
+                            net_pnl = float(outcome["net_pnl"])
+                            net_cost = effective_price * fill_delta - fee_delta - net_pnl
+                else:
+                    blocked = True
+                accounting_fields["accounting_blocked"] = blocked
+                if blocked:
+                    self.order_journal.suspend_entry_for_reconciliation("confirmed_fill_cost_unavailable")
+            accounting_blocked = bool(accounting_fields.get("accounting_blocked"))
 
             # 실시간 체결 슬리피지(Slippage Bps) 연산
             exp_p = expected_price or float(order.get("expected_price", 0.0) or order.get("price", 0.0) or 0.0)
@@ -137,13 +236,16 @@ class OrderFillProcessor:
                 if is_buy:
                     # 매수 첫 체결 시점에만 진입시간 생성 (P0-1)
                     if prev_processed_vol == 0.0 and self.trailing_tracker:
-                        self.trailing_tracker.set_entry_time(market)
+                        if managed:
+                            self.trailing_tracker.set_entry_time(market, ts=event_ts, strict=True)
+                        else:
+                            self.trailing_tracker.set_entry_time(market)
                         # 주문 ACK/거절에는 전략 슬롯 상태를 남기지 않는다. 실제 첫 매수
                         # 체결만 해당 포지션의 스윙/신규상장/단타 모드를 확정한다.
                         entry_mode = str((order.get("entry_strategy_snapshot") or {}).get("strategy_mode") or "SCALP")
-                        self.trailing_tracker.set_strategy_mode(market, entry_mode)
+                        self.trailing_tracker.set_strategy_mode(market, entry_mode, **({"strict": True} if managed else {}))
                     logger.info(
-                        "🛒 [%s] 실제 매수 체결 확인: 증가분=%.6f, 체결단가=%.2f, 수수료=%.2f, 슬리피지=%+.1fbps",
+                    "🛒 [%s] 실제 매수 체결 확인: 증가분=%.6f, 체결단가=%.8f, 수수료=%.2f, 슬리피지=%+.1fbps",
                         market, fill_delta, effective_price, fee_delta, slippage_bps,
                     )
 
@@ -190,15 +292,19 @@ class OrderFillProcessor:
                         pending_telegram_caption = caption
 
 
-                else:
+                elif not accounting_blocked:
                     stored_upper = str(stored_exit_reason).upper()
                     if self.trailing_tracker and "PARTIAL_TP_" in stored_upper:
                         # 부분 체결도 실제 수량 감소이므로 해당 단계의 본전 보호를 즉시
                         # 활성화하되, 주문 ACK/OPEN/UNKNOWN에는 절대로 전진하지 않는다.
                         stage = 2 if "PARTIAL_TP_2" in stored_upper else 1
-                        self.trailing_tracker.mark_partial_take_profit_filled(market, stage, fill_delta)
+                        self.trailing_tracker.mark_partial_take_profit_filled(
+                            market, stage, fill_delta, **({"strict": True} if managed else {}),
+                        )
                     # 매도 체결: 실제 체결 증가분만 실현 손익 계산 (P0-1, P0-3)
                     effective_avg_buy_price = avg_buy_price or float(order.get("avg_buy_price", 0.0) or 0.0)
+                    if net_cost is not None:
+                        effective_avg_buy_price = (net_cost - allocated_fee) / fill_delta
                     if effective_price <= 0 or effective_avg_buy_price <= 0:
                         # 0원 체결/진입가는 손익·쿨다운·학습 데이터에 절대 기록하지 않는다.
                         self.order_journal.mark(
@@ -213,6 +319,9 @@ class OrderFillProcessor:
                     cost_basis = effective_avg_buy_price * fill_delta
                     pnl_krw = proceeds - cost_basis
                     pnl_pct = ((effective_price - effective_avg_buy_price) / effective_avg_buy_price * 100.0) if effective_avg_buy_price > 0 else 0.0
+                    if net_pnl is not None and net_cost:
+                        pnl_krw = net_pnl
+                        pnl_pct = net_pnl / net_cost * 100.0
                     # 실현 손익 기반 청산 사유 레이블 직관화
                     refined_exit_reason = stored_exit_reason
                     is_win = pnl_krw > 0
@@ -285,8 +394,12 @@ class OrderFillProcessor:
                         except Exception:
                             pass
 
+                    # 일일 통계에 이미 저장된 지문 형식을 보존하여 업그레이드 후 재적용을 막는다.
+                    event_key = hashlib.sha256(f"{client_order_id}:{float(executed_volume):.8f}".encode()).hexdigest()
                     if self.risk_manager and not is_manual_trade:
-                        self.risk_manager.add_realized_trade(pnl_krw, is_win=is_win)
+                        # 일일 통계와 체결 지문은 같은 파일에서 갱신한다.
+                        risk_kwargs = {"event_ts": event_ts} if managed else {}
+                        self.risk_manager.add_realized_trade(pnl_krw, is_win=is_win, event_key=event_key, **risk_kwargs)
 
                     if self.cooldown_manager:
                         # 쿨다운은 원본 청산 사유 코드를 사용하되, 실현 손익이 양수인 익절 건은
@@ -304,8 +417,11 @@ class OrderFillProcessor:
                                     cooldown_exit_reason = "PROFIT_TIMESTOP"
                                 elif pnl_pct >= 0.2:
                                     cooldown_exit_reason = "BREAKEVEN_TIMESTOP"
+                        cooldown_kwargs = {"event_key": event_key, "event_ts": event_ts} if (
+                            managed and isinstance(self.cooldown_manager, CooldownManager)
+                        ) else {}
                         self.cooldown_manager.record_exit(
-                            market, cooldown_exit_reason, exit_price=effective_price,
+                            market, cooldown_exit_reason, exit_price=effective_price, **cooldown_kwargs,
                         )
 
                     if self.risk_off_loss_reentry_guard:
@@ -319,9 +435,13 @@ class OrderFillProcessor:
                             market=market,
                             exit_reason=stored_exit_reason,
                             net_pnl_krw=pnl_krw,
+                            **({"event_key": event_key, "exit_ts": event_ts} if
+                               managed and isinstance(self.risk_off_loss_reentry_guard, RiskOffLossReentryGuard) else {}),
                         )
 
-                    entry_order = self.order_journal.get_entry_order_for_exit(order)
+                    entry_order = self.order_journal.get_entry_order_for_exit(
+                        order, **({"exact": True} if managed else {}),
+                    )
                     entry_snapshot = dict((entry_order or {}).get("entry_strategy_snapshot") or {})
                     # 매도 주문이 구 position_id를 쓰더라도 진입 주문의 고유 ID로 포지션 관계를 보존한다.
                     position_id = (entry_order or {}).get("position_id") or position_id
@@ -329,10 +449,11 @@ class OrderFillProcessor:
                         self.trade_memory.record_completed_trade(
                             market=market,
                             side=refined_exit_reason,
+                            trade_id=f"fill-{event_key}",
                             entry_price=effective_avg_buy_price,
                             exit_price=effective_price,
                             filled_volume=fill_delta,
-                            fee=fee_delta,
+                            fee=fee_delta + allocated_fee,
                             slippage=slippage_bps / 10000.0,
                             pnl_pct=pnl_pct,
                             pnl_krw=pnl_krw,
@@ -371,23 +492,32 @@ class OrderFillProcessor:
             # 2. 부분익절 주문 완료는 포지션 전체 완료가 아니다. 확정 전량 청산 주문의
             # REST/Private-WS FILLED 결과에서만 트레일링·전략 상태를 정리한다.
             is_partial_take_profit = "PARTIAL_TP_" in str(stored_exit_reason).upper()
-            if not is_buy and not is_partial_take_profit and status == OrderStatus.FILLED and remaining_volume <= 1e-8:
-                if self.trailing_tracker:
-                    self.trailing_tracker.clear(market)
+            cost_state = accounting_fields.get("fill_cost_state")
+            if managed and not accounting_blocked:
+                is_full_exit = cost_state is not None and float(cost_state["volume"]) == 0.0
+            else:
+                is_full_exit = not is_partial_take_profit and status == OrderStatus.FILLED and remaining_volume <= 1e-8
+            if not is_buy and is_full_exit and self.trailing_tracker:
+                self.trailing_tracker.clear(market, **({"strict": True} if managed else {}))
 
             # 3. 저널 상태 영속 업데이트
             update_fields: dict[str, Any] = {
                 "executed_volume": executed_volume,
                 "processed_executed_volume": executed_volume,
                 "remaining_volume": remaining_volume,
-                "avg_price": effective_price,
+                "avg_price": cumulative_average,
                 "fee": fee,
                 "processed_fee": fee,
                 "slippage_bps": round(slippage_bps, 1),
                 "last_event_at": time.time(),
             }
+            # 검증된 첫 확정 평균부터 추적한다. 기존 부분 체결의 평균 출처는 추정하지 않는다.
+            if fill_delta > 0 and avg_price > 0 and (prev_processed_vol == 0 or prior_average is not None):
+                update_fields["confirmed_cumulative_average"] = cumulative_average
             if exchange_uuid:
                 update_fields["exchange_uuid"] = exchange_uuid
+            if managed and fill_delta > 0:
+                update_fields.update(accounting_fields, pending_confirmed_fill=None)
             self.order_journal.mark(client_order_id, status, **update_fields)
 
             result = {

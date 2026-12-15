@@ -7,6 +7,7 @@ The cycle prefix, priority exit, entry gating, stop-loss, buy execution, and ful
 from __future__ import annotations
 
 import os
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -23,6 +24,7 @@ from order_safety import (
     evaluate_buy_orderbook_impact,
 )
 from risk_manager import get_fear_and_greed_index, get_kst_now, get_kst_now_str
+from risk_controls import estimate_cost_adjusted_reward_risk
 from runtime import evaluate_swing_entry_cached
 from runtime_config import get_exchange_env_setting, load_runtime_risk_settings
 from strategy_engine import (
@@ -45,6 +47,7 @@ from strategy_engine import (
     select_completed_candles,
     should_block_for_minimum_candles,
     should_force_swing_data_unavailable_exit,
+    calculate_position_stop,
 )
 from trading_orchestrator import TradingOrchestrator
 
@@ -2157,7 +2160,11 @@ class TradingCycleEngine:
 
         if is_holding:
             entry_price = avg_buy_price
-            stop_loss = avg_buy_price * (1.0 - StrategyPolicy.STOP_LOSS_PCT)
+            # 실시간 감시와 동일한 전략별 기본 손절을 사용한다.
+            tracker = ctx.trailing_tracker
+            is_swing = bool(getattr(tracker, "is_swing_position", lambda m: False)(market))
+            is_listing = bool(getattr(tracker, "is_new_listing_position", lambda m: False)(market))
+            stop_loss = calculate_position_stop(avg_buy_price, is_swing, is_listing, btc_regime == "BULL_TREND")
             if ctx.trailing_tracker.is_breakeven_active(market, avg_buy_price=avg_buy_price):
                 is_swing_m = getattr(ctx.trailing_tracker, "is_swing_position", lambda m: False)(market)
                 if is_swing_m:
@@ -2298,8 +2305,8 @@ class TradingCycleEngine:
             reason = f"[🌙심야 세션 비중 {int(StrategyPolicy.NIGHT_SESSION_ALLOC_RATIO * 100)}% 적용] {reason}"
 
         logger.info(
-            f"[{market}] 전략: ACTION={action}, 진입가={entry_price:,.2f}, "
-            f"목표가={target_price:,.2f}, 손절가={stop_loss:,.2f}, 비중={alloc_pct * 100:.0f}%"
+            f"[{market}] 전략: ACTION={action}, 진입가={entry_price:,.8f}, "
+            f"목표가={target_price:,.8f}, 손절가={stop_loss:,.8f}, 비중={alloc_pct * 100:.0f}%"
         )
         logger.info(f"[{market}] 근거: {reason}")
 
@@ -2483,7 +2490,7 @@ class TradingCycleEngine:
         if ctx.trailing_tracker.acquire_exit_lock(market):
             try:
                 logger.warning(
-                    f"🚨 [{market} 손절 발생] 현재가({current_price:,.2f}원) <= 손절가({stop_loss:,.2f}원). 전량 시장가 매도!"
+                    f"🚨 [{market} 손절 발생] 현재가({current_price:,.8f}원) <= 손절가({stop_loss:,.8f}원). 전량 시장가 매도!"
                 )
                 ctx.cancel_bot_open_orders(exchange, market)
                 ctx.order_executor.submit(
@@ -2626,7 +2633,8 @@ class TradingCycleEngine:
                 best_bid = float(ob_units[0].get("bid_price", 0.0) or 0.0)
                 if best_ask > 0 and best_bid > 0:
                     spread_ratio = (best_ask - best_bid) / best_bid
-                    if spread_ratio <= 0.0050 and best_ask <= current_price * 1.005:
+                    # 계획한 지정가보다 높은 가격으로 눌림목 매수를 추격하지 않는다.
+                    if spread_ratio <= 0.0050 and best_ask <= current_price * 1.005 and 0 < entry_price and best_ask <= entry_price:
                         smart_taker_price = best_ask
 
         if buy_profile.use_slot_based_budget:
@@ -2693,6 +2701,22 @@ class TradingCycleEngine:
             )
             trade_budget = min(krw_available, max_slot_budget, calculated_size)
 
+        # 호가 보정과 일반 주문 경로까지 포함해 계획가 상한을 최종 확인한다.
+        if not all(math.isfinite(float(value)) and float(value) > 0 for value in (entry_price, order_price)) or order_price > entry_price:
+            logger.warning("[%s] 계획 진입가를 확인할 수 없거나 주문가가 계획가를 초과하여 매수를 차단합니다.", market)
+            audit_decision(market, "BLOCKED", "PLANNED_ENTRY_PRICE", ["계획 진입가 상한 미충족"], {})
+            return True
+
+        # 백테스트의 기본 비용 가정을 사용한 관측값이며 신규 매수의 추가 차단 기준은 아니다.
+        estimated_rr = estimate_cost_adjusted_reward_risk(
+            order_price, market_inputs.target_price, stop_loss, 0.0005, StrategyPolicy.SLIPPAGE_RATE
+        )
+        if estimated_rr is not None:
+            logger.info("[%s] 계획가 %.8f 주문가 %.8f 비용 가정 손익비 %.3f (편도 수수료 0.05%%, 청산 슬리피지 %.2f%%; 관측)",
+                        market, entry_price, order_price, estimated_rr, StrategyPolicy.SLIPPAGE_RATE * 100)
+        else:
+            logger.info("[%s] 목표가·손절가 또는 비용 가정이 유효하지 않아 비용 가정 손익비를 산출하지 못했습니다.", market)
+
         if trade_budget <= 0:
             logger.info(
                 f"[{korean_name} / {market}] 리스크 기반 포지션 사이징 한도 미달(0원) ➜ 신규 매수 차단"
@@ -2736,9 +2760,7 @@ class TradingCycleEngine:
                         else getattr(StrategyPolicy, "RISK_OFF_MAX_ALT_BUDGET_KRW", 200000.0)
                     ),
                 )
-                min_alt_budget = safe_order_krw
             elif not is_swing:
-                min_alt_budget = current_total_equity * getattr(StrategyPolicy, "MIN_ALT_ALLOC_PCT", 0.10)
                 max_alt_alloc = (
                     getattr(StrategyPolicy, "NIGHT_SESSION_MAX_ALLOC_PCT", 0.10)
                     if is_night_session()
@@ -2746,7 +2768,6 @@ class TradingCycleEngine:
                 )
                 max_alt_budget = current_total_equity * max_alt_alloc
             else:
-                min_alt_budget = safe_order_krw
                 max_alt_alloc = (
                     getattr(StrategyPolicy, "NIGHT_SESSION_MAX_ALLOC_PCT", 0.20)
                     if is_night_session()
@@ -2755,7 +2776,8 @@ class TradingCycleEngine:
                 max_alt_budget = current_total_equity * max_alt_alloc
 
             # 클램핑 적용 (가용 원화 한도 내에서 안전하게 제한)
-            clamped_budget = min(krw_available, max(min_alt_budget, min(trade_budget, max_alt_budget)))
+            # 최소 비중은 리스크 계산 결과를 증액하는 근거로 쓰지 않는다.
+            clamped_budget = min(krw_available, trade_budget, max_alt_budget)
             if abs(clamped_budget - trade_budget) > 100.0:
                 logger.info(
                     f"⚖️ [{korean_name} / {market} 알트 비중 {'RISK_OFF' if is_risk_off else '균등화'} 조정] "
@@ -2763,10 +2785,9 @@ class TradingCycleEngine:
                     f"(시드 {int(current_total_equity):,d}원 대비 {((clamped_budget / current_total_equity) * 100):.1f}% | "
                     f"상한: {max_alt_alloc*100:.0f}%, 최대 {int(max_alt_budget):,d}원)"
                 )
-                trade_budget = clamped_budget
+            trade_budget = clamped_budget
 
-        if trade_budget < safe_order_krw and krw_available >= safe_order_krw:
-            trade_budget = min(krw_available, max(max_slot_budget, safe_order_krw))
+        # 최소 주문금액을 맞추려고 리스크 기반 예산을 다시 늘리지 않는다.
 
         # 동적 슬롯 총 투자 비중(Total Exposure) 상한 사전 헤드룸 클램핑
         # (체결 직전 리스크 가드에서 총 비중 초과로 전면 차단되는 현상 방지)
@@ -2904,6 +2925,7 @@ class TradingCycleEngine:
             "entry_reason": market_inputs.reason,
             "target_price": market_inputs.target_price,
             "stop_loss": stop_loss,
+            "planned_entry_price": entry_price,
             # 체결 이후에도 이 포지션이 초입 모멘텀 경로였음을 보존한다.
             "momentum_phase": market_inputs.momentum_phase,
             "strategy_mode": strategy_mode,

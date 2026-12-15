@@ -1,7 +1,8 @@
 import os
 import sys
+import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -17,12 +18,15 @@ from risk_manager import (
 class TrailingStopTrackerReconcileTests(unittest.TestCase):
     def test_reconcile_markets_adopts_orphan_positions_without_journal_backward_compat(self):
         """order_journal 매개변수가 없는 경우 하위 호환으로 자동 입양."""
-        tracker = TrailingStopTracker(data_dir=".test-tmp-current")
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        tracker = TrailingStopTracker(data_dir=tmp)
         tracker.entry_times.clear()
         tracker.strategy_modes.clear()
 
         held_markets = ["KRW-BTC", "KRW-SOLV"]
-        tracker.reconcile_markets(held_markets)
+        # 이 테스트는 스윙 전용 설정이 꺼진 경우의 기존 호환성을 확인한다.
+        with patch("risk_manager.StrategyPolicy.is_swing_only_mode", return_value=False):
+            tracker.reconcile_markets(held_markets)
 
         self.assertGreater(tracker.get_entry_time("KRW-BTC"), 0.0)
         self.assertEqual(tracker.get_strategy_mode("KRW-BTC"), "SWING")
@@ -31,7 +35,8 @@ class TrailingStopTrackerReconcileTests(unittest.TestCase):
 
     def test_reconcile_markets_protects_manual_positions_with_journal(self):
         """주문 저널에 매수 이력이 없는 수동 포지션은 절대 입양하지 않고 격리 보호."""
-        tracker = TrailingStopTracker(data_dir=".test-tmp-current")
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        tracker = TrailingStopTracker(data_dir=tmp)
         tracker.entry_times.clear()
         tracker.strategy_modes.clear()
 

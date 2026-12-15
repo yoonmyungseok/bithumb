@@ -1766,6 +1766,10 @@
           <button onclick="window.resetConfigDefaults()" class="px-3 sm:px-3.5 py-2.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition min-h-[38px]">
             기본값 불러오기
           </button>
+          <select id="cfg-backtest-strategy" aria-label="백테스트 전략" class="px-2 rounded-lg bg-slate-800 text-xs text-slate-200">
+            <option value="CONFIRMED">확정봉 전략</option>
+            <option value="SWING">스윙 전략</option>
+          </select>
           <button id="cfg-backtest-btn" onclick="window.runConfigBacktest()" class="px-3 sm:px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 transition flex items-center gap-1.5 min-h-[38px]">
             <span>🧪</span>
             <span>7일 백테스트 비교</span>

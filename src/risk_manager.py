@@ -481,13 +481,13 @@ class TrailingStopTracker:
         with self._lock:
             return market.upper() in self._exiting_markets
 
-    def set_strategy_mode(self, market: str, mode: str = "SCALP") -> None:
+    def set_strategy_mode(self, market: str, mode: str = "SCALP", *, strict: bool = False) -> None:
         """포지션의 전략 모드 (SCALP, SWING, NEW_LISTING) 설정 및 영속 저장"""
         with self._lock:
             m_upper = market.upper()
             self.strategy_modes[m_upper] = str(mode or "SCALP").upper()
             self.strategy_modes[market] = self.strategy_modes[m_upper]
-            self._save_state(force=True)
+            self._save_state(force=True, strict=strict)
 
     def get_strategy_mode(self, market: str) -> str:
         """포지션의 전략 모드 반환 (기본 SCALP)"""
@@ -525,7 +525,7 @@ class TrailingStopTracker:
                 self.entry_times = data.get("entry_times", {})
                 self.strategy_modes = data.get("strategy_modes", {})
 
-    def _save_state(self, force: bool = False):
+    def _save_state(self, force: bool = False, *, strict: bool = False):
         """주문·체결 경계는 즉시, 최고가 갱신은 의미 있는 변화만 저장한다."""
         with self._lock:
             now_ts = time.time()
@@ -547,19 +547,23 @@ class TrailingStopTracker:
             try:
                 write_json_atomically(self.state_file, payload)
             except OSError as e:
+                if strict:
+                    raise
                 logger.warning(f"포지션 상태 파일 저장 실패: {e}")
             try:
                 self.db.save_position_state(self.exchange, payload)
             except Exception as e:
+                if strict:
+                    raise
                 logger.debug(f"SQLite 포지션 저장 예외: {e}")
             self._last_state_saved_ts = now_ts
             self._last_saved_peaks = dict(self.peaks)
             self._last_saved_partial = dict(self.partial_tp_done)
 
-    def set_entry_time(self, market: str, ts: float | None = None):
+    def set_entry_time(self, market: str, ts: float | None = None, *, strict: bool = False):
         with self._lock:
             self.entry_times[market] = ts or time.time()
-            self._save_state(force=True)
+            self._save_state(force=True, strict=strict)
 
     def get_entry_time(self, market: str) -> float:
         with self._lock:
@@ -793,16 +797,19 @@ class TrailingStopTracker:
             raw = self.partial_tp_done.get(market, 0)
             return 1 if raw is True else int(raw or 0)
 
-    def mark_partial_take_profit_filled(self, market: str, stage: int, fill_delta: float) -> bool:
+    def mark_partial_take_profit_filled(self, market: str, stage: int, fill_delta: float, *, strict: bool = False) -> bool:
         """확인된 분할익절 체결 증가분이 있을 때만 단계와 본전 보호를 활성화한다."""
         if fill_delta <= 0.0 or stage not in (1, 2):
             return False
         with self._lock:
             current_stage = self.get_tp_stage(market)
             if stage <= current_stage:
+                if strict:
+                    # 이전 저장이 JSON과 SQLite 사이에서 중단됐을 수 있으므로 다시 확정한다.
+                    self._save_state(force=True, strict=True)
                 return False
             self.partial_tp_done[market] = stage
-            self._save_state(force=True)
+            self._save_state(force=True, strict=strict)
             return True
 
     def is_breakeven_active(self, market: str, avg_buy_price: float = 0.0) -> bool:
@@ -832,7 +839,7 @@ class TrailingStopTracker:
             self.auto_breakeven_active[market] = True
             self._save_state(force=True)
 
-    def clear(self, market: str):
+    def clear(self, market: str, *, strict: bool = False):
         with self._lock:
             m_upper = market.upper()
             self.peaks.pop(market, None)
@@ -852,7 +859,7 @@ class TrailingStopTracker:
             self._last_log_ts.pop(m_upper, None)
             self._last_logged_peak.pop(market, None)
             self._last_logged_peak.pop(m_upper, None)
-            self._save_state(force=True)
+            self._save_state(force=True, strict=strict)
 
     def update_dynamic_exit(
         self,
@@ -1008,6 +1015,8 @@ class DailyRiskManager:
         self.bot_equity = 0.0
         self.manual_isolated_equity = 0.0
         self.daily_history: list[dict[str, Any]] = []
+        # 손익과 같은 원자 파일에 처리된 체결 증분 지문을 저장해 재시작 중복을 막는다.
+        self._realized_fill_events: dict[str, dict[str, Any]] = {}
         self._load_state()
 
     def _load_state(self):
@@ -1026,6 +1035,8 @@ class DailyRiskManager:
                 self.cooldown_until_ts = float(data.get("cooldown_until_ts", 0.0))
                 self.kill_switch_latched_date = data.get("kill_switch_latched_date", "")
                 self.daily_history = data.get("history", [])
+                events = data.get("realized_fill_events", {})
+                self._realized_fill_events = dict(events) if isinstance(events, dict) else {}
 
                 # 오늘 날짜와 일치하는 킬스위치 Latch 복원 (이전 날짜 연속 손실은 당일 로드 시 초기화)
                 now_kst_date = get_kst_now().strftime("%Y-%m-%d")
@@ -1035,7 +1046,7 @@ class DailyRiskManager:
                     self.kill_switch_active = True
                     logger.warning(f"🛑 [일일 킬 스위치 복원] {now_kst_date} 킬스위치 Latch가 활성 상태입니다.")
 
-    def _save_state(self):
+    def _save_state(self, *, strict_db: bool = False):
         with self._lock:
             payload = {
                 "date": self.current_date_str,
@@ -1051,31 +1062,90 @@ class DailyRiskManager:
                 "kill_switch_latched_date": self.kill_switch_latched_date,
                 "kill_switch_active": self.kill_switch_active,
                 "history": self.daily_history,
+                "realized_fill_events": self._realized_fill_events,
             }
+            saved = True
             try:
                 write_json_atomically(self.stats_file, payload)
             except OSError as e:
                 logger.warning(f"일일 통계 저장 실패: {e}")
-            if self.current_date_str:
+                saved = False
+            if saved and self.current_date_str:
                 try:
                     self.db.save_daily_stats(self.exchange, self.current_date_str, payload)
                 except Exception as e:
+                    if strict_db:
+                        raise
                     logger.debug(f"SQLite 일일 통계 저장 예외: {e}")
+            return saved
 
-    def add_realized_trade(self, pnl_krw: float, is_win: bool):
+    def add_realized_trade(
+        self, pnl_krw: float, is_win: bool, event_key: str | None = None, *,
+        event_ts: float | None = None,
+    ):
         with self._lock:
-            self.realized_pnl_krw += pnl_krw
-            self.total_trades_today += 1
-            if is_win:
-                self.win_trades_today += 1
-                self.consecutive_losses = 0
+            if event_key and event_key in self._realized_fill_events:
+                prior = self._realized_fill_events[event_key]
+                if abs(float(prior["pnl"]) - float(pnl_krw)) > 0.0001 or bool(prior["is_win"]) != bool(is_win):
+                    raise ValueError("동일 확정 체결의 손익이 변경되어 대사가 필요합니다")
+                if event_ts is not None:
+                    # JSON 적용 뒤 DB 저장이 실패한 경우 동일 체결을 재가산하지 않고 DB를 복구한다.
+                    if not self._save_state(strict_db=True):
+                        raise OSError("확정 체결 일일 통계 재저장에 실패했습니다")
+                return False
+            before = (self.realized_pnl_krw, self.total_trades_today, self.win_trades_today,
+                      self.consecutive_losses, self.cooldown_until_ts)
+            prior_history = self.daily_history
+            prior_day = (self.current_date_str, self.daily_start_equity,
+                         self.kill_switch_active, self.kill_switch_latched_date)
+            event_day = None
+            if event_ts is not None:
+                event_day = datetime.datetime.fromtimestamp(event_ts, tz=get_kst_now().tzinfo).date().isoformat()
+            today = get_kst_now().date().isoformat()
+            if event_day == today and self.current_date_str != today:
+                # 당일 첫 체결이 잔고 스캔보다 먼저 도착해도 어제 통계에 섞지 않는다.
+                if self.current_date_str:
+                    self.daily_history = [*prior_history, {
+                        "date": self.current_date_str, "total_trades": self.total_trades_today,
+                        "win_trades": self.win_trades_today, "realized_pnl_krw": self.realized_pnl_krw,
+                    }]
+                    self.realized_pnl_krw = 0.0
+                    self.total_trades_today = self.win_trades_today = self.consecutive_losses = 0
+                    self.cooldown_until_ts = 0.0
+                    self.daily_start_equity = 0.0
+                    self.kill_switch_active = False
+                    self.kill_switch_latched_date = ""
+                self.current_date_str = today
+            if event_day and event_day < (self.current_date_str or today):
+                # 자정 이후 재처리한 어제 손익은 오늘 매수 한도와 연속 손실에 넣지 않는다.
+                self.daily_history = [dict(row) for row in prior_history]
+                history = next((row for row in self.daily_history if row.get("date") == event_day), None)
+                if history is None:
+                    history = {"date": event_day, "total_trades": 0, "win_trades": 0, "realized_pnl_krw": 0.0}
+                    self.daily_history.append(history)
+                history["realized_pnl_krw"] += pnl_krw
+                history["total_trades"] += 1
+                history["win_trades"] += int(is_win)
             else:
-                self.consecutive_losses += 1
-                # 손절 시 신규 매수 차단 제거: 연속 손절 시에도 매수 쿨다운을 걸지 않고,
-                # get_risk_scale_factor()를 통한 비중 디스케일링만 유지하여 바닥 재매수 기회를 보존한다.
-                self.cooldown_until_ts = 0.0
+                self.realized_pnl_krw += pnl_krw
+                self.total_trades_today += 1
+                self.win_trades_today += int(is_win)
+                self.consecutive_losses = 0 if is_win else self.consecutive_losses + 1
+                if not is_win:
+                    # 연속 손실 정책은 다음 주문 비중만 축소한다.
+                    self.cooldown_until_ts = 0.0
 
-            self._save_state()
+            if event_key:
+                self._realized_fill_events[event_key] = {"pnl": float(pnl_krw), "is_win": bool(is_win), "date": event_day}
+            if not self._save_state(strict_db=event_ts is not None) and event_key:
+                (self.realized_pnl_krw, self.total_trades_today, self.win_trades_today,
+                 self.consecutive_losses, self.cooldown_until_ts) = before
+                self.daily_history = prior_history
+                (self.current_date_str, self.daily_start_equity,
+                 self.kill_switch_active, self.kill_switch_latched_date) = prior_day
+                self._realized_fill_events.pop(event_key, None)
+                raise OSError("확정 체결 손익 영속화에 실패하여 재대사가 필요합니다")
+            return True
 
     def is_cooling_down(self) -> tuple[bool, int]:
         with self._lock:

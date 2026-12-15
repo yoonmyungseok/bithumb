@@ -1,5 +1,9 @@
 # 운영 및 관측성 설계
 
+전략·손절 로그는 저가 종목의 가격을 소수점 8자리로 출력한다. 기존 거래 메모리의 실현손익은 매수 수수료를 제외한 값이므로 왕복 비용을 포함한 손익과 구분한다.
+
+주문 직전의 비용 가정 손익비는 실제 주문가와 계획 목표·손절가를 사용한 추정치다. 체결, 급락 갭, 부분 익절이나 추세 청산을 보장하지 않으며 계산이 불가능하면 그 사실을 기록한다.
+
 업비트 봇과 대시보드는 독립 프로세스로 구동한다. 대시보드는 업비트 내부 API(`127.0.0.1:17980`)를 조회해 표시한다. 민감한 키, 시크릿, 토큰, 계좌·주문 식별자는 API·로그·대시보드에 노출하지 않는다. 대시보드 백엔드는 `enabled_exchanges=["upbit"]`·`default_exchange="upbit"` 메타데이터를 내려주며, 프론트엔드는 업비트 전용 UI를 렌더링한다.
 
 - API·Gemini 텔레메트리는 거래소별 호출량, 쿼터, 실패, 폴백, 캐시 적중을 분리해 기록하며, 일일 쿼터 안전선은 95%(평시) 및 98%(긴급 탈출)로 관리한다. 쿼터 소진으로 등록된 쿨다운은 임계치 상향이나 PT 자정 롤오버 시 자동 해제된다. 대시보드 UI는 구글 콘솔(Google AI Studio)의 RPD 집계 기준과 직관적으로 일치하도록 성공한 유효 호출량(`api_success`)을 주 지표로 표기하며, 구글 429 방어를 위한 총 HTTP 시도량과 오류 건수를 별도로 투명하게 병기한다.
@@ -10,6 +14,9 @@
 - AI·필터 의사결정 피드(`recent_decisions`, `decision_summary`)는 거래소별 SQLite(`strategy_decisions`)에서 최근 스캔·진입·필터 탈락 이력을 조회해 최근 1시간 요약과 상위 탈락 사유 TOP 3를 제공하며, 내부 코드(`action`, `policy_mode`)는 보존하고 UI 경계에서만 한국어 라벨로 표시한다.
 - **전략 진단 분석 뷰(`src/analytics_service.py`, `#view-analytics`)**: 거래소별 SQLite(`strategy_decisions`, `trade_memory`)를 읽기 전용(`mode=ro`, 30초 TTL 캐시)으로 집계해 `/api/analytics/funnel`(진입 필터 병목 퍼널, 세부 차단 사유 TOP 10, 알파 스코어 분포)과 `/api/analytics/kpi`(청산 사유·시장 레짐·보유 시간·KST 시간대별 장기 KPI)를 제공한다. 실거래 DB 쓰기 경로나 주문 경로에 영향을 주지 않으며 거래소 격리를 유지한다.
 - **설정 모달 백테스트 비교 시뮬레이터(`src/backtest_runner.py`)**: `QuantBacktester`를 래핑해 `POST /api/backtest/run`(원격 제어 토큰 검증, 동시 1건 뮤텍스 제한)과 `GET /api/backtest/status`로 현재 설정 vs 변경안의 최근 7일 포트폴리오 성과 비교를 비동기로 제공한다. 실거래 주문 경로와 완전 분리되며, 시뮬레이션 중 임시 오버라이드한 `StrategyPolicy` 속성은 `finally`에서 원복한다.
+- 단일 종목 스윙 백테스트의 합성 4시간봉은 UTC 경계를 사용하고 누락된 5분봉이 있는 과거 구간은 추세 자료에서 제외한다. 포트폴리오 백테스트는 스윙 전용 운영 경로를 전부 재현하지 않는다.
+- 포트폴리오 백테스터의 `entry_type="SWING"` 실험 경로는 시간축 불일치를 거부하고 스윙 진입·기본 손절·추세 청산을 적용한다. 실시간 호가, 2차 익절, 운영 트레일링, AI와 대사는 아직 재현하지 않으므로 운영 성과 평가로 사용하지 않는다. 대시보드 비교 경로는 이 실험 모드를 호출하지 않는다.
+- 확정 체결 후 손익 상태 파일의 저장 실패는 통계 갱신을 취소하고 재대사 오류를 전달한다. 다른 저장소의 복구와 매수 수수료 배분은 이 보강으로 완성되지 않는다.
 - **전략 프리셋 및 설정 변경 이력(`src/runtime_config.py` `ConfigPresetStore`)**: 거래소별 `data/{exchange}/config_presets.json`·`config_history.jsonl`에 내장 프리셋 3종(`방어형`, `표준형`, `추세추종형`), 사용자 프리셋, 그리고 `COMMON_CONFIG_SCHEMA` 키 기준의 변경 diff 이력만 저장(민감정보 저장 차단)한다. `/api/config/presets`, `/api/config/history`로 제공하며 대시보드 14일 일일 성과 차트에 설정 변경일 마커를 표시한다.
 - 원격 제어 액션(`pause` / `pause_buy`, `resume` / `resume_buy`)은 기존 보유 포지션의 손절·트레일링 익절 감시를 유지한 채 신규 매수만 중지/재개하며, 비정상 운영 로그(`/api/alerts`)는 `WARNING` 이상만 노출하고 자격 증명 마스킹을 유지한 상태에서 수준(`ALL`/`ERROR`/`WARNING`)과 키워드 필터링을 지원한다.
 - Public 가격 스트림 복구만으로 Private 주문·체결 정상화를 판단하지 않는다. 재연결 뒤 구독 상태와 REST 대사를 확인한다.
@@ -71,3 +78,6 @@ GitHub Actions는 `tools/check_design_docs.py`를 실행한다. `src/` 운영 �
 - 포트폴리오 및 대시보드의 수동 소액 잔고 판정은 현재가가 아닌 매수원금 기준이다. 매수원금 5,000원 미만으로 확인된 수동 잔고는 시세 조회·평가에서 제외하며, 평단이 없으면 시세 누락에 따른 매수 차단이 유지될 수 있다.
 
 - 통합형 외부 시장 환경 + 봇 대응 복기 리포트(`src/market_context_reporter.py`, `scripts/generate_market_context_report.py`)는 읽기 전용 관찰자 모듈로 동작하며, 외부 지표(BTC 24h 변동, 해외 시세·환율·김치 프리미엄, 거시 일정, 공포·탐욕 지수, 선물 펀딩비·미결제약정)와 거래소별 격리된 `market_intelligence.json`, `strategy_decisions`, `trade_memory` 집계를 결합해 `reports/market_context_report_{YYYYMMDD}.md`로 원자 저장한다. `src/main_upbit.py`와 `src/trading_bot_bootstrap.py`의 APScheduler에 매일 `09:01:00` KST 크론 잡(`upbit_market_context_report`, 실패·템플릿 폴백 시 최대 2회 지연 재시도)으로 연동되어 자동 발행된다. 기존 `daily_quant_report` 및 대시보드 API 계약은 변경하지 않으며, 대시보드는 별도 읽기 전용 엔드포인트(`/api/market-context-reports`, `/api/market-context-report`)와 리포트 뷰 유형 전환 버튼을 통해 조회한다.
+
+설정 화면의 백테스트 비교에서 확정봉 또는 스윙 모드를 선택할 수 있다.
+비교 결과에는 사용한 봉 수, 편도 수수료·슬리피지 가정과 과거 AI·호가 미재현을 표시한다.

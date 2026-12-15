@@ -65,6 +65,7 @@ class CooldownManager:
         self._last_mtime: float = 0.0
         self._daily_loss_date: str = get_kst_date_str()
         self._daily_loss_counts: dict[str, int] = {}
+        self._confirmed_exits: dict[str, float] = {}
         self._records: dict[str, dict[str, Any]] = self._load()
         self._update_mtime()
 
@@ -116,6 +117,8 @@ class CooldownManager:
             self._daily_loss_date = today
             self._daily_loss_counts = {}
 
+        saved_exits = data.get("_confirmed_exits", {})
+        self._confirmed_exits = dict(saved_exits) if isinstance(saved_exits, dict) else {}
         source_records = data.get("_records", data)
         if isinstance(source_records, dict):
             for k, v in source_records.items():
@@ -143,79 +146,78 @@ class CooldownManager:
                         }
         return records
 
-    def _save(self) -> None:
+    def _save(self, *, strict: bool = False) -> None:
         try:
             payload: dict[str, Any] = {
                 "_daily_loss_date": self._daily_loss_date,
                 "_daily_loss_counts": self._daily_loss_counts,
                 "_records": self._records,
+                "_confirmed_exits": self._confirmed_exits,
             }
             for k, v in self._records.items():
                 payload[k] = v
             write_json_atomically(self.state_file, payload)
             self._update_mtime()
         except OSError as exc:
+            if strict:
+                raise
             logger.warning("쿨다운 상태 파일 저장 실패: %s", exc)
 
-    def record_exit(self, market: str, exit_type: str, exit_price: float = 0.0) -> None:
+    def record_exit(
+        self, market: str, exit_type: str, exit_price: float = 0.0, *,
+        event_key: str | None = None, event_ts: float | None = None,
+    ) -> None:
         m_key = market.upper()
-        now = time.time()
-        price_str = f" (청산가: {exit_price:,.2f}원)" if exit_price > 0 else ""
+        now = event_ts if event_ts is not None else time.time()
+        event_dt = datetime.fromtimestamp(now, KST)
+        event_day = event_dt.strftime("%Y-%m-%d")
 
         with self._lock:
             self._check_day_rollover_locked()
-
-            if is_stop_loss_exit(exit_type):
-                self._daily_loss_counts[m_key] = self._daily_loss_counts.get(m_key, 0) + 1
-                loss_cnt = self._daily_loss_counts[m_key]
-
-                if loss_cnt >= self.max_daily_losses_per_market:
-                    rem_midnight = get_seconds_until_kst_midnight()
-                    duration = min(self.daily_loss_cooldown, rem_midnight)
-                    expire_at = now + duration
-                    self._records[m_key] = {
-                        "expire_at": expire_at,
-                        "exit_type": f"DAILY_LOSS_LIMIT({loss_cnt}회)",
-                        "exit_price": float(exit_price),
-                        "timestamp": now,
-                    }
-                    self._save()
-                    logger.warning(
-                        f"🛑 [{market}] 당일 손절 {loss_cnt}회 누적! {duration/3600:.1f}시간({duration/60:.0f}분) 동안 해당 종목 매수 쿨다운 적용{price_str} (자정까지 {rem_midnight/3600:.1f}시간 남음)"
-                    )
-                    return
-
-                duration = self.default_sl_cooldown
-                expire_at = now + duration
-                self._records[m_key] = {
-                    "expire_at": expire_at,
-                    "exit_type": exit_type,
-                    "exit_price": float(exit_price),
-                    "timestamp": now,
-                }
-                self._save()
-                logger.info(
-                    f"⏳ [{market}] {exit_type} 발생으로 {duration/60:.0f}분간 재진입 쿨다운 적용{price_str} (당일 손절 {loss_cnt}회)"
-                )
+            if event_key and event_key in self._confirmed_exits:
                 return
 
-            etype_upper = exit_type.upper()
-            if "NEW_LISTING" in etype_upper:
+            # 손절 카운트와 적용 키를 한 번의 원자 저장으로 확정한다.
+            previous_count = self._daily_loss_counts.get(m_key)
+            previous_record = self._records.get(m_key)
+            if is_stop_loss_exit(exit_type):
+                duration = self.default_sl_cooldown
+                if event_day == self._daily_loss_date:
+                    count = (previous_count or 0) + 1
+                    self._daily_loss_counts[m_key] = count
+                    if count >= self.max_daily_losses_per_market:
+                        midnight = (event_dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+                        duration = min(self.daily_loss_cooldown, (midnight - event_dt).total_seconds())
+                        exit_type = f"DAILY_LOSS_LIMIT({count}회)"
+            elif "NEW_LISTING" in exit_type.upper():
                 duration = StrategyPolicy.NEW_LISTING_REENTRY_COOLDOWN_SEC
-            elif "TIME" in etype_upper:
+            elif "TIME" in exit_type.upper():
                 duration = self.default_time_stop_cooldown
             else:
                 duration = self.default_tp_cooldown
 
-            expire_at = now + duration
-            self._records[m_key] = {
-                "expire_at": expire_at,
-                "exit_type": exit_type,
-                "exit_price": float(exit_price),
-                "timestamp": now,
-            }
-            self._save()
-            logger.info(f"⏳ [{market}] {exit_type} 발생으로 {duration/60:.0f}분간 재진입 쿨다운 적용{price_str} (영속 저장)")
+            if previous_record is None or now >= previous_record["timestamp"]:
+                self._records[m_key] = {
+                    "expire_at": now + duration,
+                    "exit_type": exit_type,
+                    "exit_price": float(exit_price),
+                    "timestamp": now,
+                }
+            if event_key:
+                self._confirmed_exits[event_key] = now
+            try:
+                self._save(strict=bool(event_key))
+            except OSError:
+                self._confirmed_exits.pop(event_key, None)
+                if previous_count is None:
+                    self._daily_loss_counts.pop(m_key, None)
+                else:
+                    self._daily_loss_counts[m_key] = previous_count
+                if previous_record is None:
+                    self._records.pop(m_key, None)
+                else:
+                    self._records[m_key] = previous_record
+                raise
 
     def is_in_cooldown(self, market: str) -> tuple[bool, float]:
         now = time.time()

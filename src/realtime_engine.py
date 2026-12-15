@@ -15,7 +15,7 @@ from order_safety import (
 )
 from position_guard import is_exit_allowed
 from risk_manager import DailyRiskManager, TrailingStopTracker, get_kst_now_str
-from strategy_engine import StrategyPolicy, is_major_market
+from strategy_engine import StrategyPolicy, calculate_position_stop, is_major_market
 from telegram_alert import TelegramAlert
 from trade_memory import TradeMemoryManager
 
@@ -252,6 +252,12 @@ class RealtimeRiskEngine:
                     order_age = 0
 
                 if 60 <= order_age <= 300:
+                    # 원래 계획가가 없는 과거 주문은 상한을 알 수 없어 자동 정정하지 않는다.
+                    original = self.order_journal.get_order_by_uuid(order_uuid)
+                    snapshot = (original or {}).get("entry_strategy_snapshot") or {}
+                    planned_price = float(snapshot.get("planned_entry_price") or 0.0)
+                    if planned_price <= 0:
+                        continue
                     current_price = float(exchange.get_current_price(market))
                     if current_price > order_price and current_price <= order_price * 1.008:
                         if hasattr(exchange, "adjust_price_to_tick") and callable(getattr(exchange, "adjust_price_to_tick")):
@@ -264,6 +270,9 @@ class RealtimeRiskEngine:
                             new_price = float(exchange.round_price_to_tick(current_price))
                         else:
                             new_price = current_price
+                        if new_price > planned_price:
+                            logger.info("[%s] 계획 진입가 초과로 매수 호가 정정을 보류합니다.", market)
+                            continue
                         logger.info(
                             f"🎛️ [스마트 호가 재정정] {market} 봇 지정가({order_price:,.2f}원) ➜ 최신 체결가({new_price:,.2f}원)로 자동 정정"
                         )
@@ -291,6 +300,8 @@ class RealtimeRiskEngine:
                             ord_type="limit",
                             # 재호가도 제출 직전 최신가 확인 경계를 통과하게 한다.
                             expected_price=new_price,
+                            entry_strategy_snapshot=snapshot,
+                            position_id=(original or {}).get("position_id"),
                             exchange_name=self._resolve_exchange_name(exchange),
                         )
                         requoted_count += 1
@@ -336,25 +347,19 @@ class RealtimeRiskEngine:
                     time.sleep(0.05 * (attempt + 1))
                     remote = exchange.get_order(order_uuid)
                     if isinstance(remote, dict):
-                        raw_state = str(remote.get("state") or remote.get("status") or "").lower()
-                        remote_exec_vol = float(remote.get("executed_volume", 0.0) or 0.0)
-                        remote_fee = float(remote.get("paid_fee", 0.0) or 0.0)
-                        rem_vol = float(remote.get("remaining_volume", 0.0) or 0.0)
-                        trades = remote.get("trades", [])
-                        if trades:
-                            total_funds = sum(float(t.get("price", 0.0)) * float(t.get("volume", 0.0)) for t in trades)
-                            total_v = sum(float(t.get("volume", 0.0)) for t in trades)
-                            if total_v > 0:
-                                exec_price = total_funds / total_v
-                                exec_vol = total_v
-                        elif remote_exec_vol > 0 and float(remote.get("price", 0.0) or 0.0) > 0:
-                            exec_price = float(remote.get("price", 0.0))
-                            exec_vol = remote_exec_vol
-                        if remote_fee > 0:
-                            paid_fee = remote_fee
-
-                        if exec_vol > 0:
-                            break
+                        # 즉시 조회와 주기 대사는 동일한 REST 체결 증빙을 사용한다.
+                        local = dict(self.order_journal.get_order_by_client_id(identifier)
+                                     or self.order_journal.get_order_by_uuid(identifier) or {})
+                        local.setdefault("exchange", self._resolve_exchange_name(exchange))
+                        valid, parsed = OrderJournal._parse_and_validate_remote_order(local, remote, {})
+                        if valid:
+                            raw_state = parsed["raw_state"]
+                            exec_price = parsed["avg_p"]
+                            exec_vol = parsed["exec_vol"]
+                            paid_fee = parsed["paid_fee"]
+                            rem_vol = parsed["rem_vol"]
+                            if exec_vol > 0:
+                                break
                 except Exception as e:
                     logger.debug(f"[{market}] 청산 주문 즉시 조회 예외: {e}")
 
@@ -385,6 +390,7 @@ class RealtimeRiskEngine:
             korean_name=korean_name,
             timestamp_str=now_str,
             expected_price=fallback_price,
+            rest_confirmed=True,
         )
 
         pnl_krw = float(fill_res.get("pnl_krw", 0.0) or 0.0)
@@ -473,20 +479,10 @@ class RealtimeRiskEngine:
             is_new_listing = getattr(self.trailing_tracker, "is_new_listing_position", lambda m: False)(market)
             is_major = is_major_market(market)
 
-            raw_stop_loss = float(strat.get("STOP_LOSS", 0.0) or strat.get("stop_loss", 0.0))
             # 진입 직후 털림 방지: 손절선은 평단가 대비 레짐/전략별 기본 손절 이하로 안전 마진 보장
-            if is_swing:
-                base_sl_pct = StrategyPolicy.SWING_STOP_LOSS_PCT
-            elif is_new_listing:
-                base_sl_pct = StrategyPolicy.NEW_LISTING_STOP_LOSS_PCT
-            elif is_bull_regime:
-                base_sl_pct = StrategyPolicy.BULL_STOP_LOSS_PCT
-            else:
-                base_sl_pct = StrategyPolicy.STOP_LOSS_PCT
-
-            base_stop_loss = avg_buy_price * (1.0 - base_sl_pct)
-            effective_stop_loss = raw_stop_loss if raw_stop_loss > 0 else base_stop_loss
-            effective_stop_loss = min(effective_stop_loss, base_stop_loss)
+            base_stop_loss = calculate_position_stop(avg_buy_price, is_swing, is_new_listing, is_bull_regime)
+            # 신규 진입 분석의 임시 가격을 기존 포지션 손절선으로 재사용하지 않는다.
+            effective_stop_loss = base_stop_loss
 
             # 🛡️ [수익 보존 브레이크이븐]: 1차 분할 익절 완료 또는 고점 +1.8% 도달 시 손절선 락인 (스윙알트 +1.5%, 스윙메이저 +0.5%, 단타 +0.3%)
             if self.trailing_tracker.is_breakeven_active(market, avg_buy_price=avg_buy_price):
@@ -548,7 +544,7 @@ class RealtimeRiskEngine:
                 try:
                     stop_type = "절대 하드스탑(Hard-Stop)" if is_hard_stop else "손절"
                     logger.warning(
-                        f"⚡ [실시간 웹소켓 {stop_type} 발동] {korean_name}({market}) 현재가({current_price:,.2f}원) <= 기준선({hard_stop_price if is_hard_stop else effective_stop_loss:,.2f}원). 즉시 시장가 매도!"
+                        f"⚡ [실시간 웹소켓 {stop_type} 발동] {korean_name}({market}) 현재가({current_price:,.8f}원) <= 기준선({hard_stop_price if is_hard_stop else effective_stop_loss:,.8f}원). 즉시 시장가 매도!"
                     )
                     self.cancel_bot_open_orders(market)
 

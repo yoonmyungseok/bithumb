@@ -487,7 +487,8 @@ class DatabaseManager:
         order_type = str(order.get("ord_type", order.get("order_type", "limit")))
         price = float(order.get("price", 0.0) or 0.0)
         volume = float(order.get("volume", 0.0) or 0.0)
-        state = str(order.get("state", "wait")).lower()
+        # 내부 저널의 status를 보존한다. 상태가 없다고 미체결로 단정하지 않는다.
+        state = str(order.get("status") or order.get("state") or "unknown").lower()
         filled_volume = float(order.get("executed_volume", order.get("filled_volume", 0.0)) or 0.0)
         executed_funds = float(order.get("executed_funds", order.get("funds", 0.0)) or 0.0)
         fee = float(order.get("paid_fee", order.get("fee", 0.0)) or 0.0)

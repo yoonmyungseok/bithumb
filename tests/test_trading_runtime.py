@@ -1045,7 +1045,7 @@ class UpbitMarketLoopSnapshotBudgetTests(unittest.TestCase):
             logger=__import__("logging").getLogger("test_upbit_perf"),
             orchestrator=orchestrator,
             create_exchange_client=lambda: exchange,
-            order_journal=types.SimpleNamespace(is_entry_ready=lambda: True),
+            order_journal=types.SimpleNamespace(is_entry_ready=lambda *_args: True),
             fill_processor=object(),
             trailing_tracker=types.SimpleNamespace(
                 reconcile_markets=lambda held_markets: 0,
@@ -1161,7 +1161,7 @@ class UpbitMarketLoopSnapshotBudgetTests(unittest.TestCase):
             orchestrator=orchestrator,
             create_exchange_client=lambda: exchange,
             order_journal=types.SimpleNamespace(
-                is_entry_ready=lambda: True,
+                is_entry_ready=lambda *_args: True,
                 has_active_exit_order=lambda _m: False,
                 orders=[],
             ),

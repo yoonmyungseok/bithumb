@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
 import uuid
+from decimal import Decimal
 from typing import Any
 
 from db_manager import get_db_manager, get_exchange_db_path
@@ -145,7 +147,8 @@ class OrderJournal:
         cutoff = len(self.orders) - 500
         preserved_older = [
             o for o in self.orders[:cutoff]
-            if o.get("status") in unresolved_statuses or str(o.get("market", "")).upper() in active_markets
+            if o.get("status") in unresolved_statuses or o.get("accounting_blocked")
+            or str(o.get("market", "")).upper() in active_markets
         ]
         return preserved_older + self.orders[cutoff:]
 
@@ -224,6 +227,35 @@ class OrderJournal:
 
         return True
 
+    def get_fill_cost_checkpoint(self, market: str, position_id: str) -> dict[str, Any] | None:
+        """같은 시장과 명시적 포지션의 마지막 회계 체크포인트를 돌려준다."""
+        with self._lock:
+            return max(
+                (o for o in self.orders if o.get("market") == market
+                 and o.get("position_id") == position_id and o.get("fill_cost_state")),
+                key=lambda o: o["fill_cost_revision"], default=None,
+            )
+
+    def _resolve_exit_position(self, market: str, position_id: str | None) -> str | None:
+        if position_id and position_id != market:
+            return position_id
+        # 시장명은 회계 포지션 ID가 아니다. 현재 저널에 증빙된 잔고와 전체
+        # 확정 순수량이 일치하고 활성 원가 장부가 하나일 때만 의도를 연결한다.
+        positions = {o["position_id"] for o in self.orders
+                     if o.get("market") == market and o.get("fill_cost_state")}
+        active = [self.get_fill_cost_checkpoint(market, pid) for pid in positions]
+        active = [o for o in active if Decimal(o["fill_cost_state"]["volume"]) > 0]
+        if len(active) != 1:
+            return position_id
+        confirmed_net = sum(
+            Decimal(str(o.get("processed_executed_volume", 0) or 0))
+            * (1 if str(o.get("side", "")).lower() in ("bid", "buy") else -1)
+            for o in self.orders if o.get("market") == market
+        )
+        if confirmed_net == Decimal(active[0]["fill_cost_state"]["volume"]):
+            return active[0]["position_id"]
+        return position_id
+
     def record_intent(
         self,
         market: str,
@@ -240,6 +272,8 @@ class OrderJournal:
     ) -> str:
         client_order_id = f"bot-{int(time.time() * 1000)}-{uuid.uuid4().hex[:10]}"
         with self._lock:
+            if side.lower() in ("ask", "sell"):
+                position_id = self._resolve_exit_position(market, position_id)
             self.orders.append({
                 "client_order_id": client_order_id,
                 "position_id": position_id or client_order_id,
@@ -285,10 +319,19 @@ class OrderJournal:
                     if curr_status in terminal_states and status not in terminal_states:
                         logger.debug("상태 역행 방지: %s -> %s (무시됨)", curr_status, status)
                         return
+                    previous = dict(order)
                     order["status"] = status
                     order["updated_at"] = time.time()
                     order.update(fields)
-                    self._save()
+                    try:
+                        if not self._save():
+                            raise RuntimeError("주문 저널 저장 확인에 실패했습니다")
+                    except Exception:
+                        # 처리량이 메모리에서만 전진하면 다음 대사에서 체결이 유실된다.
+                        order.clear()
+                        order.update(previous)
+                        self.reconciliation_state = "PENDING"
+                        raise
                     return
 
     def get_recent_orders(self, limit: int = 10) -> list[dict[str, Any]]:
@@ -341,20 +384,23 @@ class OrderJournal:
                     return dict(order)
         return None
 
-    def get_entry_order_for_exit(self, order: dict[str, Any]) -> dict[str, Any] | None:
-        """매도 주문에 연결된 최신 실제 매수 주문을 찾아 진입 메타데이터를 복원한다."""
+    def get_entry_order_for_exit(self, order: dict[str, Any], *, exact: bool = False) -> dict[str, Any] | None:
+        """확정 진입 메타데이터의 명시적 포지션 연결을 우선한다."""
         market = order.get("market")
         position_id = order.get("position_id")
+        legacy_entry = None
         with self._lock:
             for candidate in reversed(self.orders):
-                if str(candidate.get("side", "")).lower() not in ("bid", "buy"):
+                if (str(candidate.get("side", "")).lower() not in ("bid", "buy")
+                    or candidate.get("market") != market
+                    or float(candidate.get("processed_executed_volume", candidate.get("executed_volume", 0)) or 0) <= 0
+                ):
                     continue
                 if position_id and candidate.get("position_id") == position_id:
                     return dict(candidate)
-                # 구 스키마의 market 기반 position_id도 재시작 후 읽을 수 있게 최후에만 호환한다.
-                if candidate.get("market") == market and float(candidate.get("executed_volume", 0.0) or 0.0) > 0:
-                    return dict(candidate)
-        return None
+                if legacy_entry is None and not exact:
+                    legacy_entry = dict(candidate)
+        return legacy_entry
 
     def get_latest_confirmed_entry_volume(self, market: str) -> float:
         """해당 거래소 저널에서 최근 포지션의 최초 확정 매수 누적 수량을 반환한다."""
@@ -397,7 +443,7 @@ class OrderJournal:
         with self._lock:
             return any(
                 order.get("market") == market
-                and order.get("status") in _ENTRY_BLOCKING_ORDER_STATUSES
+                and (order.get("status") in _ENTRY_BLOCKING_ORDER_STATUSES or order.get("accounting_blocked") or order.get("pending_confirmed_fill"))
                 for order in self.orders
             )
 
@@ -451,30 +497,38 @@ class OrderJournal:
         """거래소 REST 주문 응답을 파싱하고 체결 수량·잔량·평균가 모순 여부를 검증한다."""
         raw_state = str(remote.get("state") or remote.get("status") or "").lower()
         state = state_map.get(raw_state, local.get("status"))
-        exec_vol = float(remote.get("executed_volume", 0.0) or 0.0)
-        rem_vol = float(remote.get("remaining_volume", 0.0) or 0.0)
-        paid_fee = float(remote.get("paid_fee", 0.0) or 0.0)
-        trades = remote.get("trades", [])
-        avg_p = 0.0
-        if trades:
-            total_funds = sum(float(t.get("price", 0.0)) * float(t.get("volume", 0.0)) for t in trades)
-            total_v = sum(float(t.get("volume", 0.0)) for t in trades)
-            avg_p = (total_funds / total_v) if total_v > 0 else 0.0
-        elif exec_vol > 0 and float(remote.get("price", 0.0) or 0.0) > 0:
-            avg_p = float(remote.get("price", 0.0))
-        elif float(local.get("price", 0.0) or 0.0) > 0:
-            avg_p = float(local.get("price", 0.0))
+        trades = remote.get("trades") or []
+        strict_upbit = str(local.get("exchange", "")).lower() == "upbit"
+        try:
+            exec_vol = float(remote.get("executed_volume", 0.0) or 0.0)
+            rem_vol = float(remote.get("remaining_volume", 0.0) or 0.0)
+            paid_fee = float(remote.get("paid_fee", 0.0) or 0.0)
+            requested = float(local.get("requested_volume", 0.0) or 0.0)
+            parts = [(float(t.get("price", 0.0)), float(t.get("volume", 0.0))) for t in trades]
+            total_v = math.fsum(volume for _, volume in parts)
+            total_funds = math.fsum(price * volume for price, volume in parts)
+            if total_v > 0:
+                avg_p = total_funds / total_v
+            elif strict_upbit and exec_vol > 0:
+                # 주문 가격에는 실제 체결 가격이 보장되지 않는다.
+                avg_p = float(remote.get("avg_price", 0.0) or 0.0)
+            else:
+                avg_p = float(remote.get("price") or local.get("price") or 0.0)
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            return False, {"raw_state": raw_state, "state": state, "exec_vol": 0.0, "rem_vol": 0.0,
+                           "paid_fee": 0.0, "trades": [], "avg_p": 0.0}
 
-        requested = float(local.get("requested_volume", 0.0) or 0.0)
         tolerance = max(1e-8, requested * 1e-6)
         invalid_fill = (
             not remote
+            or not all(math.isfinite(v) and v >= 0 for v in (exec_vol, rem_vol, avg_p, paid_fee))
             or (not raw_state and exec_vol == 0.0 and rem_vol == 0.0)
-            or exec_vol < 0
-            or rem_vol < 0
             or (requested > 0 and exec_vol > requested + tolerance)
             or (requested > 0 and exec_vol + rem_vol > requested + tolerance)
             or (exec_vol > 0 and avg_p <= 0)
+            or (strict_upbit and exec_vol > 0 and remote.get("paid_fee") in (None, ""))
+            or (parts and (abs(total_v - exec_vol) > 1e-8
+                           or any(not (p > 0 and v > 0) for p, v in parts)))
             or (raw_state == "done" and rem_vol > tolerance)
         )
         return not invalid_fill, {
@@ -535,7 +589,9 @@ class OrderJournal:
             if not isinstance(remote, dict):
                 continue
 
-            valid_fill, parsed = self._parse_and_validate_remote_order(local, remote, state_map)
+            valid_fill, parsed = self._parse_and_validate_remote_order(
+                {**local, "exchange": local.get("exchange") or self.exchange_scope}, remote, state_map,
+            )
             raw_state = parsed["raw_state"]
             state = parsed["state"]
             exec_vol = parsed["exec_vol"]
@@ -555,7 +611,7 @@ class OrderJournal:
                 continue
 
             if fill_processor:
-                fill_processor.process_order_fill(
+                fill_result = fill_processor.process_order_fill(
                     order_identifier=local["client_order_id"],
                     status=state,
                     executed_volume=exec_vol,
@@ -564,7 +620,11 @@ class OrderJournal:
                     remaining_volume=rem_vol,
                     exchange_uuid=remote.get("uuid") or remote.get("order_id", exchange_uuid),
                     exchange_state=raw_state,
+                    rest_confirmed=True,
                 )
+                if isinstance(fill_result, dict) and fill_result.get("status") == OrderStatus.RECONCILIATION_PENDING:
+                    self._last_reconcile_failed_count += 1
+                    continue
                 updated += 1
             else:
                 self.mark(
@@ -641,7 +701,9 @@ class OrderJournal:
         if not isinstance(remote, dict):
             return False
 
-        valid_fill, parsed = self._parse_and_validate_remote_order(local, remote, state_map)
+        valid_fill, parsed = self._parse_and_validate_remote_order(
+                {**local, "exchange": local.get("exchange") or self.exchange_scope}, remote, state_map,
+            )
         raw_state = parsed["raw_state"]
         state = parsed["state"]
         exec_vol = parsed["exec_vol"]
@@ -661,7 +723,7 @@ class OrderJournal:
             return False
 
         if fill_processor:
-            fill_processor.process_order_fill(
+            fill_result = fill_processor.process_order_fill(
                 order_identifier=client_order_id,
                 status=state,
                 executed_volume=exec_vol,
@@ -670,7 +732,11 @@ class OrderJournal:
                 remaining_volume=rem_vol,
                 exchange_uuid=remote.get("uuid") or remote.get("order_id", exchange_uuid),
                 exchange_state=raw_state,
+                rest_confirmed=True,
             )
+            if isinstance(fill_result, dict) and fill_result.get("status") == OrderStatus.RECONCILIATION_PENDING:
+                self.suspend_entry_for_reconciliation("ack_single_reconcile_fill_pending")
+                return False
         else:
             self.mark(
                 client_order_id,
@@ -742,7 +808,7 @@ class OrderJournal:
         """체결 대사·UNKNOWN 등으로 신규 BUY를 막아야 하는 주문이 있는지 확인한다."""
         with self._lock:
             return any(
-                order.get("status") in _ENTRY_BLOCKING_ORDER_STATUSES
+                (order.get("status") in _ENTRY_BLOCKING_ORDER_STATUSES or order.get("accounting_blocked") or order.get("pending_confirmed_fill"))
                 for order in self.orders
             )
 
@@ -781,7 +847,7 @@ class OrderJournal:
             return sorted({
                 str(order.get("market", "")).upper()
                 for order in self.orders
-                if order.get("market") and order.get("status") in _ENTRY_BLOCKING_ORDER_STATUSES
+                if order.get("market") and (order.get("status") in _ENTRY_BLOCKING_ORDER_STATUSES or order.get("accounting_blocked") or order.get("pending_confirmed_fill"))
             })
 
     def suspend_entry_for_reconciliation(self, reason: str) -> None:

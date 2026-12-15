@@ -222,6 +222,32 @@ class RiskGuard:
         return (False, "총 투자 비중 한도 초과") if projected_exposure > self.max_total_exposure_pct else (True, "OK")
 
 
+def estimate_cost_adjusted_reward_risk(
+    entry_price: float, target_price: float, stop_price: float,
+    fee_rate: float, slippage_rate: float,
+) -> float | None:
+    """가정된 편도 비용을 반영한 손익비이며 실제 체결이나 수익을 보장하지 않는다."""
+    import math
+
+    try:
+        entry_price, target_price, stop_price, fee_rate, slippage_rate = (
+            float(value) for value in (entry_price, target_price, stop_price, fee_rate, slippage_rate)
+        )
+    except (ValueError, TypeError):
+        return None
+    if not all(math.isfinite(value) for value in (entry_price, target_price, stop_price, fee_rate, slippage_rate)):
+        return None
+    if not (0 < stop_price < entry_price < target_price and 0 <= fee_rate < 1 and 0 <= slippage_rate < 1):
+        return None
+    # 지정가 진입은 주문가에 매수 수수료만 가정하고, 양쪽 청산은 불리한 슬리피지를 가정한다.
+    cost = entry_price * (1 + fee_rate)
+    target_proceeds = target_price * (1 - slippage_rate) * (1 - fee_rate)
+    stop_proceeds = stop_price * (1 - slippage_rate) * (1 - fee_rate)
+    reward = target_proceeds - cost
+    risk = cost - stop_proceeds
+    return reward / risk if risk > 0 else None
+
+
 def calculate_risk_position_size(
     total_equity: float,
     entry_price: float,

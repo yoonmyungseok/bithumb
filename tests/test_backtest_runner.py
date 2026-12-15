@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import os
 import sys
 import threading
@@ -66,6 +67,36 @@ class BacktestRunnerTests(unittest.TestCase):
         self.assertIn("delta", final_status)
         # 시뮬레이션 종료 후 전역 StrategyPolicy 값이 반드시 원복되어야 한다.
         self.assertEqual(StrategyPolicy.TRAILING_START_PCT, orig_trailing_start)
+
+    def test_swing_job_calls_portfolio_with_confirmed_bars(self):
+        """대시보드 작업 옵션이 비교 양쪽의 스윙 실행에 전달되는지 검증한다."""
+        class TimestampedApi(FakeBacktestApi):
+            def get_candles(self, unit=5, count=200, market="KRW-BTC", to=None):
+                if to:
+                    return []
+                bars = super().get_candles(unit, 40, market)
+                start = datetime(2020, 1, 1, tzinfo=timezone.utc)
+                for i, row in enumerate(bars):
+                    row["candle_date_time_utc"] = (start - timedelta(minutes=5*i)).isoformat()
+                return bars
+
+        runner = BacktestRunner(api_factory=lambda exchange: TimestampedApi())
+        with patch("backtest_runner.QuantBacktester.run_portfolio_backtest",
+                   return_value={"candles_tested": 15, "total_return_pct": -0.65}) as run:
+            job = runner.start_comparison_job(days=1, markets=["KRW-BTC", "KRW-ETH"], entry_type="SWING")
+            for _ in range(50):
+                status = runner.get_job_status(job["job_id"])
+                if status["status"] in {"done", "error"}:
+                    break
+                time.sleep(0.02)
+        self.assertEqual(status["status"], "done", status)
+        self.assertEqual(status["entry_type"], "SWING")
+        self.assertEqual(status["candles_tested"], 15)
+        self.assertEqual(status["baseline"]["return_pct"], -0.65)
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["entry_type"], "SWING")
+            self.assertEqual(len(call.kwargs["btc_candles"]), 40)
 
     def test_concurrent_job_is_rejected_with_busy(self):
         runner = BacktestRunner(api_factory=lambda ex: FakeBacktestApi())

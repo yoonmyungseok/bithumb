@@ -243,6 +243,7 @@ class UnifiedDashboardServer:
             exchange=ex,
             current_params=current_params,
             candidate_params=candidate_params,
+            entry_type=payload.get("entry_type", "CONFIRMED"),
             days=days,
             markets=markets,
         )

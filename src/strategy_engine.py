@@ -788,6 +788,19 @@ class StrategyPolicy:
     NIGHT_TRADE_VALUE_MULTIPLIER: float = 1.5     # 심야 최소 거래대금 1.5배 상향
 
 
+def calculate_position_stop(avg_price: float, is_swing: bool, is_new_listing: bool, is_bull: bool) -> float:
+    """확정 평단과 전략에 따른 공통 기본 손절선을 계산한다."""
+    if is_swing:
+        pct = StrategyPolicy.SWING_STOP_LOSS_PCT
+    elif is_new_listing:
+        pct = StrategyPolicy.NEW_LISTING_STOP_LOSS_PCT
+    elif is_bull:
+        pct = StrategyPolicy.BULL_STOP_LOSS_PCT
+    else:
+        pct = StrategyPolicy.STOP_LOSS_PCT
+    return avg_price * (1.0 - pct)
+
+
 def get_alpha_buy_threshold(btc_regime: str = "NORMAL", is_night: bool | None = None) -> int:
     """BTC 레짐과 심야 여부에 따른 신규 진입 알파 기준을 단일 기준으로 반환한다."""
     regime_upper = str(btc_regime or "NORMAL").upper()

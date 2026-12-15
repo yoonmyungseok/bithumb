@@ -83,13 +83,15 @@ class RiskOffLossReentryGuard:
         self._records = records
         self._prune_expired_locked()
 
-    def _save(self) -> None:
+    def _save(self, *, strict: bool = False) -> None:
         try:
             write_json_atomically(
                 self.state_file,
                 {"schema_version": 2, "markets": self._records},
             )
         except OSError as exc:
+            if strict:
+                raise
             logger.warning("손실 재진입 차단 상태 저장 실패: %s", exc)
 
     def _prune_expired_locked(self) -> None:
@@ -110,6 +112,7 @@ class RiskOffLossReentryGuard:
         exit_reason: str,
         net_pnl_krw: float,
         exit_ts: float | None = None,
+        event_key: str | None = None,
     ) -> None:
         """확정 매도 체결 증가분의 손실 청산만 기록한다."""
         ex_norm = str(exchange or "").strip().lower()
@@ -122,7 +125,14 @@ class RiskOffLossReentryGuard:
         m_key = market.upper()
         with self._lock:
             self._prune_expired_locked()
+            if event_key and kst_date != get_kst_date_str():
+                return
             prev_rec = self._records.get(m_key, {})
+            keys = list(prev_rec.get("event_keys", []))
+            if event_key and event_key in keys:
+                return
+            if event_key:
+                keys.append(event_key)
             prev_date = str(prev_rec.get("kst_date", ""))
             current_count = int(prev_rec.get("loss_count", 0) or 0) if prev_date == kst_date else 0
             new_count = current_count + 1
@@ -134,8 +144,16 @@ class RiskOffLossReentryGuard:
                 "confirmed_net_pnl_krw": float(net_pnl_krw),
                 "exchange": ex_norm,
                 "loss_count": new_count,
+                "event_keys": keys,
             }
-            self._save()
+            try:
+                self._save(strict=bool(event_key))
+            except OSError:
+                if prev_rec:
+                    self._records[m_key] = prev_rec
+                else:
+                    self._records.pop(m_key, None)
+                raise
         logger.info(
             "[%s] 당일 손실 재진입 차단 기록 (거래소=%s, 사유=%s, 순손익=%+.0f원, 당일손실횟수=%d회, KST %s)",
             market,

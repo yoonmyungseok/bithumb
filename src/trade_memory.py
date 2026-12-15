@@ -109,7 +109,7 @@ class TradeMemoryManager:
             self._load_memory()
             return list(reversed(self.trades[-limit:]))
 
-    def _save_memory(self):
+    def _save_memory(self, *, strict: bool = False):
         with self._lock:
             try:
                 write_json_atomically(self.memory_file, {
@@ -118,6 +118,8 @@ class TradeMemoryManager:
                     "completed_trades": self.trades[-50:],
                 })
             except OSError as e:
+                if strict:
+                    raise
                 logger.warning(f"매매 메모리 저장 실패: {e}")
 
     def record_completed_trade(
@@ -190,7 +192,21 @@ class TradeMemoryManager:
         }
         trade_item.update(extra_fields)
         target_tid = str(trade_item.get("trade_id", "")).strip()
+        # 같은 확정 체결의 재처리는 JSON과 SQLite 양쪽을 독립적으로 복구한다.
+        confirmed_fill = target_tid.startswith("fill-")
         with self._lock:
+            if confirmed_fill:
+                existing = next((t for t in self.trades if t.get("trade_id") == target_tid), None)
+                if existing is None:
+                    self.trades.append(trade_item)
+                    try:
+                        self._save_memory(strict=True)
+                    except OSError:
+                        self.trades.pop()
+                        raise
+                # JSON 기록 직후 중단되었더라도 SQLite까지 반영될 때까지 예외를 전달한다.
+                self.db.insert_trade(exchange, existing if existing is not None else trade_item)
+                return
             if target_tid:
                 for existing in self.trades:
                     if str(existing.get("trade_id", "")).strip() == target_tid:

@@ -3661,7 +3661,19 @@ import {
       makeCard('변경안', cand, false),
       makeCard('차이 (변경안 - 현재)', delta, true),
     );
-    box.append(head, grid);
+    const assumptions = document.createElement('p');
+    assumptions.className = 'text-slate-400';
+    const modeLabel = data.entry_type === 'SWING' ? '스윙' : '확정봉';
+    // 요청 기간과 실제 평가 범위가 다를 수 있으므로 사용한 봉 수를 표시한다.
+    assumptions.textContent = `${modeLabel} · 평가 ${Number(data.candles_tested || 0)}봉 · 편도 수수료 ${(Number(data.fee_rate || 0) * 100).toFixed(2)}% · 편도 슬리피지 ${(Number(data.slippage_rate || 0) * 100).toFixed(2)}% · 과거 AI 판단·실시간 호가 미재현`;
+    box.append(head, assumptions);
+    if (data.period_start && data.period_end) {
+      const period = document.createElement('p');
+      period.className = 'text-slate-400';
+      period.textContent = `UTC ${data.period_start} ~ ${data.period_end} (5분봉 시작 시각)`;
+      box.append(period);
+    }
+    box.append(grid);
   }
 
   window.runConfigBacktest = async function () {
@@ -3698,6 +3710,7 @@ import {
           days: 7,
           current_params: currentParams,
           candidate_params: candidateParams,
+          entry_type: document.getElementById('cfg-backtest-strategy')?.value || 'CONFIRMED',
         }),
       });
 

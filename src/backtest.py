@@ -1,6 +1,7 @@
 import argparse
 import logging
 import sys
+from datetime import datetime, timezone
 from typing import Any
 
 from order_safety import calculate_partial_take_profit_volume, calculate_risk_position_size
@@ -11,27 +12,52 @@ from strategy_engine import (
     entry_signal,
     get_time_stop_bars_5m,
     evaluate_swing_trend_entry,
+    evaluate_swing_trend_exit,
     is_major_market,
     select_completed_candles,
 )
 
 
-def synthesize_4h_candles(candles_5m_chronological: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """5분봉(과거->현재) 데이터를 48봉 단위로 합성해 4H 캔들(최신순)을 생성한다."""
-    n = len(candles_5m_chronological)
-    candles_4h = []
-    for i in range(0, n, 48):
-        chunk = candles_5m_chronological[i:i + 48]
-        if len(chunk) < 24:
-            continue
-        candles_4h.append({
+def synthesize_4h_candles(candles_5m_chronological: list[dict[str, Any]], *, hours: int = 4) -> list[dict[str, Any]]:
+    """UTC 4시간 경계의 연속된 5분봉만 사용하며 최신 미완성 봉을 맨 앞에 둔다."""
+    if not candles_5m_chronological:
+        return []
+    interval = hours * 3600
+    buckets: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    try:
+        for candle in candles_5m_chronological:
+            # 시간 정보가 없거나 역순·중복이면 추세 판정을 보수적으로 중단한다.
+            stamp = datetime.fromisoformat(str(candle["candle_date_time_utc"]).replace("Z", "+00:00"))
+            epoch = int(stamp.replace(tzinfo=timezone.utc).timestamp()) if stamp.tzinfo is None else int(stamp.timestamp())
+            if epoch % 300:
+                return []
+            buckets.setdefault(epoch // interval, []).append((epoch, candle))
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return []
+    groups = sorted(buckets.items())
+    last_bucket = groups[-1][0]
+    output = []
+    # 최신 구간에서 과거로 연속된 완전 구간만 사용한다. 누락을 메워 추정하지 않는다.
+    expected_bucket = last_bucket
+    for bucket, pairs in reversed(groups):
+        if bucket != expected_bucket:
+            break
+        times = [t for t, _ in pairs]
+        if times != sorted(set(times)):
+            return []
+        if bucket != last_bucket and times != list(range(bucket * interval, (bucket + 1) * interval, 300)):
+            break
+        chunk = [c for _, c in pairs]
+        output.append({
+            "candle_date_time_utc": datetime.fromtimestamp(bucket * interval, timezone.utc).isoformat(),
             "opening_price": float(chunk[0].get("opening_price", chunk[0].get("trade_price", 0.0))),
             "high_price": max(float(c.get("high_price", c.get("trade_price", 0.0))) for c in chunk),
             "low_price": min(float(c.get("low_price", c.get("trade_price", 0.0))) for c in chunk),
             "trade_price": float(chunk[-1].get("trade_price", 0.0)),
             "candle_acc_trade_volume": sum(float(c.get("candle_acc_trade_volume", 0.0)) for c in chunk),
         })
-    return candles_4h[::-1]
+        expected_bucket -= 1
+    return output
 from upbit_api import UpbitAPI
 
 # 윈도우 cp949 인코딩 표준화
@@ -117,9 +143,15 @@ class QuantBacktester:
 
             # Use oldest candle timestamp in chunk as next 'to' parameter
             oldest = chunk[-1]
-            oldest_ts = oldest.get("candle_date_time_kst") or oldest.get("candle_date_time_utc")
+            oldest_ts = oldest.get("candle_date_time_utc") or oldest.get("candle_date_time_kst")
             if oldest_ts:
-                to_param = oldest_ts.replace("T", " ")
+                # UTC를 명시하여 페이지 경계의 시각이 서버 기본 시간대로 해석되지 않게 한다.
+                if oldest.get("candle_date_time_utc"):
+                    utc = datetime.fromisoformat(oldest_ts)
+                    utc = utc.replace(tzinfo=timezone.utc) if utc.tzinfo is None else utc.astimezone(timezone.utc)
+                    to_param = utc.isoformat()
+                else:
+                    to_param = oldest_ts.replace("T", " ")
             else:
                 break
 
@@ -750,18 +782,46 @@ class QuantBacktester:
         btc_candles: list[dict[str, Any]] | None = None,
         max_positions: int = 3,
         eval_start_idx: int = 25,
+        entry_type: str = "CONFIRMED",
     ) -> dict[str, Any]:
         """다중 마켓 공유 자본·동시 포지션 한도·BTC 레짐을 반영한 포트폴리오 백테스트."""
         valid_markets = {m: c for m, c in market_candles.items() if c}
+        is_swing_mode = str(entry_type).upper() == "SWING"
         if not valid_markets:
             return {}
-        common_len = min(len(c) for c in valid_markets.values())
+        if is_swing_mode:
+            if unit != 5:
+                raise ValueError("스윙 포트폴리오는 5분봉을 사용합니다")
+
+            def index_candles(candles):
+                indexed = {}
+                for candle in reversed(candles):
+                    try:
+                        stamp = datetime.fromisoformat(candle["candle_date_time_utc"])
+                    except (KeyError, TypeError, ValueError) as exc:
+                        raise ValueError("스윙 포트폴리오의 UTC 봉 시각이 유효하지 않습니다") from exc
+                    stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+                    if stamp.second or stamp.microsecond or stamp.minute % unit:
+                        raise ValueError("스윙 포트폴리오의 봉 시각이 분봉 경계와 일치하지 않습니다")
+                    if stamp in indexed or (indexed and stamp <= next(reversed(indexed))):
+                        raise ValueError("스윙 포트폴리오에는 중복 없는 UTC 시간봉이 필요합니다")
+                    indexed[stamp] = candle
+                return indexed
+
+            # 거래가 없었던 시각은 빈 값으로 보존하여 다른 종목의 봉으로 거래하지 않는다.
+            indexed_markets = {market: index_candles(candles) for market, candles in valid_markets.items()}
+            indexed_btc = index_candles(btc_candles or [])
+            timeline = sorted(set().union(indexed_btc, *indexed_markets.values()))
+            sorted_map = {m: [indexed.get(t) for t in timeline] for m, indexed in indexed_markets.items()}
+            sorted_btc = [indexed_btc.get(t) for t in timeline] if indexed_btc else None
+            common_len = len(timeline)
+        else:
+            common_len = min(len(c) for c in valid_markets.values())
+            sorted_map = {m: c[::-1][-common_len:] for m, c in valid_markets.items()}
+            sorted_btc = btc_candles[::-1][-common_len:] if btc_candles and len(btc_candles) >= common_len else None
         start_idx = max(25, eval_start_idx)
         if common_len <= start_idx:
             return {}
-
-        sorted_map = {m: c[::-1][-common_len:] for m, c in valid_markets.items()}
-        sorted_btc = btc_candles[::-1][-common_len:] if btc_candles and len(btc_candles) >= common_len else None
 
         cash = self.initial_capital
         peak_capital = cash
@@ -775,41 +835,172 @@ class QuantBacktester:
         round_trip_positions: list[dict[str, Any]] = []
         equity_curve = [cash]
 
+        last_marks = {}
+        prior_btc_regime = "NORMAL"
         for i in range(start_idx, common_len):
+            opening_marks = dict(last_marks)
+            for market, candles in sorted_map.items():
+                if candles[i] is not None:
+                    opening_marks[market] = float(candles[i].get("opening_price", candles[i]["trade_price"]))
+                    last_marks[market] = float(candles[i]["trade_price"])
             curr_btc_regime = "NORMAL"
+            btc_data_ready = True
             if sorted_btc is not None:
-                btc_desc = sorted_btc[: i + 1][::-1]
-                curr_btc_regime = classify_btc_regime(btc_desc).get("regime", "NORMAL")
+                btc_data_ready = all(c is not None for c in sorted_btc[i - 3:i + 1])
+                if btc_data_ready:
+                    btc_desc = [c for c in sorted_btc[: i + 1][::-1] if c is not None]
+                    if is_swing_mode:
+                        # BTC의 장기 추세에는 진행 중인 시간봉을 전달하지 않는다.
+                        btc_1h = synthesize_4h_candles(btc_desc[::-1], hours=1)[1:]
+                        curr_btc_regime = classify_btc_regime(btc_desc, btc_1h).get("regime", "NORMAL")
+                    else:
+                        curr_btc_regime = classify_btc_regime(btc_desc).get("regime", "NORMAL")
 
-            # 1. 보유 포지션 청산 검사 (손절 -> 분할/전량 익절 -> 샹들리에 -> 타임스탑)
+            # 시가 매수에는 같은 봉에서 나중에 발생한 매도 대금을 쓸 수 없다.
+            # 1. 예약된 익봉 시가 진입 처리 (공유 현금 + 최대 포지션 수 제한)
+            if pending_entries:
+                for cand in sorted(pending_entries, key=lambda x: (-x.get("score", 0.0), x["market"])):
+                    if len(positions) >= max_positions or cash < StrategyPolicy.MIN_ORDER_KRW:
+                        break
+                    if is_swing_mode and len(positions) >= StrategyPolicy.get_regime_swing_cap(cand["btc_regime"]):
+                        continue
+                    m = cand["market"]
+                    if m in positions or i < cooldown_until.get(m, 0):
+                        continue
+                    c_candle = sorted_map[m][i]
+                    if c_candle is None or sorted_map[m][i - 1] is None:
+                        continue
+                    open_price = float(c_candle.get("opening_price", c_candle.get("trade_price", 0.0)))
+                    prior_close = float(sorted_map[m][i - 1].get("trade_price", open_price))
+                    prior_atr = float(cand.get("atr", prior_close * 0.015))
+                    gap_pct = abs(open_price - prior_close) / prior_close if prior_close > 0 else 0.0
+                    max_allowable_gap = 1.5 * (prior_atr / prior_close) if prior_close > 0 else 0.03
+                    if gap_pct > max_allowable_gap:
+                        continue
+
+                    entry_price = open_price * (1.0 + self.slippage_rate)
+                    target_offset = max(entry_price * StrategyPolicy.MIN_TARGET_PCT, prior_atr * StrategyPolicy.ATR_TARGET_MULTIPLIER)
+                    stop_offset = max(entry_price * StrategyPolicy.MIN_STOP_PCT, prior_atr * StrategyPolicy.ATR_STOP_MULTIPLIER)
+                    active_target = entry_price + target_offset
+                    active_stop = entry_price - stop_offset
+                    if is_swing_mode:
+                        active_stop = entry_price * (1.0 - StrategyPolicy.SWING_STOP_LOSS_PCT)
+                        tp1 = StrategyPolicy.SWING_MAJOR_PARTIAL_TP_1_PCT if is_major_market(m) else StrategyPolicy.SWING_PARTIAL_TP_1_PCT
+                        active_target = entry_price * (1.0 + tp1)
+
+                    total_equity = cash + sum(
+                        p["vol"] * opening_marks.get(pm, p["entry_price"])
+                        for pm, p in positions.items()
+                    )
+                    alloc_multiplier = float(cand.get("alloc_multiplier", 1.0) or 1.0)
+                    exposure_room = (max(0.0, total_equity * StrategyPolicy.get_regime_max_exposure(cand["btc_regime"])
+                                         - (total_equity - cash)) if is_swing_mode else cash)
+                    trade_budget = min(
+                        cash, exposure_room,
+                        calculate_risk_position_size(
+                            total_equity=total_equity,
+                            entry_price=entry_price,
+                            stop_loss=active_stop,
+                            risk_fraction=self.risk_fraction,
+                            fee_rate=self.fee_rate,
+                            slippage_rate=self.slippage_rate,
+                            max_position_pct=0.35 * max(0.1, min(1.0, alloc_multiplier)),
+                            min_order_krw=StrategyPolicy.MIN_ORDER_KRW,
+                            strategy_mode="SWING" if is_swing_mode else "SCALP",
+                        ),
+                    )
+                    if trade_budget >= StrategyPolicy.MIN_ORDER_KRW:
+                        vol = trade_budget / (entry_price * (1.0 + self.fee_rate))
+                        cash -= trade_budget
+                        positions[m] = {
+                            "entry_price": entry_price,
+                            "vol": vol,
+                            "original_volume": vol,
+                            "unit_cost": trade_budget / vol,
+                            "tp_stage": 0,
+                            "partial_tp_done": False,
+                            "peak_price": entry_price,
+                            "active_target": active_target,
+                            "active_stop": active_stop,
+                            "bars_held": 0,
+                            "rt": {
+                                "market": m, "entry_idx": i, "entry_price": entry_price,
+                                "trade_budget": trade_budget, "pnl_krw": 0.0,
+                                "btc_regime": cand["btc_regime"], "events": ["BUY"],
+                            },
+                        }
+                        trade_logs.append({
+                            "market": m, "type": "BUY", "price": entry_price,
+                            "target": active_target, "stop": active_stop,
+                            "candle_idx": i, "btc_regime": cand["btc_regime"],
+                        })
+                pending_entries = []
+
+            # 2. 보유 포지션 청산 검사 (손절 -> 분할/전량 익절 -> 샹들리에 -> 타임스탑)
             for m in list(positions.keys()):
                 pos = positions[m]
                 c_candle = sorted_map[m][i]
+                if c_candle is None:
+                    continue
                 open_price = float(c_candle.get("opening_price", c_candle.get("trade_price", 0.0)))
                 cur_price = float(c_candle.get("trade_price", 0.0))
                 high_price = float(c_candle.get("high_price", cur_price))
                 low_price = float(c_candle.get("low_price", cur_price))
-                window_desc = sorted_map[m][: i + 1][::-1]
+                window_desc = [c for c in sorted_map[m][: i + 1][::-1] if c is not None]
 
                 pos["bars_held"] += 1
-                pos["peak_price"] = max(pos["peak_price"], high_price)
+                previous_peak = pos["peak_price"]
+                pos["peak_price"] = max(previous_peak, high_price)
 
-                hit_stop = low_price <= pos["active_stop"]
-                hit_tp = (high_price >= pos["active_target"]) and not pos["partial_tp_done"]
+                # 이전 확정봉까지의 고점으로 만든 트레일링 선만 현재 봉에 적용한다.
+                # 현재 봉에서 손절과 익절이 겹치면 먼저 보호 청산을 적용한다.
+                major = is_major_market(m)
+                swing_start = (StrategyPolicy.SWING_MAJOR_TRAILING_START_PCT if major
+                               else StrategyPolicy.SWING_TRAILING_START_PCT)
+                swing_drop = (StrategyPolicy.SWING_MAJOR_TRAILING_DROP_PCT if major
+                              else StrategyPolicy.SWING_TRAILING_DROP_PCT)
+                # BTC 급락 방어는 직전 확정봉에서 이미 확인된 경우에만 적용한다.
+                macro_defense = prior_btc_regime == "CRASH"
+                if is_swing_mode and macro_defense:
+                    swing_start, swing_drop = 0.008, 0.004
+                be_trigger = 0.018 if major else StrategyPolicy.AUTO_BREAKEVEN_TRIGGER_PCT
+                buffer = (StrategyPolicy.SWING_MAJOR_BREAKEVEN_STOP_PCT if major
+                          else StrategyPolicy.SWING_BREAKEVEN_STOP_PCT)
+                if is_swing_mode and previous_peak >= pos["entry_price"] * (1.0 + be_trigger):
+                    pos["active_stop"] = max(pos["active_stop"], pos["entry_price"] * (1.0 + buffer))
+                swing_trail = 0.0
+                if is_swing_mode and (pos["tp_stage"] or previous_peak >= pos["entry_price"] * (1.0 + swing_start)):
+                    if macro_defense:
+                        buffer = 0.005
+                    swing_trail = max(previous_peak * (1.0 - swing_drop), pos["entry_price"] * (1.0 + buffer))
+                stop_price = max(pos["active_stop"], swing_trail)
+                stop_type = "TRAILING_STOP" if swing_trail > pos["active_stop"] else "STOP_LOSS"
+                hit_stop = low_price <= stop_price
+                stage = pos["tp_stage"] + 1
+                target = pos["active_target"]
+                if is_swing_mode and stage == 2:
+                    tp2 = (StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT if is_major_market(m)
+                           else StrategyPolicy.SWING_PARTIAL_TP_2_PCT)
+                    target = pos["entry_price"] * (1.0 + tp2)
+                hit_tp = high_price >= target and stage <= (2 if is_swing_mode else 1)
 
-                if hit_stop:
-                    exit_p = min(open_price, pos["active_stop"]) * (1.0 - self.slippage_rate)
+                trend_at_open = is_swing_mode and pos.get("trend_exit_pending")
+                if trend_at_open or hit_stop:
+                    if trend_at_open:
+                        stop_type = "SWING_TREND_STOP"
+                    execution_price = open_price if trend_at_open else min(open_price, stop_price)
+                    exit_p = execution_price * (1.0 - self.slippage_rate)
                     proceeds = pos["vol"] * exit_p * (1.0 - self.fee_rate)
-                    loss_krw = proceeds - (pos["vol"] * pos["entry_price"])
+                    loss_krw = proceeds - (pos["vol"] * pos["unit_cost"])
                     loss_pct = ((exit_p - pos["entry_price"]) / pos["entry_price"]) * 100.0
                     cash += proceeds
                     cooldown_until[m] = i + int(StrategyPolicy.COOLDOWN_STOP_LOSS_SEC / 300.0)
                     pos["rt"]["pnl_krw"] += loss_krw
-                    pos["rt"]["events"].append("STOP_LOSS")
+                    pos["rt"]["events"].append(stop_type)
                     pos["rt"]["bars_held"] = pos["bars_held"]
                     round_trip_positions.append(pos["rt"])
                     trade_logs.append({
-                        "market": m, "type": "STOP_LOSS", "price": exit_p,
+                        "market": m, "type": stop_type, "price": exit_p,
                         "pnl_pct": loss_pct, "profit_krw": loss_krw,
                         "candle_idx": i, "bars_held": pos["bars_held"], "btc_regime": curr_btc_regime,
                     })
@@ -818,25 +1009,27 @@ class QuantBacktester:
 
                 if hit_tp:
                     pos["partial_tp_done"] = True
+                    pos["tp_stage"] = stage
                     sell_vol = calculate_partial_take_profit_volume(
-                        is_swing=False,
-                        stage=1,
+                        is_swing=is_swing_mode,
+                        stage=stage,
                         available_volume=pos["vol"],
+                        original_filled_volume=pos["original_volume"],
                         scalp_stage_ratio=StrategyPolicy.PARTIAL_TP_1_RATIO,
-                        current_price=pos["active_target"],
+                        current_price=target,
                         min_order_krw=StrategyPolicy.MIN_ORDER_KRW,
                     )
                     is_full_exit = (pos["vol"] - sell_vol) <= 1e-12
-                    exit_price = pos["active_target"] * (1.0 - self.slippage_rate)
+                    exit_price = target * (1.0 - self.slippage_rate)
                     realized_val = sell_vol * exit_price * (1.0 - self.fee_rate)
-                    realized_profit = realized_val - (sell_vol * pos["entry_price"])
+                    realized_profit = realized_val - (sell_vol * pos["unit_cost"])
                     cash += realized_val
                     pos["vol"] -= sell_vol
                     pnl_pct = ((exit_price - pos["entry_price"]) / pos["entry_price"]) * 100.0
                     pos["rt"]["pnl_krw"] += realized_profit
-                    pos["rt"]["events"].append("PARTIAL_TP")
+                    pos["rt"]["events"].append(f"PARTIAL_TP_{stage}" if is_swing_mode else "PARTIAL_TP")
                     trade_logs.append({
-                        "market": m, "type": "PARTIAL_TP", "price": exit_price,
+                        "market": m, "type": "PARTIAL_TP", "stage": stage, "price": exit_price,
                         "pnl_pct": pnl_pct, "profit_krw": realized_profit,
                         "candle_idx": i, "bars_held": pos["bars_held"], "btc_regime": curr_btc_regime,
                     })
@@ -851,13 +1044,19 @@ class QuantBacktester:
                         pos["entry_price"] * (1.0 + (2.0 * self.fee_rate) + StrategyPolicy.MIN_PROFIT_BUFFER_PCT),
                     )
 
-                if pos["partial_tp_done"] or (cur_price >= pos["entry_price"] * (1.0 + StrategyPolicy.TRAILING_START_PCT)):
+                    # 이번 봉의 익절 이후 새 보호선을 같은 봉의 저가에 소급하지 않는다.
+                    if is_swing_mode:
+                        continue
+
+                if not is_swing_mode and (
+                    pos["partial_tp_done"] or cur_price >= pos["entry_price"] * (1.0 + StrategyPolicy.TRAILING_START_PCT)
+                ):
                     ch_stop = calculate_chandelier_exit(window_desc[1:], period=14, multiplier=StrategyPolicy.ATR_STOP_MULTIPLIER)
                     trail_stop_price = max(ch_stop, pos["entry_price"] * (1.0 + StrategyPolicy.MIN_PROFIT_BUFFER_PCT))
                     if low_price <= trail_stop_price:
-                        exit_p = trail_stop_price * (1.0 - self.slippage_rate)
+                        exit_p = min(open_price, trail_stop_price) * (1.0 - self.slippage_rate)
                         proceeds = pos["vol"] * exit_p * (1.0 - self.fee_rate)
-                        profit_krw = proceeds - (pos["vol"] * pos["entry_price"])
+                        profit_krw = proceeds - (pos["vol"] * pos["unit_cost"])
                         pnl_pct = ((exit_p - pos["entry_price"]) / pos["entry_price"]) * 100.0
                         cash += proceeds
                         cooldown_until[m] = i + int(StrategyPolicy.COOLDOWN_TP_SEC / 300.0)
@@ -876,10 +1075,10 @@ class QuantBacktester:
                 be_pct = StrategyPolicy.TIME_STOP_BREAKEVEN_MIN_PNL_PCT * 100.0
                 cur_unrealized_pct = ((cur_price - pos["entry_price"]) / pos["entry_price"]) * 100.0
                 profit_stop_bars, max_hold_bars = get_time_stop_bars_5m(curr_btc_regime)
-                if (pos["bars_held"] >= profit_stop_bars and cur_unrealized_pct >= be_pct) or (pos["bars_held"] >= max_hold_bars):
+                if not is_swing_mode and ((pos["bars_held"] >= profit_stop_bars and cur_unrealized_pct >= be_pct) or (pos["bars_held"] >= max_hold_bars)):
                     exit_p = cur_price * (1.0 - self.slippage_rate)
                     proceeds = pos["vol"] * exit_p * (1.0 - self.fee_rate)
-                    profit_krw = proceeds - (pos["vol"] * pos["entry_price"])
+                    profit_krw = proceeds - (pos["vol"] * pos["unit_cost"])
                     pnl_pct = ((exit_p - pos["entry_price"]) / pos["entry_price"]) * 100.0
                     cash += proceeds
                     cooldown_until[m] = i + int(StrategyPolicy.COOLDOWN_TIME_STOP_SEC / 300.0)
@@ -894,101 +1093,61 @@ class QuantBacktester:
                     })
                     positions.pop(m)
 
-            # 2. 예약된 익봉 시가 진입 처리 (공유 현금 + 최대 포지션 수 제한)
-            if pending_entries:
-                for cand in sorted(pending_entries, key=lambda x: x.get("score", 0.0), reverse=True):
-                    if len(positions) >= max_positions or cash < StrategyPolicy.MIN_ORDER_KRW:
-                        break
-                    m = cand["market"]
-                    if m in positions or i < cooldown_until.get(m, 0):
-                        continue
-                    c_candle = sorted_map[m][i]
-                    open_price = float(c_candle.get("opening_price", c_candle.get("trade_price", 0.0)))
-                    prior_close = float(sorted_map[m][i - 1].get("trade_price", open_price))
-                    prior_atr = float(cand.get("atr", prior_close * 0.015))
-                    gap_pct = abs(open_price - prior_close) / prior_close if prior_close > 0 else 0.0
-                    max_allowable_gap = 1.5 * (prior_atr / prior_close) if prior_close > 0 else 0.03
-                    if gap_pct > max_allowable_gap:
-                        continue
-
-                    entry_price = open_price * (1.0 + self.slippage_rate)
-                    target_offset = max(entry_price * StrategyPolicy.MIN_TARGET_PCT, prior_atr * StrategyPolicy.ATR_TARGET_MULTIPLIER)
-                    stop_offset = max(entry_price * StrategyPolicy.MIN_STOP_PCT, prior_atr * StrategyPolicy.ATR_STOP_MULTIPLIER)
-                    active_target = entry_price + target_offset
-                    active_stop = entry_price - stop_offset
-
-                    total_equity = cash + sum(
-                        p["vol"] * float(sorted_map[pm][i].get("trade_price", p["entry_price"]))
-                        for pm, p in positions.items()
-                    )
-                    alloc_multiplier = float(cand.get("alloc_multiplier", 1.0) or 1.0)
-                    trade_budget = min(
-                        cash,
-                        calculate_risk_position_size(
-                            total_equity=total_equity,
-                            entry_price=entry_price,
-                            stop_loss=active_stop,
-                            risk_fraction=self.risk_fraction,
-                            fee_rate=self.fee_rate,
-                            slippage_rate=self.slippage_rate,
-                            max_position_pct=0.35 * max(0.1, min(1.0, alloc_multiplier)),
-                            min_order_krw=StrategyPolicy.MIN_ORDER_KRW,
-                        ),
-                    )
-                    if trade_budget >= StrategyPolicy.MIN_ORDER_KRW:
-                        vol = (trade_budget * (1.0 - self.fee_rate)) / entry_price
-                        cash -= trade_budget
-                        positions[m] = {
-                            "entry_price": entry_price,
-                            "vol": vol,
-                            "partial_tp_done": False,
-                            "peak_price": entry_price,
-                            "active_target": active_target,
-                            "active_stop": active_stop,
-                            "bars_held": 0,
-                            "rt": {
-                                "market": m, "entry_idx": i, "entry_price": entry_price,
-                                "trade_budget": trade_budget, "pnl_krw": 0.0,
-                                "btc_regime": curr_btc_regime, "events": ["BUY"],
-                            },
-                        }
-                        trade_logs.append({
-                            "market": m, "type": "BUY", "price": entry_price,
-                            "target": active_target, "stop": active_stop,
-                            "candle_idx": i, "btc_regime": curr_btc_regime,
-                        })
-                pending_entries = []
+            # 종가로 판단한 4시간 추세 이탈은 다음 유효 봉의 시가에 청산한다.
+            if is_swing_mode:
+                for market, position in positions.items():
+                    bars = sorted_map[market]
+                    if bars[i] is not None:
+                        history = [c for c in bars[:i + 1] if c is not None]
+                        trend_exit, _ = evaluate_swing_trend_exit(
+                            synthesize_4h_candles(history), last_marks[market],
+                        )
+                        position["trend_exit_pending"] = trend_exit
+            if btc_data_ready:
+                prior_btc_regime = curr_btc_regime
 
             # 3. 미보유 마켓 신규 진입 신호 평가
             if len(positions) < max_positions and cash >= StrategyPolicy.MIN_ORDER_KRW:
                 next_candidates = []
                 for m, s_candles in sorted_map.items():
-                    if m in positions or i < cooldown_until.get(m, 0):
+                    if m in positions or i < cooldown_until.get(m, 0) or s_candles[i] is None:
                         continue
-                    window_desc = s_candles[: i + 1][::-1]
+                    if is_swing_mode and (not btc_data_ready or curr_btc_regime == "CRASH"):
+                        continue
+                    window_desc = [c for c in s_candles[: i + 1][::-1] if c is not None]
                     completed_window = select_completed_candles(window_desc, minimum_count=25)
                     if not completed_window:
                         continue
-                    candles_1h_synth = synthesize_1h_candles(s_candles[: i + 1])
+                    # 1시간 추세에도 UTC 경계 및 연속성 검사를 적용한다.
+                    candles_1h_synth = (synthesize_4h_candles(window_desc[::-1], hours=1)
+                                         if is_swing_mode else synthesize_1h_candles(window_desc[::-1]))
+                    if is_swing_mode:
+                        four_hour = synthesize_4h_candles(window_desc[::-1])
+                        allowed, _ = evaluate_swing_trend_entry(four_hour, float(s_candles[i].get("trade_price", 0.0)), candles_1h=candles_1h_synth, require_1h=True)
+                        if not allowed:
+                            continue
                     sig = entry_signal(
                         completed_window,
                         candles_1h=candles_1h_synth,
                         btc_regime=curr_btc_regime,
                         market=m,
                         exchange="backtest",
+                        entry_type="SWING" if is_swing_mode else "CONFIRMED",
                     )
                     if sig.get("allow_buy"):
                         next_candidates.append({
                             "market": m,
                             "atr": sig.get("atr", 0.0),
+                            "btc_regime": curr_btc_regime,
                             "score": float(sig.get("score", 0.0) or 0.0),
+                            "alloc_multiplier": sig.get("alloc_multiplier", 1.0),
                         })
                 pending_entries = next_candidates
 
             # 4. 포트폴리오 자산 및 MDD 갱신
             max_concurrent = max(max_concurrent, len(positions))
             cur_equity = cash + sum(
-                p["vol"] * float(sorted_map[pm][i].get("trade_price", p["entry_price"]))
+                p["vol"] * last_marks.get(pm, p["entry_price"])
                 for pm, p in positions.items()
             )
             peak_capital = max(peak_capital, cur_equity)
@@ -998,15 +1157,15 @@ class QuantBacktester:
 
         # 잔여 미청산 포지션 마감 평가
         for m, pos in list(positions.items()):
-            last_price = float(sorted_map[m][-1].get("trade_price", pos["entry_price"]))
+            last_price = last_marks.get(m, pos["entry_price"])
             leftover_val = pos["vol"] * last_price * (1.0 - self.slippage_rate) * (1.0 - self.fee_rate)
-            leftover_profit = leftover_val - (pos["vol"] * pos["entry_price"])
+            leftover_profit = leftover_val - (pos["vol"] * pos["unit_cost"])
             cash += leftover_val
             pos["rt"]["pnl_krw"] += leftover_profit
             pos["rt"]["events"].append("UNREALIZED_CLOSE")
             round_trip_positions.append(pos["rt"])
 
-        completed_trades = [t for t in trade_logs if t["type"] in ("PARTIAL_TP", "TRAILING_STOP", "STOP_LOSS", "TIME_STOP")]
+        completed_trades = [t for t in trade_logs if t["type"] in ("PARTIAL_TP", "TRAILING_STOP", "STOP_LOSS", "TIME_STOP", "SWING_TREND_STOP")]
         summary_stats = self._summarize_completed_trades(completed_trades, round_trip_positions)
         total_return_pct = ((cash - self.initial_capital) / self.initial_capital) * 100.0
 
@@ -1021,6 +1180,8 @@ class QuantBacktester:
         return {
             "markets": list(valid_markets.keys()),
             "candles_tested": common_len - start_idx,
+            "period_start": timeline[start_idx].isoformat() if is_swing_mode else None,
+            "period_end": timeline[-1].isoformat() if is_swing_mode else None,
             "initial_capital": self.initial_capital,
             "final_capital": cash,
             "total_return_pct": round(total_return_pct, 2),
