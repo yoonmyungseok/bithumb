@@ -2,6 +2,14 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-16 스윙 진입 과열 차단·손절 전 잔고 재조회·전략 태그 보강 및 문서 동기화
+
+- `src/strategy_engine.py`, `src/market_screener.py`: `StrategyPolicy.SWING_MAX_CHANGE_RATE`(0.15) 및 `SWING_MAX_4H_EMA20_DISPARITY`(1.15)를 추가해 스윙 스크리너의 당일 급등 상투 추격과 4H EMA20 과열 이격 진입을 차단했다.
+- `src/realtime_engine.py`, `src/trading_runtime.py`: 실시간 손절 및 `SWING_TREND_STOP` 청산 시 봇 미체결 주문 취소 건수가 있으면 가용 잔고를 재조회(봇 보유 수량 상한 유지)한 뒤 시장가 매도 수량을 산정하도록 보강했다.
+- `src/order_safety/fill_processor.py`: 확정 매도 체결을 `trade_memory`에 기록할 때 `strategy_mode`, `candidate_type`, `policy_mode`를 `strategy_tags` 리스트로 함께 전달해 SQLite `strategy_tags` 컬럼 누락을 보완했다.
+- `docs/project-design/strategy-and-risk.md`, `docs/project-design/execution-and-safety.md`: 레짐별 노출도·스윙 캡 현행화 및 위 변경사항을 반영했다.
+- `tests/test_swing_improvements.py`: 스윙 과열 차단, 손절 전 잔고 재조회, `strategy_tags` 전달 단위 테스트 4건을 추가하고 통과를 확인했다.
+
 ## 2026-12-16 24h 종목 분석·전략 분석 대시보드 버퍼링 정리
 
 - `src/dashboard_server.py`, `src/web_server.py`: `get_analysis_24h_reports()` 기본 동작에서 불필요한 Google Drive(`24h_reports`) 자동 동기화를 비활성화(`auto_sync=False`)하고, `dashboard_server.py`에서 `_analysis_24h_cache`와 `_held_symbols_cache`(60초 TTL)를 연결해 반복 업비트 잔고·현재가 REST 조회를 제거했다.

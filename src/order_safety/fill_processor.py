@@ -446,6 +446,12 @@ class OrderFillProcessor:
                     # 매도 주문이 구 position_id를 쓰더라도 진입 주문의 고유 ID로 포지션 관계를 보존한다.
                     position_id = (entry_order or {}).get("position_id") or position_id
                     if self.trade_memory:
+                        raw_tags = [
+                            str(entry_snapshot.get("strategy_mode") or "").strip(),
+                            str(entry_snapshot.get("candidate_type") or "").strip(),
+                            str(entry_snapshot.get("policy_mode") or "").strip(),
+                        ]
+                        strategy_tags = list(dict.fromkeys(t for t in raw_tags if t))
                         self.trade_memory.record_completed_trade(
                             market=market,
                             side=refined_exit_reason,
@@ -480,6 +486,7 @@ class OrderFillProcessor:
                             strategy_mode=entry_snapshot.get("strategy_mode", "SCALP"),
                             candidate_type=entry_snapshot.get("candidate_type", ""),
                             policy_mode=entry_snapshot.get("policy_mode", ""),
+                            strategy_tags=strategy_tags,
                         )
                     logger.info(
                         "🎉 [%s] 실제 매도 체결 확인 (%s): 증가분=%.6f, 체결단가=%.2f, 손익=%+.0f원(%.2f%%), 슬리피지=%+.1fbps",

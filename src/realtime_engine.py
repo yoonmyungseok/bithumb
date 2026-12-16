@@ -118,6 +118,31 @@ class RealtimeRiskEngine:
             self._last_balance_ts = 0.0
             self._active_held_initialized = False
 
+    def _refresh_sellable_volume_after_cancel(
+        self,
+        market: str,
+        currency: str,
+        fallback_volume: float,
+    ) -> float:
+        """미체결 주문 취소 직후 잔고 캐시를 무효화해 잠금 해제된 가용 수량을 재조회한다."""
+        self._invalidate_balance_cache()
+        refreshed = self._get_cached_balances(ttl=0.0)
+        coin_info = refreshed.get(currency, {}) if isinstance(refreshed, dict) else {}
+        if not isinstance(coin_info, dict):
+            return fallback_volume
+        avail = float(coin_info.get("balance", 0.0) or 0.0)
+        if avail <= 0.0:
+            return fallback_volume
+        get_bot_vol = getattr(self.order_journal, "get_bot_position_volume", None)
+        if callable(get_bot_vol):
+            try:
+                bot_vol = float(get_bot_vol(market) or 0.0)
+                if bot_vol > 0.0:
+                    avail = min(avail, bot_vol)
+            except (TypeError, ValueError):
+                pass
+        return avail
+
     def _resolve_exchange_name(self, exchange: Any) -> str:
         """어댑터 또는 API 클라이언트에서 명시적 거래소 식별자를 반환한다."""
         key = getattr(exchange, "key", None)
@@ -546,14 +571,19 @@ class RealtimeRiskEngine:
                     logger.warning(
                         f"⚡ [실시간 웹소켓 {stop_type} 발동] {korean_name}({market}) 현재가({current_price:,.8f}원) <= 기준선({hard_stop_price if is_hard_stop else effective_stop_loss:,.8f}원). 즉시 시장가 매도!"
                     )
-                    self.cancel_bot_open_orders(market)
+                    canceled_cnt = self.cancel_bot_open_orders(market)
+                    sell_volume = (
+                        self._refresh_sellable_volume_after_cancel(market, currency, coin_available)
+                        if canceled_cnt > 0
+                        else coin_available
+                    )
 
                     ex_name = self._resolve_exchange_name(exchange)
                     order_res = self.order_executor.submit(
                         exchange,
                         market=market,
                         side="ask",
-                        volume=coin_available,
+                        volume=sell_volume,
                         ord_type="market",
                         position_id=market,
                         expected_price=current_price,
@@ -571,7 +601,7 @@ class RealtimeRiskEngine:
                         order_res=order_res,
                         avg_buy_price=avg_buy_price,
                         fallback_price=current_price,
-                        fallback_vol=coin_available,
+                        fallback_vol=sell_volume,
                         exit_reason=f"0.1초 실시간 웹소켓 손절 실행 (손절선 {effective_stop_loss:,.2f}원 터치)",
                         now_str=now_str,
                     )

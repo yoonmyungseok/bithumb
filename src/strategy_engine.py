@@ -101,6 +101,8 @@ class StrategyPolicy:
     SWING_TIME_STOP_ENABLED: bool = False        # 스윙은 시간 기반 타임스탑 미적용 (추세 기반 청산)
     SWING_4H_DATA_UNAVAILABLE_MAX_HOLD_SECONDS: int = 43200  # 4H 대사 불가가 12시간 지속되면 무기한 보유 방지 보호 청산
     SWING_ENTRY_EMA20_BUFFER_RATIO: float = 1.005            # 스윙 진입 시 4H EMA20 상단 지지 최소 비율 (1.005 = EMA20 +0.5% 이상 지지)
+    SWING_MAX_4H_EMA20_DISPARITY: float = 1.15             # 스윙 진입 시 4H EMA20 대비 과열 이격 상한 (+15% 초과 추격 차단)
+    SWING_MAX_CHANGE_RATE: float = 0.15                    # 스윙 스크리너 당일 등락률 과열 상한 (+15% 초과 상투 차단)
     SWING_TREND_EXIT_BUFFER_RATIO: float = 0.985             # 스윙 추세 이탈 청산 비율 (4H EMA20의 98.5% 미달 시 청산)
 
     # 1-3-1. 메이저 코인(BTC/ETH/SOL) 스윙 전용 파라미터 (낮은 변동성 적응 및 선제 수익 보존)
@@ -2670,6 +2672,11 @@ def evaluate_swing_trend_entry(
     if current_price < threshold:
         gap_pct = (current_price - ema20) / ema20 * 100.0
         return False, f"스윙 4H EMA20 지지선 미달 진입 차단: 현재가 {current_price:,.2f}원 < 4H EMA20 {ema20:,.2f}원 ({gap_pct:+.2f}%)"
+
+    max_disparity = getattr(StrategyPolicy, "SWING_MAX_4H_EMA20_DISPARITY", 1.15)
+    if max_disparity > 0 and current_price > ema20 * max_disparity:
+        gap_pct = (current_price - ema20) / ema20 * 100.0
+        return False, f"스윙 4H EMA20 과열 이격 진입 차단: 현재가 {current_price:,.2f}원 > 4H EMA20 {ema20:,.2f}원 ({gap_pct:+.2f}%)"
 
     if require_1h and not candles_1h:
         return False, "1H 확정봉 미제공으로 스윙 진입 차단"

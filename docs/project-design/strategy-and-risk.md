@@ -42,14 +42,17 @@
   - 기존의 고정 슬롯 수량 칸막이(`max_open_positions`, `max_swing_positions`)의 비효율성을 해소하기 위해, 시장 레짐과 자본 노출도 중심의 동적 유동 슬롯 모드(`DYNAMIC_SLOTS_ENABLED`)를 지원한다.
   - **물리적 안전 상한선(Safety Ceiling)**: 아무리 강세장이라도 웹소켓/API 부하 및 동시 체결 지연을 방어하기 위해 최대 동시 보유 종목 수를 `StrategyPolicy.DYNAMIC_SLOT_SAFETY_MAX_POSITIONS`(기본 8개)로 엄격히 제한한다.
   - **레짐별 총 투자 허용 노출도(`REGIME_MAX_EXPOSURE`)**:
-    - `BULL_TREND` (강세장): 자산의 최대 **85%**까지 적극 투자 허용 (현금 15% 버퍼 확보).
-    - `NORMAL` (횡보/일반): 자산의 최대 **55%** 투자 (현금 45% 유동성 확보).
-    - `RISK_OFF` (조정/약세): 자산의 최대 **50%**까지 적극 매수 허용 (현금 50% 버퍼 확보, 환경변수 `REGIME_RISK_OFF_MAX_EXPOSURE` 지원).
+    - `BULL_TREND` (강세장): 자산의 최대 **90%**까지 적극 투자 허용 (현금 10% 버퍼 확보).
+    - `NORMAL` (횡보/일반): 자산의 최대 **80%** 투자 (현금 20% 유동성 확보).
+    - `RISK_OFF` (조정/약세): 자산의 최대 **70%**까지 주도주 집중 매수 허용 (현금 30% 버퍼 확보, 환경변수 `REGIME_RISK_OFF_MAX_EXPOSURE` 지원).
     - `CRASH` (급락/위기): 신규 BUY **0%** 전면 차단 (Fail-Closed).
   - **레짐별 스윙 진입 캡(`REGIME_SWING_CAP`)**:
-    - `BULL_TREND`: 스윙 무제한 허용 (안전 상한 8개 및 총 노출도 85% 내에서 2~4개 이상 자율 확장).
-    - `NORMAL`: 스윙 최대 1개로 제한하여 횡보장 휩소 방어.
-    - `RISK_OFF`: 스윙 진입 전면 금지 (단타 위주 적극 매수 운용).
+    - `BULL_TREND`: 스윙 무제한 허용 (안전 상한 8개 및 총 노출도 90% 내에서 자율 확장).
+    - `NORMAL`: 스윙 최대 **4개** 허용.
+    - `RISK_OFF`: 비쇼크 구간에서 RS 주도주(+1.5% 이상) 스윙 최대 **2개** 허용 (매크로 쇼크 발동 시 전면 차단).
+  - **스윙 과열 상투 추격 차단**:
+    - `MarketScreener.scan_swing_markets()`는 당일 등락률이 `StrategyPolicy.SWING_MAX_CHANGE_RATE`(15%)를 초과한 급등 종목을 후보에서 제외한다.
+    - `evaluate_swing_trend_entry()`는 4H EMA20 상단 지지(+0.5% 이상)와 함께 과열 이격 상한(`StrategyPolicy.SWING_MAX_4H_EMA20_DISPARITY`, 4H EMA20 대비 +15% 초과)을 검증해 고점 추격 진입을 차단한다.
 - **스마트 오더 체결(Smart Order Placement) 및 매수 호가 적극성 정책**:
   - 상승장에서 양봉 추세 시 매수 호가 내림(`floor`) 지정가가 체결되지 못하고 3분 타임아웃(`clean_stale_orders`)으로 취소되는 결함을 방지하기 위해 스마트 테이커 조건을 현실화한다.
   - 고알파(`alpha_score >= 65`), 모멘텀 돌파(`MOMENTUM_BREAKOUT`), 신규상장(`NEW_LISTING`) 또는 고확신 매수 셋업의 경우, 호가 스프레드가 0.50% 이내이고 최우선 매도호가(Ask 1)가 현재가 대비 0.50% 이내이면 최우선 매도호가로 제출하여 즉시 체결을 유도한다.

@@ -1212,12 +1212,28 @@ class TradingCycleEngine:
             if ctx.trailing_tracker.acquire_exit_lock(market):
                 try:
                     logger.warning(f"🌊 [{korean_name} / {market} 스윙 추세 이탈 청산] {trend_reason}")
-                    ctx.cancel_bot_open_orders(exchange, market)
+                    canceled_cnt = ctx.cancel_bot_open_orders(exchange, market)
+                    sell_volume = coin_available
+                    if canceled_cnt:
+                        try:
+                            refreshed = exchange.get_balances() or {}
+                            currency = market.split("-")[-1]
+                            info = refreshed.get(currency, {}) if isinstance(refreshed, dict) else {}
+                            avail = float(info.get("balance", 0.0) or 0.0) if isinstance(info, dict) else 0.0
+                            if avail > 0.0:
+                                get_bot_vol = getattr(ctx.order_journal, "get_bot_position_volume", None)
+                                if callable(get_bot_vol):
+                                    bot_vol = float(get_bot_vol(market) or 0.0)
+                                    if bot_vol > 0.0:
+                                        avail = min(avail, bot_vol)
+                                sell_volume = avail
+                        except Exception:
+                            pass
                     ctx.order_executor.submit(
                         exchange,
                         market=market,
                         side="ask",
-                        volume=coin_available,
+                        volume=sell_volume,
                         ord_type="market",
                         position_id=market,
                         exit_reason="SWING_TREND_STOP",

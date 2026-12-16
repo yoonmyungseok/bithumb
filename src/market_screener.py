@@ -765,6 +765,10 @@ class MarketScreener:
                 # RISK_OFF 유연형 스윙: BTC 대비 독자 강세(RS >= +1.5%)와 양봉 상승세가 확인된 주도주만 선별
                 if regime_upper == "RISK_OFF" and (relative_strength < min_risk_off_rs_ratio or change_rate <= 0.0):
                     continue
+                # 당일 이미 급등한 고점권 상투 추격 방지
+                swing_max_change_rate = getattr(StrategyPolicy, "SWING_MAX_CHANGE_RATE", 0.15)
+                if swing_max_change_rate > 0 and change_rate > swing_max_change_rate:
+                    continue
 
                 is_major = market in EXCLUDED_MAJOR_SCALPING_MARKETS
                 # 메이저는 거래대금 조건 완화(50억 이상), 일반 알트는 100억 이상
