@@ -603,11 +603,11 @@ class UnifiedDashboardServer:
             target=target,
         )
 
-    def get_analysis_24h_reports(self, only_latest: bool = True, auto_sync: bool = True) -> dict[str, Any]:
-        """24h 종목 시세 흐름 분석 보고서 파일 목록 반환 (60초 TTL 캐시로 외부 I/O 지연 방지)"""
-        if only_latest and auto_sync:
+    def get_analysis_24h_reports(self, only_latest: bool = True, auto_sync: bool = False) -> dict[str, Any]:
+        """24h 종목 시세 흐름 분석 보고서 파일 목록 반환 (기본값: Drive 자동 동기화 비활성, 60초 TTL 캐시 사용)"""
+        if only_latest and not auto_sync:
             return self._analysis_24h_cache.get_or_compute(
-                lambda: self._compute_analysis_24h_reports(only_latest=True, auto_sync=True)
+                lambda: self._compute_analysis_24h_reports(only_latest=True, auto_sync=False)
             )
         return self._compute_analysis_24h_reports(only_latest=only_latest, auto_sync=auto_sync)
 
@@ -670,14 +670,17 @@ class UnifiedDashboardServer:
             except OSError:
                 continue
 
-        # 현재 보유 중인 종목만 필터링 (미보유 종목 제외)
+        # 현재 보유 중인 종목만 필터링 (미보유 종목 제외, 60초 TTL 캐시로 반복 REST 조회 방지)
         try:
-            from sheets.manual_position_collector import ManualPositionCollector
-            collector = ManualPositionCollector(min_eval_krw=1000.0)
-            held_positions = collector.collect_all_manual_positions()
+            def _fetch_held_symbols() -> set[str]:
+                from sheets.manual_position_collector import ManualPositionCollector
+                collector = ManualPositionCollector(min_eval_krw=1000.0)
+                held_positions = collector.collect_all_manual_positions()
+                return {p["currency"].upper() for p in held_positions} if held_positions else set()
+
+            held_symbols = self._held_symbols_cache.get_or_compute(_fetch_held_symbols)
             # 보유 중인 종목이 정상 조회된 경우에만 필터링 적용 (API 장애 등으로 빈 목록일 땐 보고서 보존)
-            if held_positions:
-                held_symbols = {p["currency"].upper() for p in held_positions}
+            if held_symbols:
                 reports = [r for r in reports if r["symbol"].upper() in held_symbols]
         except Exception as e:
             logger.debug(f"24h 보고서 보유 종목 필터링 예외 (전체 표시): {e}")

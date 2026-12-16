@@ -2,6 +2,11 @@
  
  버전별 상세 근거는 관련 커밋과 설계 문서를 함께 확인한다. 이후 변경은 관련 설계 문서 갱신과 동시에 맨 위에 추가한다.
 
+## 2026-12-16 24h 종목 분석·전략 분석 대시보드 버퍼링 정리
+
+- `src/dashboard_server.py`, `src/web_server.py`: `get_analysis_24h_reports()` 기본 동작에서 불필요한 Google Drive(`24h_reports`) 자동 동기화를 비활성화(`auto_sync=False`)하고, `dashboard_server.py`에서 `_analysis_24h_cache`와 `_held_symbols_cache`(60초 TTL)를 연결해 반복 업비트 잔고·현재가 REST 조회를 제거했다.
+- `dashboard/src/app.js`: `fetchStrategyAnalytics()`에 거래소·기간별 30초 프론트엔드 캐시(`state.analyticsCache`)를 적용해 동일 조건 재진입 시 즉시 렌더링하고, 동일 키 재조회 중 기존 DOM을 먼저 숨기지 않도록 개선했다(거래소·기간 변경 시에는 기존처럼 즉시 초기화해 출처 혼선을 차단).
+
 ## 2026-12-15 일일 손익 중복 방지
 
 - 확정 매도 체결의 지문과 일일 손익을 같은 파일에 저장하고, 재시작 후 동일 증분을 재처리해도 손익 통계가 중복 적용되지 않도록 했다. 손익 파일 저장 실패 시 메모리 변경을 되돌린다.

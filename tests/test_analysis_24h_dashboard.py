@@ -137,6 +137,28 @@ class Analysis24hDashboardTests(unittest.TestCase):
         self.assertTrue(content_res["success"])
         self.assertIn("홀로월드에이아이", content_res["title"])
 
+    def test_default_listing_skips_drive_sync_and_caches_held_symbols(self):
+        """기본 24h 보고서 목록 조회 시 Drive 자동 동기화를 실행하지 않고 보유 종목 조회를 캐시한다."""
+        from unittest.mock import MagicMock
+
+        mock_syncer = MagicMock()
+        self.server._drive_syncer = mock_syncer
+        self.web_server._drive_syncer = mock_syncer
+
+        with patch(
+            "sheets.manual_position_collector.ManualPositionCollector.collect_all_manual_positions",
+            return_value=[{"currency": "HOLO"}],
+        ) as mock_collect:
+            res1 = self.server.get_analysis_24h_reports()
+            res2 = self.server.get_analysis_24h_reports()
+            self.assertEqual(res1["total"], 1)
+            self.assertEqual(res2["total"], 1)
+            self.assertEqual(mock_collect.call_count, 1)
+
+            self.web_server.get_analysis_24h_reports()
+
+        mock_syncer.sync.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

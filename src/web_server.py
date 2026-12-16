@@ -219,8 +219,8 @@ class DashboardWebServer:
             target=target,
         )
 
-    def get_analysis_24h_reports(self, only_latest: bool = True, auto_sync: bool = True) -> dict[str, Any]:
-        """24h 종목 시세 흐름 분석 보고서 파일 목록 반환 (기본값: 가장 최신 날짜의 보고서만 반환)"""
+    def get_analysis_24h_reports(self, only_latest: bool = True, auto_sync: bool = False) -> dict[str, Any]:
+        """24h 종목 시세 흐름 분석 보고서 파일 목록 반환 (기본값: 가장 최신 날짜의 보고서만 반환, Drive 자동 동기화 비활성)"""
         if auto_sync and getattr(self, "_drive_syncer", None) is not None:
             try:
                 self._drive_syncer.sync()

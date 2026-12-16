@@ -69,6 +69,8 @@ import {
     // 전략 진단 분석 뷰 상태
     analyticsDays: 14,
     isAnalyticsLoading: false,
+    analyticsCache: {},
+    analyticsRenderedKey: '',
     // 전략 프리셋 및 설정 변경 이력 상태
     configPresets: [],
     configHistory: []
@@ -4459,17 +4461,34 @@ import {
 
   async function fetchStrategyAnalytics(days) {
     if (state.isAnalyticsLoading) return;
-    state.isAnalyticsLoading = true;
     const dVal = Number.isFinite(Number(days)) ? Number(days) : 14;
     const ex = state.activeExchange === 'combined'
       ? ('upbit')
       : state.activeExchange;
     const requestedScope = state.activeExchange;
+    const cacheKey = `${ex}:${dVal}`;
     const statusEl = document.getElementById('analytics-status');
-    const resultSections = document.querySelectorAll('#view-analytics > .analytics-result');
-    resultSections.forEach(section => section.classList.add('hidden'));
-    // 이전 거래소의 결과가 새 조회 결과처럼 남지 않도록 먼저 초기화한다.
-    renderStrategyAnalytics({}, {});
+
+    // 동일 거래소·기간의 최근 조회 결과(30초 이내)가 있으면 재요청 없이 즉시 표시
+    const cached = state.analyticsCache[cacheKey];
+    if (cached && (Date.now() - cached.fetchedAt) < 30000) {
+      renderStrategyAnalytics(cached.funnelData || {}, cached.kpiData || {});
+      document.querySelectorAll('#view-analytics > .analytics-funnel').forEach(section => section.classList.toggle('hidden', !cached.funnelData));
+      document.querySelectorAll('#view-analytics > .analytics-kpi').forEach(section => section.classList.toggle('hidden', !cached.kpiData));
+      state.analyticsRenderedKey = cacheKey;
+      if (statusEl) {
+        statusEl.textContent = `${exchangeNames[ex]} · ${dVal === 0 ? '전체 기간' : `최근 ${dVal}일`} · 퍼널 ${cached.funnelData ? `생성 ${formatStatusTime(cached.funnelData.generated_at)}` : '조회 실패 또는 출처 확인 불가'} · KPI ${cached.kpiData ? `생성 ${formatStatusTime(cached.kpiData.generated_at)}` : '조회 실패 또는 출처 확인 불가'} · 기록 기반 추정`;
+      }
+      return;
+    }
+
+    state.isAnalyticsLoading = true;
+    // 거래소나 기간이 바뀐 경우에만 이전 결과를 즉시 숨겨 출처 혼선을 방지한다.
+    if (state.analyticsRenderedKey !== cacheKey) {
+      const resultSections = document.querySelectorAll('#view-analytics > .analytics-result');
+      resultSections.forEach(section => section.classList.add('hidden'));
+      renderStrategyAnalytics({}, {});
+    }
     if (statusEl) statusEl.textContent = `${exchangeNames[ex]} · 전략 진단 조회 중`;
 
     try {
@@ -4486,11 +4505,16 @@ import {
       if (state.activeExchange !== requestedScope) throw new Error('조회 중 거래소 변경');
       const funnelData = funnel.status === 'fulfilled' ? funnel.value : null;
       const kpiData = kpi.status === 'fulfilled' ? kpi.value : null;
+      if (funnelData || kpiData) {
+        state.analyticsCache[cacheKey] = { funnelData, kpiData, fetchedAt: Date.now() };
+        state.analyticsRenderedKey = cacheKey;
+      }
       renderStrategyAnalytics(funnelData || {}, kpiData || {});
       document.querySelectorAll('#view-analytics > .analytics-funnel').forEach(section => section.classList.toggle('hidden', !funnelData));
       document.querySelectorAll('#view-analytics > .analytics-kpi').forEach(section => section.classList.toggle('hidden', !kpiData));
       if (statusEl) statusEl.textContent = `${exchangeNames[ex]} · ${dVal === 0 ? '전체 기간' : `최근 ${dVal}일`} · 퍼널 ${funnelData ? `생성 ${formatStatusTime(funnelData.generated_at)}` : '조회 실패 또는 출처 확인 불가'} · KPI ${kpiData ? `생성 ${formatStatusTime(kpiData.generated_at)}` : '조회 실패 또는 출처 확인 불가'} · 기록 기반 추정`;
     } catch (err) {
+      state.analyticsRenderedKey = '';
       renderStrategyAnalytics({}, {});
       if (statusEl) statusEl.textContent = `${exchangeNames[ex]} · 전략 진단 조회 실패 또는 출처 확인 불가`;
       console.warn('전략 분석 데이터 조회 실패:', err);
