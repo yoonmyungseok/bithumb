@@ -59,6 +59,9 @@ class TestGeminiAIExpansion(unittest.TestCase):
         )
         self.assertEqual(res["action"], "EMERGENCY_EXIT")
         self.assertIn("장대음봉", res["reason"])
+        cache_key = "HOLDING:upbit:KRW-ETH:LOSS_ALERT"
+        self.assertIn(cache_key, self.analyzer._holding_eval_cache)
+        self.assertIsNone(self.analyzer._holding_eval_cache[cache_key]["market_snapshot"])
 
     @patch.object(GeminiAnalyzer, "_call_gemini_json")
     def test_evaluate_holding_position_runner_and_tighten(self, mock_call):

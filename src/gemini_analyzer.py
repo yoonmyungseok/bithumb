@@ -1680,6 +1680,8 @@ class GeminiAnalyzer:
                     "confidence": conf,
                 }
                 if hasattr(self, "_holding_eval_cache") and cache_key:
+                    # 보유 평가 캐시 저장 시 현재 캔들·호가 스냅샷을 함께 기록해 NameError를 방지한다.
+                    market_snapshot = _cache_market_snapshot(candles, orderbook)
                     self._holding_eval_cache[cache_key] = {"cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": res}
                 logger.info(f"🤖 [{market}] AI 포지션 진단: {act} ({reason_txt}) | 현재 손익: {pnl_pct:+.2f}%")
                 return res
