@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import requests
 
@@ -23,12 +23,14 @@ from upbit_api import UpbitAPI
 
 
 class TestAuditSafetyFixes(unittest.TestCase):
-    def test_requote_pending_orders_uses_remaining_volume_after_partial_fill(self) -> None:
+    @patch("realtime_engine.evaluate_buy_orderbook_impact", return_value=(True, "OK", {}))
+    @patch("realtime_engine.evaluate_pre_buy_submit_gate", return_value=(True, "OK", "OK", {}))
+    def test_requote_pending_orders_uses_remaining_volume_after_partial_fill(self, _gate, _impact) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             journal = OrderJournal(data_dir=tmp, exchange_scope="bithumb")
             journal.reconciliation_state = "READY"
             journal.set_valuation_ready(True)
-            cid = journal.record_intent("KRW-ETH", "bid", 10.0, 3_000_000.0, "limit", exchange="bithumb")
+            cid = journal.record_intent("KRW-ETH", "bid", 10.0, 3_000_000.0, "limit", exchange="bithumb", entry_strategy_snapshot={"planned_entry_price": 3_020_000.0})
             journal.mark(cid, OrderStatus.OPEN, exchange_uuid="uuid-eth-1")
 
             mock_ex = MagicMock()
@@ -70,10 +72,11 @@ class TestAuditSafetyFixes(unittest.TestCase):
                 MagicMock(),
                 fill_processor=fp,
             )
+            engine.ws_client = MagicMock()
 
             requoted = engine.requote_pending_orders()
             self.assertEqual(requoted, 1)
-            self.assertEqual(mock_ex.create_order.call_args.args[2], 4.0)
+            self.assertAlmostEqual(mock_ex.create_order.call_args.args[2], 4.0 * 3_000_000 / 3_010_000, places=7)
 
     def test_upbit_get_order_raises_on_timeout_and_empty_response_fails_reconcile(self) -> None:
         api = UpbitAPI("k", "s")

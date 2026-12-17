@@ -13,6 +13,8 @@ from order_safety import (
     SafeOrderExecutor,
     calculate_partial_take_profit_volume,
 )
+from order_safety.orderbook import evaluate_buy_orderbook_impact
+from order_safety.pre_buy_gate import evaluate_pre_buy_submit_gate
 from position_guard import is_exit_allowed
 from risk_manager import DailyRiskManager, TrailingStopTracker, get_kst_now_str
 from strategy_engine import StrategyPolicy, calculate_position_stop, is_major_market
@@ -50,6 +52,8 @@ class RealtimeRiskEngine:
         self.trailing_tracker = trailing_tracker
         self.telegram = telegram
         self.min_order_krw = min_order_krw
+        # 시세 상태를 주입받기 전에는 재정정 매수를 허용하지 않는다.
+        self.ws_client = None
         self.latest_strategies = latest_strategies if latest_strategies is not None else {}
         # 공용 fill_processor를 주입받아 risk_off_loss_reentry_guard 등 체결 후속 가드를 일관 적용한다.
         self.fill_processor = fill_processor or OrderFillProcessor(
@@ -276,10 +280,13 @@ class RealtimeRiskEngine:
                 except (ValueError, TypeError):
                     order_age = 0
 
-                if 60 <= order_age <= 300:
+                # 5분 주기 지연을 허용하되 오래된 판단을 반복 연장하지 않는다.
+                if 60 <= order_age <= 360:
                     # 원래 계획가가 없는 과거 주문은 상한을 알 수 없어 자동 정정하지 않는다.
                     original = self.order_journal.get_order_by_uuid(order_uuid)
                     snapshot = (original or {}).get("entry_strategy_snapshot") or {}
+                    if snapshot.get("requote_attempted"):
+                        continue
                     planned_price = float(snapshot.get("planned_entry_price") or 0.0)
                     if planned_price <= 0:
                         continue
@@ -295,6 +302,9 @@ class RealtimeRiskEngine:
                             new_price = float(exchange.round_price_to_tick(current_price))
                         else:
                             new_price = current_price
+                        # 호가 단위 보정 결과가 유효하게 상승하지 않거나 계획가를 넘으면 취소하지 않는다.
+                        if not math.isfinite(new_price) or new_price <= order_price:
+                            continue
                         if new_price > planned_price:
                             logger.info("[%s] 계획 진입가 초과로 매수 호가 정정을 보류합니다.", market)
                             continue
@@ -311,10 +321,29 @@ class RealtimeRiskEngine:
                         orig_vol = float(reconciled_order.get("requested_volume", 0.0) or order_vol)
                         filled_vol = float(reconciled_order.get("processed_executed_volume", 0.0) or 0.0)
                         requote_vol = max(0.0, orig_vol - filled_vol)
+                        # 가격 상승으로 원래 남은 주문 예산을 초과하지 않도록 수량을 줄인다.
+                        requote_vol = min(requote_vol, requote_vol * order_price / new_price)
                         if hasattr(exchange, "round_volume") and callable(getattr(exchange, "round_volume")):
                             requote_vol = float(exchange.round_volume(market, requote_vol))
                         if requote_vol <= 0.0 or (requote_vol * new_price) < self.min_order_krw:
                             logger.info("🎛️ [%s] 취소 후 잔여 수량(%.8f)이 최소 주문 금액 미만이므로 호가 재정정을 종료합니다.", market, requote_vol)
+                            continue
+                        if self.ws_client is None or not callable(getattr(self.ws_client, "get_health_status", None)):
+                            logger.warning("[%s] 시세 상태를 확인할 수 없어 재정정 매수를 차단합니다.", market)
+                            continue
+                        allowed, _, reason, _ = evaluate_pre_buy_submit_gate(
+                            market=market, exchange_name=self._resolve_exchange_name(exchange),
+                            order_journal=self.order_journal, current_price=current_price,
+                            ws_client=self.ws_client, cooldown_manager=self.cooldown_manager,
+                        )
+                        if not allowed:
+                            logger.warning("[%s] 재정정 매수 차단: %s", market, reason)
+                            continue
+                        impact_ok, reason, _ = evaluate_buy_orderbook_impact(
+                            exchange.get_orderbook(market), requote_vol * new_price, current_price,
+                        )
+                        if not impact_ok:
+                            logger.warning("[%s] 재정정 호가 검증 실패: %s", market, reason)
                             continue
                         self.order_executor.submit(
                             exchange,
@@ -325,7 +354,7 @@ class RealtimeRiskEngine:
                             ord_type="limit",
                             # 재호가도 제출 직전 최신가 확인 경계를 통과하게 한다.
                             expected_price=new_price,
-                            entry_strategy_snapshot=snapshot,
+                            entry_strategy_snapshot={**snapshot, "requote_attempted": True},
                             position_id=(original or {}).get("position_id"),
                             exchange_name=self._resolve_exchange_name(exchange),
                         )

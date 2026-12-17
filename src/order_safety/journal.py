@@ -353,19 +353,11 @@ class OrderJournal:
 
     def mark_by_uuid(self, exchange_uuid: str, status: str, **fields: Any) -> None:
         """Update order status using exchange UUID."""
-        terminal_states = {OrderStatus.FILLED, OrderStatus.CANCELED, OrderStatus.FAILED, OrderStatus.REJECTED}
         with self._lock:
             for order in reversed(self.orders):
                 if order.get("exchange_uuid") == exchange_uuid or order.get("exchange_order_id") == exchange_uuid:
-                    curr_status = order.get("status")
-                    # mark()와 동일: 확정 종료 상태에서 ACK/OPEN 등으로 역행하지 않는다.
-                    if curr_status in terminal_states and status not in terminal_states:
-                        logger.debug("UUID 상태 역행 방지: %s -> %s (무시됨)", curr_status, status)
-                        return
-                    order["status"] = status
-                    order["updated_at"] = time.time()
-                    order.update(fields)
-                    self._save()
+                    # 동일한 영속화 실패 복구와 상태 역행 방지 경계를 적용한다.
+                    self.mark(order["client_order_id"], status, **fields)
                     return
 
     def get_order_by_uuid(self, exchange_uuid: str) -> dict[str, Any] | None:

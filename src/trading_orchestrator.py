@@ -316,8 +316,9 @@ class TradingOrchestrator:
             self.logger.warning("잔고가 비어 있어 트레일링 상태 정리를 보류합니다.")
             stale_states = 0
 
-        canceled_stale = realtime_engine.clean_stale_orders(max_age_seconds=180)
+        # 기존 주문을 정리하기 전에 제한된 재정정 기회를 먼저 확인한다.
         requoted = realtime_engine.requote_pending_orders()
+        canceled_stale = realtime_engine.clean_stale_orders(max_age_seconds=180)
         if canceled_stale or requoted:
             # 취소/재호가 직후에는 잠긴 잔고가 달라질 수 있으므로 다시 강제 조회한다.
             balances = self.get_balance_snapshot(exchange, force_refresh=True)

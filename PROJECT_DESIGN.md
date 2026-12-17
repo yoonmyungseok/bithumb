@@ -17,6 +17,8 @@
 
 ## 문서 경계
 
+- 미체결 재정정 순서와 REST 취소·체결 기록 경계는 [주문 및 안전성](docs/project-design/execution-and-safety.md)을 따른다.
+
 - 대시보드의 거래소별 수신·생성 시각, 이전 응답, 실시간 손절 검사 표시 기준은 [대시보드 조회 상태](docs/project-design/operations-and-observability.md#대시보드-조회-상태)를 따른다.
 
 - macOS 개별 재시작 스크립트의 백그라운드 실행·워치독 감시·상태 확인과 업비트 Gemini 진입 안전 상태 표시는 [운영 및 관측성](docs/project-design/operations-and-observability.md)을 따른다.

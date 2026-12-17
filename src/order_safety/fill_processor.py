@@ -220,13 +220,14 @@ class OrderFillProcessor:
             # 실시간 체결 슬리피지(Slippage Bps) 연산
             exp_p = expected_price or float(order.get("expected_price", 0.0) or order.get("price", 0.0) or 0.0)
             slippage_bps = 0.0
-            if exp_p > 0 and effective_price > 0:
+            # 체결 증가가 없는 주문가 대체값은 실제 체결 슬리피지가 아니다.
+            if fill_delta > 0 and exp_p > 0 and effective_price > 0:
                 if is_buy:
                     slippage_bps = ((effective_price - exp_p) / exp_p) * 10000.0
                 else:
                     slippage_bps = ((exp_p - effective_price) / exp_p) * 10000.0
 
-            if abs(slippage_bps) >= 30.0:
+            if fill_delta > 0 and abs(slippage_bps) >= 30.0:
                 logger.warning(
                     f"⚠️ [{market}] 슬리피지 편차 감지: {slippage_bps:+.1f} bps (체결단가: {effective_price:,.2f} vs 목표단가: {exp_p:,.2f})"
                 )
@@ -515,9 +516,13 @@ class OrderFillProcessor:
                 "avg_price": cumulative_average,
                 "fee": fee,
                 "processed_fee": fee,
-                "slippage_bps": round(slippage_bps, 1),
                 "last_event_at": time.time(),
             }
+            # REST 원본 상태를 내부 상태와 함께 저장해 취소 후 오래된 wait가 남지 않게 한다.
+            if rest_confirmed and exchange_state is not None:
+                update_fields["exchange_state"] = exchange_state
+            if fill_delta > 0:
+                update_fields["slippage_bps"] = round(slippage_bps, 1)
             # 검증된 첫 확정 평균부터 추적한다. 기존 부분 체결의 평균 출처는 추정하지 않는다.
             if fill_delta > 0 and avg_price > 0 and (prev_processed_vol == 0 or prior_average is not None):
                 update_fields["confirmed_cumulative_average"] = cumulative_average

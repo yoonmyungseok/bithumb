@@ -304,6 +304,8 @@ ws_client = UpbitWebSocketClient(
     initial_markets=["KRW-BTC"],
     on_price_callback=lambda m, p: realtime_engine.on_price_tick(m, p),
 )
+# 재정정 매수도 동일한 시세 스트림의 건강 상태를 확인한다.
+realtime_engine.ws_client = ws_client
 
 private_ws: UpbitPrivateWebSocketClient | None = None
 if UPBIT_ACCESS_KEY and UPBIT_SECRET_KEY:

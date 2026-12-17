@@ -10,6 +10,10 @@ ACK, `OPEN`, `PARTIALLY_FILLED`, Private WebSocket 이벤트는 체결 확정이
 
 ## 신규 BUY 안전 게이트 및 계좌 단위 대사 차단
 
+5분 사이클은 오래된 주문 취소 전에 재정정을 먼저 검사한다. 주문 후 60~360초에 계획 진입가 이하의 유효한 상승 호가가 있을 때 최대 한 차례 정정하며, 취소 후 REST 최종 취소와 확정 잔여 수량을 확인하지 못하면 재주문하지 않는다. 재주문은 원래 잔여 주문 금액을 넘지 않으며 시세 스트림, 쿨다운, 대사 및 호가 잔량 검사를 다시 통과해야 한다. 나머지 180초 이상 미체결 주문은 기존처럼 정리한다. 별도 고빈도 주문 관리 작업은 실행하지 않는다.
+
+체결 증가가 없으면 주문가와 기준가의 차이를 체결 슬리피지로 기록하지 않는다. REST 대사에서 확인한 거래소 원본 상태를 저널에 함께 저장하며 UUID 상태 변경도 저장 실패 시 롤백하고 신규 진입을 차단한다. 기존에 남은 과거 원본 상태는 자동으로 소급 수정하지 않는다.
+
 `evaluate_pre_buy_submit_gate()`는 주문 직전에 최신가, 시세 WebSocket 상태, 대사 대기, 미해결 주문, 쿨다운, 호가 영향 조건을 재확인한다. 조회 실패, 0 이하 가격, `RECONCILIATION_PENDING`, 모순 상태, 호가 잔량 부족, 과도한 슬리피지는 신규 BUY를 차단한다. 최소 주문액에 미달하는 리스크 예산은 증액하지 않고 차단한다.
 - **빠른 단건 대사:** 매수·매도 ACK 및 Private WebSocket `trade`/`done`/`cancel` 알림 뒤 단일 워커(`AckReconcileScheduler`)로 비동기 REST 조회를 예약한다. `RealtimeRiskEngine`·`BotController`의 취소 요청 역시 직전 부분 체결 유실을 막기 위해 `RECONCILIATION_PENDING` 전이 후 최종 REST 대사로만 종료 상태를 확정한다.
 - **저널 영속화 및 미체결 매칭 경계:** `OrderJournal.record_intent()`는 `_save()` 실패 시 예외를 발생시켜 주문을 차단하고, `_save()`는 최근 500건과 함께 500건 이전의 미해결 주문 및 활성 봇 포지션 마켓 주문을 함께 보존한다. `reconcile_open_orders()`는 기존 UUID 제외·수량·가격 교차 검증 후 유일 매칭일 때만 연결하며, `ExchangeAdapter.get_order_by_client_id()`는 `get_order(client_order_id=...)`로 위임한다. `UpbitAPI.get_order()` 실패와 빈 REST 응답은 fail-closed 대사 실패로 처리하고, `SafeOrderExecutor.submit()`의 5xx(`500/502/503/504`)·JSON 파싱 오류는 `UNKNOWN`으로 격리한다. `OrderFillProcessor`는 저널 락 외부에서 텔레그램 I/O를 실행하며, `DatabaseManager`는 인스턴스별 `_write_lock`으로 쓰기만 직렬화해 WAL 동시 읽기를 유지한다.

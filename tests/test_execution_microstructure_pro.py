@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -93,7 +93,9 @@ class ExecutionMicrostructureProTests(unittest.TestCase):
         self.assertTrue(res["processed"])
         self.assertAlmostEqual(res["slippage_bps"], 30.0, places=1)
 
-    def test_smart_requoter_pegging(self):
+    @patch("realtime_engine.evaluate_buy_orderbook_impact", return_value=(True, "OK", {}))
+    @patch("realtime_engine.evaluate_pre_buy_submit_gate", return_value=(True, "OK", "OK", {}))
+    def test_smart_requoter_pegging(self, _gate, _impact):
         """60초 이상 미체결 매수 주문의 최우선 호가 페깅 재정정 검증"""
         mock_exchange = MagicMock()
         mock_exchange.get_open_orders.return_value = [
@@ -120,8 +122,12 @@ class ExecutionMicrostructureProTests(unittest.TestCase):
             volume=0.5,
             price=200000.0,
             ord_type="limit",
+            entry_strategy_snapshot={"planned_entry_price": 201000.0},
         )
         journal.mark(client_id, OrderStatus.OPEN, exchange_uuid="open-order-1")
+        # 취소 ACK가 아닌 REST 최종 상태를 모의한다.
+        mock_exchange.get_order.return_value = {"state": "cancel", "executed_volume": "0", "remaining_volume": "0.5", "price": "200000", "paid_fee": "0"}
+        mock_exchange.round_volume.side_effect = lambda _market, volume: volume
 
         executor = SafeOrderExecutor(journal)
         executor.submit = MagicMock(return_value={"uuid": "requoted-order-2"})
@@ -136,6 +142,7 @@ class ExecutionMicrostructureProTests(unittest.TestCase):
             trailing_tracker=TrailingStopTracker(data_dir=self.test_dir),
             telegram=MagicMock(),
         )
+        engine.ws_client = MagicMock()
 
         count = engine.requote_pending_orders()
         self.assertEqual(count, 1)
