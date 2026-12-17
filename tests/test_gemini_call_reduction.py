@@ -2,7 +2,7 @@
 Gemini API 호출량 절감 및 1단계 안정화 기능 검증 단위 테스트:
 1. 실패 응답 네거티브 캐싱 (Negative Caching - 300초)
 2. 서버 에러(503) 및 타임아웃 발생 시 단기 모델 쿨다운(120초)
-3. AI Direct Entry 알파 점수 기준 상향 (기본 65점)
+3. AI Direct Entry 알파 점수의 기본값 및 환경 설정 검증
 4. EntryGatingResult의 called_ai 보존 및 사이클당 예산 정상 차감
 """
 
@@ -114,8 +114,9 @@ def test_server_error_and_timeout_cooldown():
 
 
 def test_ai_direct_entry_min_alpha():
-    """AI Direct Entry 최소 알파 점수(기본 55점) 및 환경변수 오버라이드 검증."""
-    assert StrategyPolicy.get_ai_direct_entry_min_alpha() == 55
+    """코드 기본값과 환경변수 우선순위를 외부 환경과 격리해 검증한다."""
+    with patch.dict("os.environ", {}, clear=True):
+        assert StrategyPolicy.get_ai_direct_entry_min_alpha() == StrategyPolicy.AI_DIRECT_ENTRY_MIN_ALPHA
 
     with patch.dict("os.environ", {"AI_DIRECT_ENTRY_MIN_ALPHA": "70"}):
         assert StrategyPolicy.get_ai_direct_entry_min_alpha() == 70
@@ -162,7 +163,7 @@ def test_pacing_budget_calculation():
 
 
 def test_screener_rank_relaxed_cache_synthesis():
-    """스크리너 후보 중 40% 이상(8개 중 4개) 유효 캐시 보유 시 API 호출 없이 합성되는지 검증."""
+    """일부 후보에만 캐시가 있으면 새로 순위를 분석하는지 검증."""
     mock_provider = MagicMock(spec=GeminiProvider)
     mock_provider.name = "gemini"
     mock_provider.exchange = "upbit"
@@ -170,10 +171,10 @@ def test_screener_rank_relaxed_cache_synthesis():
 
     now_ts = time.time()
     # 4개 종목 캐시 사전 주입 (8개 중 4개 = 50% >= 40%)
-    GeminiAnalyzer._MARKET_AI_SCORE_CACHE["KRW-A"] = {"ai_rank": 1, "ai_tier": "TIER_1", "ai_score": 90.0, "ai_reason": "캐시A", "cached_at": now_ts}
-    GeminiAnalyzer._MARKET_AI_SCORE_CACHE["KRW-B"] = {"ai_rank": 2, "ai_tier": "TIER_1", "ai_score": 85.0, "ai_reason": "캐시B", "cached_at": now_ts}
-    GeminiAnalyzer._MARKET_AI_SCORE_CACHE["KRW-C"] = {"ai_rank": 3, "ai_tier": "TIER_2", "ai_score": 70.0, "ai_reason": "캐시C", "cached_at": now_ts}
-    GeminiAnalyzer._MARKET_AI_SCORE_CACHE["KRW-D"] = {"ai_rank": 4, "ai_tier": "TIER_2", "ai_score": 65.0, "ai_reason": "캐시D", "cached_at": now_ts}
+    GeminiAnalyzer._MARKET_AI_SCORE_CACHE["upbit:NORMAL:KRW-A"] = {"ai_rank": 1, "ai_tier": "TIER_1", "ai_score": 90.0, "ai_reason": "캐시A", "cached_at": now_ts}
+    GeminiAnalyzer._MARKET_AI_SCORE_CACHE["upbit:NORMAL:KRW-B"] = {"ai_rank": 2, "ai_tier": "TIER_1", "ai_score": 85.0, "ai_reason": "캐시B", "cached_at": now_ts}
+    GeminiAnalyzer._MARKET_AI_SCORE_CACHE["upbit:NORMAL:KRW-C"] = {"ai_rank": 3, "ai_tier": "TIER_2", "ai_score": 70.0, "ai_reason": "캐시C", "cached_at": now_ts}
+    GeminiAnalyzer._MARKET_AI_SCORE_CACHE["upbit:NORMAL:KRW-D"] = {"ai_rank": 4, "ai_tier": "TIER_2", "ai_score": 65.0, "ai_reason": "캐시D", "cached_at": now_ts}
 
     candidates = [
         {"market": f"KRW-{c}", "trade_price": 1000.0, "change_rate": 0.02, "acc_trade_price_24h": 1e10}
@@ -182,7 +183,7 @@ def test_screener_rank_relaxed_cache_synthesis():
 
     with patch.object(analyzer, "_call_gemini_json") as mock_call:
         ranked = analyzer.rank_candidate_markets(candidates, btc_regime="NORMAL")
-        mock_call.assert_not_called()  # API 호출이 없어야 함!
+        mock_call.assert_called_once()  # 미평가 후보가 있으므로 새로 분석한다.
         assert len(ranked) == 8
         assert ranked[0]["market"] == "KRW-A"
 

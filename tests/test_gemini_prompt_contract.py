@@ -159,7 +159,7 @@ class TestGeminiEntryPromptContract(unittest.TestCase):
         self.assertIn("4H/1H MTF 게이트는 면제", sent_prompt)
         self.assertIn("현재 알파 승인 기준: 75점 이상", sent_prompt)
         self.assertIn("20억 원", sent_prompt)
-        self.assertIn("1.5%~8%", sent_prompt)
+        self.assertIn("1.5%~5%", sent_prompt)
         self.assertIn("MOMENTUM_BREAKOUT/RECOVERY_REBOUND/CONFIRMED 근거로 NEW_LISTING 조건을 대체하지 마세요", sent_prompt)
         self.assertIn("신규상장 초기 수급을 일반 확인형·모멘텀·반등 근거로 바꾸어 해석하지 마세요", sent_prompt)
 

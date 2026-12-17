@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import re
 import threading
@@ -6,6 +7,36 @@ import time
 from typing import Any, ClassVar
 
 import requests
+
+
+def _cache_market_snapshot(candles, orderbook):
+    """거래량과 호가가 유효하지 않으면 안전하게 분석 캐시를 사용하지 않는다."""
+    try:
+        unit = orderbook["orderbook_units"][0]
+        values = tuple(float(x) for x in (
+            candles[0]["candle_acc_trade_volume"], orderbook["total_bid_size"],
+            orderbook["total_ask_size"], unit["bid_price"], unit["ask_price"],
+        ))
+        return values if all(math.isfinite(x) and x > 0 for x in values) else None
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def _cache_snapshot_matches(previous, current):
+    """거래량·매수/매도 잔량 10%, 최우선 호가 0.5% 변화를 기준으로 재분석한다."""
+    if previous is None or current is None:
+        return False
+    return all(abs(new / old - 1) < (0.10 if i < 3 else 0.005)
+               for i, (old, new) in enumerate(zip(previous, current)))
+
+
+def _rank_price_matches(previous, current):
+    """가격 누락이나 0.5% 이상 변동은 순위 캐시를 무효화한다."""
+    try:
+        old, new = float(previous), float(current)
+        return math.isfinite(old) and math.isfinite(new) and old > 0 and new > 0 and abs(new / old - 1) < 0.005
+    except (TypeError, ValueError):
+        return False
 
 from ai_provider import AIProvider, AIProviderTelemetry, BaseGeminiProvider, GeminiProvider
 from gemini_telemetry import GeminiTelemetry
@@ -1048,7 +1079,7 @@ class GeminiAnalyzer:
             logger.warning("%s API 키가 설정되지 않았습니다.", self.provider_label)
             return {"status": "PAUSE", "action": "HOLD", "reason": "API Key 누락"}
 
-        # 0. 동일 5분봉 캔들 분석 캐시 검사 (재시작 및 5분 이내 중복 API 호출 낭비 원천 차단)
+        # 동일 봉에서도 BUY는 재분석하고 HOLD는 짧은 시간과 가격 변동 조건에서만 재사용한다.
         time_slot = int(time.time() // 300)  # 5분 타임블록
         candle_ts = ""
         if candles:
@@ -1071,9 +1102,18 @@ class GeminiAnalyzer:
             f"ENTRY:{exchange_scope}:{market}:{regime_upper}:{int(night_active)}:"
             f"{normalized_candidate_type}:{normalized_policy_mode}:{normalized_momentum_phase}"
         )
+        market_snapshot = _cache_market_snapshot(candles, orderbook)
         if hasattr(self, "_analysis_cache") and cache_key in self._analysis_cache:
             cached_entry = self._analysis_cache[cache_key]
-            if (time.time() - float(cached_entry.get("cached_at", 0))) < 540.0:
+            # 실패 HOLD는 재시도 폭주를 막되 신규 매수는 계속 차단한다.
+            if cached_entry.get("failure") and time.time() - float(cached_entry.get("cached_at", 0)) < 300:
+                self._record_cache_hit(market)
+                return dict(cached_entry["result"])
+            if (str(cached_entry.get("result", {}).get("action", "HOLD")).upper() == "HOLD"
+                and (time.time() - float(cached_entry.get("cached_at", 0))) < min(300.0, max(60.0, float(os.getenv("GEMINI_ENTRY_CACHE_SEC", "300"))))
+                and _cache_snapshot_matches(cached_entry.get("market_snapshot"), market_snapshot)
+                and float(cached_entry.get("price", 0) or 0) > 0
+                and abs(current_price / float(cached_entry["price"]) - 1) < 0.005):
                 logger.info(f"⚡ [{market}] 동일 5분봉 AI 분석 캐시 재사용 ({self.provider_label} 중복 호출 생략, 쿼터 보존)")
                 self._record_cache_hit(market)
                 return dict(cached_entry["result"])
@@ -1086,10 +1126,11 @@ class GeminiAnalyzer:
             # 이전 BUY 판단은 다음 확정봉에서 항상 다시 검증한다. 안정적인 HOLD만 장기 재사용한다.
             if (
                 cached_action == "HOLD"
+                and _cache_snapshot_matches(cached_entry.get("market_snapshot"), market_snapshot)
                 and (time.time() - float(cached_entry.get("cached_at", 0))) < entry_cache_ttl
-                and price_change < 0.015
+                and price_change < 0.005
             ):
-                logger.info(f"⚡ [{market}] 안정 구간 AI 분석 캐시 재사용 ({int(entry_cache_ttl // 60)}분/1.5%% 가격변화 이내, 쿼터 보존)")
+                logger.info(f"⚡ [{market}] 안정 구간 AI 분석 캐시 재사용 ({int(entry_cache_ttl // 60)}분/0.5%% 가격변화 이내, 쿼터 보존)")
                 self._record_cache_hit(market)
                 return dict(cached_entry["result"])
 
@@ -1434,9 +1475,9 @@ class GeminiAnalyzer:
                    "stop_loss": stop_l, "alloc_pct": alloc_p, "reason": f"[{model}] {reason_t}",
                    "alpha_score": int(parsed.get("ALPHA_SCORE") or parsed.get("alpha_score", 0) or 0)}
             if hasattr(self, "_analysis_cache") and cache_key:
-                self._analysis_cache[cache_key] = {"cached_at": time.time(), "result": res}
+                self._analysis_cache[cache_key] = {"cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": res}
                 self._analysis_cache[stable_cache_key] = {
-                    "cached_at": time.time(), "price": current_price, "result": res,
+                    "cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": res,
                 }
             return res
 
@@ -1449,9 +1490,9 @@ class GeminiAnalyzer:
             }
             # [네거티브 캐싱] 실패한 응답도 300초(5분) 동안 캐시하여 다음 사이클에서 동일 종목 무한 재호출 폭풍 차단
             if hasattr(self, "_analysis_cache") and cache_key:
-                self._analysis_cache[cache_key] = {"cached_at": time.time(), "result": fail_res}
+                self._analysis_cache[cache_key] = {"cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": fail_res, "failure": True}
                 self._analysis_cache[stable_cache_key] = {
-                    "cached_at": time.time(), "price": current_price, "result": fail_res,
+                    "cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": fail_res,
                 }
             return fail_res
 
@@ -1464,9 +1505,9 @@ class GeminiAnalyzer:
             btc_regime=btc_regime, is_night=night_active, candidate_type=normalized_candidate_type,
         )
         if hasattr(self, "_analysis_cache") and cache_key:
-            self._analysis_cache[cache_key] = {"cached_at": time.time(), "result": local_res}
+            self._analysis_cache[cache_key] = {"cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": local_res}
             self._analysis_cache[stable_cache_key] = {
-                "cached_at": time.time(), "price": current_price, "result": local_res,
+                "cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": local_res,
             }
         return local_res
 
@@ -1639,7 +1680,7 @@ class GeminiAnalyzer:
                     "confidence": conf,
                 }
                 if hasattr(self, "_holding_eval_cache") and cache_key:
-                    self._holding_eval_cache[cache_key] = {"cached_at": time.time(), "result": res}
+                    self._holding_eval_cache[cache_key] = {"cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": res}
                 logger.info(f"🤖 [{market}] AI 포지션 진단: {act} ({reason_txt}) | 현재 손익: {pnl_pct:+.2f}%")
                 return res
         except Exception as e:
@@ -1663,21 +1704,30 @@ class GeminiAnalyzer:
             return candidates
 
         # 후보 순서·경미한 가격 변동은 재랭킹 사유가 아니므로 거래소별 정렬된 마켓 집합을 사용한다.
-        # 기본 30분 캐시는 로컬 알파 필터를 통과한 신규 후보에만 AI 예산을 쓰게 한다.
+        # 캐시 시간은 설정값을 따르며 레짐이 달라지면 별도로 분석한다.
         exchange_scope = str(getattr(self.provider, "exchange", "default")).lower()
-        cand_keys = ",".join(sorted(str(c.get("market", "")).upper() for c in candidates[:8]))
-        cache_key = f"RANK:{exchange_scope}:{cand_keys}"
+        cand_keys = ",".join(sorted(str(c.get("market", "")).upper() for c in candidates))
+        regime_scope = str(btc_regime or "NORMAL").upper()
+        # 레짐 변경 시 이전 후보 점수와 순위를 재사용하지 않는다.
+        score_scope = f"{exchange_scope}:{regime_scope}"
+        cache_key = f"RANK:{score_scope}:{cand_keys}"
         rank_cache_ttl = max(300.0, float(os.getenv("GEMINI_RANK_CACHE_SEC", "900")))
         now_ts = time.time()
+        current_prices = {str(c.get("market", "")).upper(): c.get("trade_price") for c in candidates}
         if hasattr(self, "_screener_rank_cache") and cache_key in self._screener_rank_cache:
             cached = self._screener_rank_cache[cache_key]
-            if (now_ts - float(cached.get("cached_at", 0))) < rank_cache_ttl:
+            if ((now_ts - float(cached.get("cached_at", 0))) < rank_cache_ttl
+                and all(_rank_price_matches(cached.get("prices", {}).get(m), price) for m, price in current_prices.items())):
                 self._record_cache_hit("RANK")
-                return list(cached["result"])
+                # 순위 정보만 재사용하고 가격 등 후보 데이터는 현재 값을 유지한다.
+                current = {str(c.get("market", "")).upper(): c for c in candidates}
+                return [dict(current[str(c.get("market", "")).upper()], **{
+                    k: c[k] for k in ("ai_rank", "ai_tier", "ai_score", "ai_reason") if k in c
+                }) for c in cached["result"] if str(c.get("market", "")).upper() in current]
 
         # 개별 종목 점수 캐시(_MARKET_AI_SCORE_CACHE) 활용: 거래소 스코프별로 격리해 교차 오염 방지
         if hasattr(self, "_MARKET_AI_SCORE_CACHE"):
-            score_prefix = f"{exchange_scope}:"
+            score_prefix = f"{score_scope}:"
             valid_cached = {
                 k[len(score_prefix):]: meta
                 for k, meta in self._MARKET_AI_SCORE_CACHE.items()
@@ -1686,8 +1736,11 @@ class GeminiAnalyzer:
             top_candidates = candidates[:8]
             cached_count = sum(1 for c in top_candidates if c.get("market", "").upper() in valid_cached)
             uncached_markets = [c.get("market", "").upper() for c in top_candidates if c.get("market", "").upper() not in valid_cached]
-            if len(top_candidates) >= 2 and cached_count > 0 and (cached_count / len(top_candidates)) >= 0.4 and len(uncached_markets) <= 4:
-                # 40% 이상 유효 캐시 보유 ➜ API 호출 생략하고 캐시 점수 합성
+            if (len(top_candidates) >= 2 and cached_count > 0 and (cached_count / len(top_candidates)) >= 0.4
+                and not uncached_markets and all(m in valid_cached for m in current_prices)
+                and all(_rank_price_matches(valid_cached[m].get("price"), price)
+                        for m, price in current_prices.items() if m in valid_cached)):
+                # 모든 후보에 유효한 가격 기준이 있는 경우에만 점수를 합성한다.
                 self._record_cache_hit("RANK")
                 logger.info(f"⚡ [{self.provider_label} AI 랭킹] 개별 종목 캐시 재사용 (미평가 {len(uncached_markets)}개 ➜ API 호출 생략, 쿼터 보존)")
                 tier_order = {"TIER_1": 1, "TIER_2": 2, "TIER_3": 3, "REJECT": 9}
@@ -1710,7 +1763,7 @@ class GeminiAnalyzer:
                         -x.get("ai_score", 50),
                     )
                 )
-                self._screener_rank_cache[cache_key] = {"cached_at": now_ts, "result": ranked_candidates}
+                self._screener_rank_cache[cache_key] = {"cached_at": min(valid_cached[m]["cached_at"] for m in current_prices), "result": ranked_candidates, "prices": {m: valid_cached[m]["price"] for m in current_prices}}
                 return ranked_candidates
 
         try:
@@ -1783,7 +1836,7 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
                             if len(self._MARKET_AI_SCORE_CACHE) > 500:
                                 oldest_key = next(iter(self._MARKET_AI_SCORE_CACHE))
                                 self._MARKET_AI_SCORE_CACHE.pop(oldest_key, None)
-                            self._MARKET_AI_SCORE_CACHE[f"{exchange_scope}:{m_code}"] = dict(r_info, cached_at=now_ts)
+                            self._MARKET_AI_SCORE_CACHE[f"{score_scope}:{m_code}"] = dict(r_info, cached_at=now_ts, price=current_prices.get(m_code))
 
                 ranked_candidates = []
                 for c in candidates:
@@ -1804,7 +1857,7 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
                 )
 
                 if hasattr(self, "_screener_rank_cache") and cache_key:
-                    self._screener_rank_cache[cache_key] = {"cached_at": now_ts, "result": ranked_candidates}
+                    self._screener_rank_cache[cache_key] = {"cached_at": now_ts, "result": ranked_candidates, "prices": current_prices}
 
                 logger.info("✨ [%s AI 후보 종목 랭킹 완료]", self.provider_label)
                 for rk, item in enumerate(ranked_candidates[:5], 1):

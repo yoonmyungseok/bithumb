@@ -80,9 +80,14 @@ class TestGeminiCacheOptimization(unittest.TestCase):
 
         # 2. 새로운 두 번째 인스턴스에서 동일 후보군 호출 -> 캐시 적중
         analyzer_2 = GeminiAnalyzer(api_key="test-key")
-        res2 = analyzer_2.rank_candidate_markets(candidates)
+        updated = [dict(c, trade_price=c["trade_price"] + 1) for c in candidates]
+        res2 = analyzer_2.rank_candidate_markets(updated)
         self.assertEqual(mock_call.call_count, 1)  # API 호출 생략
         self.assertEqual(len(res2), 2)
+        self.assertEqual(res2[0]["trade_price"], updated[0]["trade_price"])
+        # 레짐 변경은 기존 순위와 종목별 점수 캐시를 모두 무효화한다.
+        analyzer_2.rank_candidate_markets(updated, btc_regime="RISK_OFF")
+        self.assertEqual(mock_call.call_count, 2)
 
         snap = GeminiTelemetry.snapshot()
         self.assertGreaterEqual(snap.cache_hits, 1)

@@ -31,7 +31,7 @@ class TestGeminiCallOptimization(unittest.TestCase):
 
     @patch.object(GeminiAnalyzer, "_call_gemini_json")
     def test_rank_candidate_individual_cache_synthesis(self, mock_call):
-        """후보 종목 중 일부만 바뀌었을 때 API 재호출 없이 개별 캐시가 합성되는지 검증"""
+        """신규 후보가 포함되면 이전 점수만으로 합성하지 않고 재분석하는지 검증"""
         mock_call.return_value = [
             {"market": "KRW-BTC", "rank": 1, "tier": "TIER_1", "score": 95, "reason": "대장주 랠리"},
             {"market": "KRW-ETH", "rank": 2, "tier": "TIER_1", "score": 90, "reason": "알트 대장"},
@@ -53,7 +53,7 @@ class TestGeminiCallOptimization(unittest.TestCase):
         self.assertEqual(len(res1), 4)
 
         # 2. 2차 호출: 3개 종목은 기존과 동일하고 1개(KRW-DOGE)만 신규 진입 (75% 캐시 커버리지)
-        # -> API 호출 없이 개별 캐시 합성으로 응답해야 함 (mock_call count 유지)
+        # -> 신규 후보가 있으므로 API를 다시 호출한다.
         batch2 = [
             {"market": "KRW-BTC", "trade_price": 100_500_000},
             {"market": "KRW-ETH", "trade_price": 4_020_000},
@@ -61,7 +61,7 @@ class TestGeminiCallOptimization(unittest.TestCase):
             {"market": "KRW-DOGE", "trade_price": 200},  # 신규 종목 1개
         ]
         res2 = analyzer.rank_candidate_markets(batch2)
-        self.assertEqual(mock_call.call_count, 1)  # API 추가 호출 없음!
+        self.assertEqual(mock_call.call_count, 2)
         self.assertEqual(len(res2), 4)
 
         # BTC는 기존 캐시된 점수(95점, TIER_1)가 유지되어야 함
@@ -74,13 +74,10 @@ class TestGeminiCallOptimization(unittest.TestCase):
         self.assertEqual(doge_meta["ai_tier"], "TIER_2")
         self.assertEqual(doge_meta["ai_score"], 50.0)
 
-        # 텔레메트리 캐시 적중 카운트 증가 확인
-        snap = GeminiTelemetry.snapshot()
-        self.assertGreaterEqual(snap.cache_hits, 1)
 
     @patch("requests.post")
     def test_analyze_5m_timeslot_cache_stability(self, mock_post):
-        """실시간 틱 가격이 조금 달라져도 5분 타임블록 내에서는 analyze API 호출이 중복되지 않는지 검증"""
+        """동일 봉이라도 BUY 판단을 재사용하지 않는지 검증"""
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {
@@ -127,10 +124,7 @@ class TestGeminiCallOptimization(unittest.TestCase):
             avg_buy_price=0.0,
         )
         self.assertEqual(res2["action"], "BUY")
-        self.assertEqual(mock_post.call_count, 1)  # 캐시 적중으로 API 호출 억제
-
-        snap = GeminiTelemetry.snapshot()
-        self.assertGreaterEqual(snap.cache_hits, 1)
+        self.assertEqual(mock_post.call_count, 2)  # BUY는 같은 봉에서도 새로 분석한다
 
     @patch("requests.post")
     def test_analyze_stable_15m_cache_reuses_new_confirmed_candle(self, mock_post):
@@ -146,11 +140,47 @@ class TestGeminiCallOptimization(unittest.TestCase):
             {"trade_price": 1000.0, "opening_price": 995.0, "high_price": 1010.0, "low_price": 990.0, "candle_acc_trade_volume": 100.0, "candle_date_time_utc": "2026-09-05T14:00:00"}
             for _ in range(30)
         ]
-        analyzer.analyze("KRW-BTC", 1000.0, candles, 1_000_000, 0.0, 0.0)
-        # 다음 확정봉으로 갱신되었지만 가격 변화가 1.5% 이내이면 15분 안정 캐시를 사용한다.
+        book = {"total_bid_size": 100, "total_ask_size": 100, "orderbook_units": [{"bid_price": 999, "ask_price": 1001}]}
+        analyzer.analyze("KRW-BTC", 1000.0, candles, 1_000_000, 0.0, 0.0, orderbook=book)
+        # 다음 확정봉으로 갱신되었지만 가격 변화가 0.5% 미만이면 안정 캐시를 사용한다.
         next_candles = [dict(candles[0], candle_date_time_utc="2026-09-05T14:05:00"), *candles[1:]]
-        analyzer.analyze("KRW-BTC", 1005.0, next_candles, 1_000_000, 0.0, 0.0)
+        analyzer.analyze("KRW-BTC", 1004.0, next_candles, 1_000_000, 0.0, 0.0, orderbook=book)
         self.assertEqual(mock_post.call_count, 1)
+
+    @patch("requests.post")
+    def test_hold_cache_invalidated_by_orderbook_and_volume(self, mock_post):
+        """가격이 일정해도 호가 잔량과 거래량의 큰 변화는 재분석한다."""
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"candidates": [{"content": {"parts": [{"text": '{"STATUS":"ACTIVE","ACTION":"HOLD","ENTRY_PRICE":1000,"TARGET_PRICE":1050,"STOP_LOSS":980,"ALLOC_PCT":0,"ALPHA_SCORE":60,"REASON":"관망"}'}]}}]}
+        mock_post.return_value = response
+        analyzer = GeminiAnalyzer(api_key="test-key")
+        candles = [{"trade_price": 1000, "opening_price": 995, "high_price": 1010, "low_price": 990, "candle_acc_trade_volume": 100, "timestamp": 1} for _ in range(30)]
+        book = {"total_bid_size": 100, "total_ask_size": 100, "orderbook_units": [{"bid_price": 999, "ask_price": 1001}]}
+        def analyze(data, orderbook):
+            return analyzer.analyze("KRW-BTC", 1000, data, 1000000, 0, 0, orderbook=orderbook)
+        analyze(candles, book)
+        analyze(candles, book)
+        self.assertEqual(mock_post.call_count, 1)
+        changed_book = dict(book, total_bid_size=120)
+        analyze(candles, changed_book)
+        self.assertEqual(mock_post.call_count, 2)
+        changed_candles = [dict(candles[0], candle_acc_trade_volume=120), *candles[1:]]
+        analyze(changed_candles, changed_book)
+        self.assertEqual(mock_post.call_count, 3)
+        analyze(changed_candles, None)
+        self.assertEqual(mock_post.call_count, 4)
+
+    @patch.object(GeminiAnalyzer, "_call_gemini_json")
+    def test_rank_price_change_forces_new_analysis(self, mock_call):
+        """후보 가격 변동은 묶음 캐시와 개별 점수 재사용을 모두 차단한다."""
+        mock_call.return_value = [{"market": "KRW-A", "rank": 1}, {"market": "KRW-B", "rank": 2}]
+        analyzer = GeminiAnalyzer(api_key="test-key")
+        candidates = [{"market": "KRW-A", "trade_price": 1000}, {"market": "KRW-B", "trade_price": 1000}]
+        analyzer.rank_candidate_markets(candidates)
+        analyzer.rank_candidate_markets(candidates)
+        self.assertEqual(mock_call.call_count, 1)
+        analyzer.rank_candidate_markets([dict(candidates[0], trade_price=1010), candidates[1]])
+        self.assertEqual(mock_call.call_count, 2)
 
     def test_1h_trend_filter_logic(self):
         """1시간봉 역배열 하락세 종목의 1H 추세 사전 필터 차단 검증"""
