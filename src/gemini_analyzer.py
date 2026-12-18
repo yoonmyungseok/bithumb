@@ -1233,6 +1233,9 @@ class GeminiAnalyzer:
                 "중기/추세추종 스윙(SWING) 전용 경로입니다. 대형 메이저 및 24h 거래대금 100억 원 이상 우량 알트코인을 대상으로 하며, "
                 "4시간봉 확정 EMA20 상단 지지(>= +0.5%)와 1시간봉 EMA20/EMA50 정배열·추세 지지를 필수 검증합니다. "
                 f"RISK_OFF 약세장에서는 비쇼크 구간에 한해 BTC 대비 상대강도(RS +{StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT:.1f}% 이상) 주도주만 제한 허용합니다. "
+                f"5분봉 단기 과열 및 꼭짓점 추격을 막기 위해 5분봉 RSI <= {StrategyPolicy.SWING_MAX_RSI:.0f}, "
+                f"%B <= {StrategyPolicy.SWING_MAX_PCT_B:.2f}, 직전 12봉 고점 대비 최소 "
+                f"{StrategyPolicy.SWING_MIN_DISTANCE_BELOW_HIGH * 100:.1f}% 눌림 이격을 필수로 확인합니다. "
                 f"목표 수익률은 +{StrategyPolicy.SWING_TARGET_PCT * 100:.1f}%(메이저 +{StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT * 100:.1f}%), "
                 f"손절선은 -{StrategyPolicy.SWING_STOP_LOSS_PCT * 100:.1f}% 기준이며, 시간 기반 타임스탑을 면제하고 4H 추세 이탈 시에만 청산합니다. "
                 f"기본 배분 비중은 최대 {StrategyPolicy.SWING_ALLOC_RATIO * 100:.0f}%입니다."
@@ -1329,12 +1332,12 @@ class GeminiAnalyzer:
                 risk_off_instruction = (
                     f"약세장 유연형 스윙(SWING) 경로입니다. 매크로 쇼크나 CRASH가 아닌 일반 RISK_OFF에서는 "
                     f"BTC 대비 상대강도(RS +{StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT:.1f}% 이상)가 확인된 독자 강세 주도주이면서 "
-                    "4H EMA20 지지 및 1H 추세가 살아있을 때만 BUY를 검토하고, 그 외 역배열·약세 종목은 HOLD를 반환하세요."
+                    f"4H EMA20 지지, 1H 추세, 5분봉 비과열(RSI <= {StrategyPolicy.SWING_MAX_RSI:.0f}, %B <= {StrategyPolicy.SWING_MAX_PCT_B:.2f}, 전고점 대비 {StrategyPolicy.SWING_MIN_DISTANCE_BELOW_HIGH * 100:.1f}% 이상 눌림)이 살아있을 때만 BUY를 검토하고, 그 외 역배열·약세·고점 추격 종목은 HOLD를 반환하세요."
                 )
             else:
                 risk_off_instruction = (
-                    "약세장(RISK_OFF) 구간입니다. 스윙 전용 모드에서는 4H EMA20(+0.5% 이상) 및 1H 정배열, "
-                    "BTC 대비 상대강도(RS +1.5% 이상)가 확인된 주도주만 선별적으로 검토하고 그 외 약세 종목은 HOLD를 반환하세요."
+                    f"약세장(RISK_OFF) 구간입니다. 스윙 전용 모드에서는 4H EMA20(+0.5% 이상) 및 1H 정배열, "
+                    f"BTC 대비 상대강도(RS +1.5% 이상), 5분봉 비과열(RSI <= {StrategyPolicy.SWING_MAX_RSI:.0f}, %B <= {StrategyPolicy.SWING_MAX_PCT_B:.2f}, 전고점 대비 {StrategyPolicy.SWING_MIN_DISTANCE_BELOW_HIGH * 100:.1f}% 이상 눌림)이 확인된 주도주만 선별적으로 검토하고 그 외 약세 종목은 HOLD를 반환하세요."
                 )
         else:
             risk_off_instruction = "비트코인 15분 대폭락(CRASH)이거나 시장 데이터가 불확실한 경우에만 신규 매수를 차단하고 HOLD를 반환하세요. 그 외에는 개별 종목의 기술적 지표와 수급을 최우선 평가하여 독립적으로 승인하세요."

@@ -1,5 +1,9 @@
 # 변경 이력
 
+## 2026-12-19
+
+- `SWING` 진입 분기(`entry_signal`)에 5분봉 단기 과열 및 전고점 정점 추격 차단 가드(`SWING_MIN_DISTANCE_BELOW_HIGH=0.003`, `SWING_MAX_PCT_B=0.75`, `SWING_MAX_RSI=70.0`)를 추가하고, `GeminiAnalyzer` 프롬프트·`GeminiProvider.SYSTEM_INSTRUCTION`·설계 문서·단위/프롬프트 회귀 테스트를 동기화했다.
+
 ## 2026-12-17
 
 - 미체결 주문 재정정 검사를 취소보다 먼저 수행하고 계획가 상한과 REST 취소 확인을 유지하며 정정을 한 차례로 제한했다.

@@ -53,6 +53,7 @@
   - **스윙 과열 상투 추격 차단**:
     - `MarketScreener.scan_swing_markets()`는 당일 등락률이 `StrategyPolicy.SWING_MAX_CHANGE_RATE`(15%)를 초과한 급등 종목을 후보에서 제외한다.
     - `evaluate_swing_trend_entry()`는 4H EMA20 상단 지지(+0.5% 이상)와 함께 과열 이격 상한(`StrategyPolicy.SWING_MAX_4H_EMA20_DISPARITY`, 4H EMA20 대비 +15% 초과)을 검증해 고점 추격 진입을 차단한다.
+    - `entry_signal(entry_type="SWING")`은 1H/4H 추세와 함께 5분봉 단기 과열 상한(`StrategyPolicy.SWING_MAX_RSI = 70.0`, `StrategyPolicy.SWING_MAX_PCT_B = 0.75`) 및 직전 12봉 전고점 대비 최소 눌림 이격(`StrategyPolicy.SWING_MIN_DISTANCE_BELOW_HIGH = 0.003`, 0.3%)을 검증해 5분봉 꼭짓점(0.00%) 추격을 차단한다.
 - **스마트 오더 체결(Smart Order Placement) 및 매수 호가 적극성 정책**:
   - 상승장에서 양봉 추세 시 매수 호가 내림(`floor`) 지정가가 체결되지 못하고 3분 타임아웃(`clean_stale_orders`)으로 취소되는 결함을 방지하기 위해 스마트 테이커 조건을 현실화한다.
   - 고알파(`alpha_score >= 65`), 모멘텀 돌파(`MOMENTUM_BREAKOUT`), 신규상장(`NEW_LISTING`) 또는 고확신 매수 셋업의 경우, 호가 스프레드가 0.50% 이내이고 최우선 매도호가(Ask 1)가 현재가 대비 0.50% 이내이면 최우선 매도호가로 제출하여 즉시 체결을 유도한다.

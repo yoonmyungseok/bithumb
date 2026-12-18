@@ -235,7 +235,9 @@ class StrategyPolicy:
     SWING_RISK_OFF_MIN_RS_PCT: float = 1.5               # RISK_OFF 유연형 스윙 최소 상대강도 (+1.5% 이상)
     SWING_MIN_ALPHA_SCORE: int = 55                      # 스윙 최소 알파 점수
     SWING_MIN_ALPHA_SCORE_RISK_OFF: int = 60             # RISK_OFF 유연형 스윙 최소 알파 점수
-    SWING_MAX_RSI: float = 75.0                          # 스윙 5분봉 단기 과열 상한 (극단 과열만 차단)
+    SWING_MAX_RSI: float = 70.0                          # 스윙 5분봉 단기 과열 상한 (단기 꼭지 추격 방지)
+    SWING_MAX_PCT_B: float = 0.75                        # 스윙 5분봉 볼린저 %B 단기 과열 상한
+    SWING_MIN_DISTANCE_BELOW_HIGH: float = 0.003         # 스윙 5분봉 직전 12봉 고점 대비 최소 눌림 이격(0.3%)
     SWING_1H_EMA20_MIN_RATIO: float = 1.000              # 1H 현재가 >= 1H EMA20 지지 비율
     SWING_1H_EMA_ALIGNMENT_RATIO: float = 0.995          # 1H EMA20 >= 1H EMA50 * 0.995 정배열 유지 비율
 
@@ -2165,7 +2167,8 @@ def entry_signal(
         entry_alpha_threshold = get_shakeout_sweep_alpha_threshold(btc_regime, night_active)
         allowed = hard_gate_btc and shakeout_sweep_passed and total_score >= entry_alpha_threshold
     elif normalized_entry_type == "SWING":
-        # 스윙(1H/4H 추세 추종): 5분봉 단타 눌림목 필터 대신 1H/4H 추세 및 단기 과열/매도벽/윗꼬리만 검증한다.
+        # 스윙(1H/4H 추세 추종): 5분봉 단타 눌림목 필터 대신 1H/4H 추세와
+        # 최소한의 5분봉 단기 과열·전고점 정점 추격(0.00%)·매도벽·윗꼬리를 함께 검증한다.
         swing_1h_ok = True
         if candles_1h and len(candles_1h) >= 20:
             p1h_swing = [float(c.get("trade_price", 0.0)) for c in candles_1h]
@@ -2176,6 +2179,8 @@ def entry_signal(
                 and ema20_1h_swing >= ema50_1h_swing * StrategyPolicy.SWING_1H_EMA_ALIGNMENT_RATIO
             )
         swing_rsi_ok = rsi_hard_min <= rsi <= StrategyPolicy.SWING_MAX_RSI
+        swing_pct_b_ok = pct_b <= StrategyPolicy.SWING_MAX_PCT_B
+        swing_not_near_high = distance_below_recent_high >= StrategyPolicy.SWING_MIN_DISTANCE_BELOW_HIGH
         swing_disparity_ok = current <= (ma20 * StrategyPolicy.MAX_MA20_DISPARITY_MOMENTUM)
         swing_not_dumping = current >= (open_0 * 0.992)
         swing_rs_ok = True
@@ -2190,6 +2195,8 @@ def entry_signal(
             hard_gate_btc
             and swing_1h_ok
             and swing_rsi_ok
+            and swing_pct_b_ok
+            and swing_not_near_high
             and swing_disparity_ok
             and hard_gate_shadow
             and hard_gate_orderbook
@@ -2309,6 +2316,15 @@ def entry_signal(
         reasons.append(f"모멘텀 돌파 {momentum_breakout_reason}")
     elif normalized_entry_type == "SHAKEOUT_SWEEP":
         reasons.append(f"개미털기 스윕 {shakeout_sweep_reason}")
+    elif normalized_entry_type == "SWING":
+        if not swing_not_near_high:
+            reasons.append(
+                f"스윙 전고점 근접 차단({distance_below_recent_high * 100:.2f}% < {StrategyPolicy.SWING_MIN_DISTANCE_BELOW_HIGH * 100:.2f}%)"
+            )
+        if not swing_pct_b_ok:
+            reasons.append(f"스윙 %B 과열 차단({pct_b:.2f} > {StrategyPolicy.SWING_MAX_PCT_B:.2f})")
+        if not swing_rsi_ok:
+            reasons.append(f"스윙 RSI 과열 차단({rsi:.1f} > {StrategyPolicy.SWING_MAX_RSI:.1f})")
 
     final_target_price = round(target_price, 4 if current < 1.0 else 2)
     final_stop_loss = round(stop_loss, 4 if current < 1.0 else 2)

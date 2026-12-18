@@ -57,15 +57,16 @@ class TestSwingOnlyTransition(unittest.TestCase):
         self.assertIn("1H EMA20/50 역배열", reason_rev)
 
     def test_entry_signal_swing_normal_and_risk_off_rs_gate(self):
-        # 5분봉 현실적 등락 + 최근 반등 + 거래량 증가 (RSI 50~65 구간, 알파 60점 이상)
-        pattern_5m = [104.2, 103.6, 103.9, 103.4, 103.7, 103.2, 103.5, 103.0, 103.3, 102.9] + [
+        # 5분봉 현실적 등락 + 최근 고점(104.2) 대비 ~1.0% 눌림 반등 + 거래량 증가 (RSI <= 70, %B <= 0.75, 알파 60점 이상)
+        pattern_5m = [103.2, 103.0, 104.2, 103.5, 103.8, 103.2, 103.5, 103.0, 103.3, 102.9] + [
             102.5 + (0.3 if i % 2 == 0 else -0.2) for i in range(20)
         ]
         candles_5m = _make_candles(pattern_5m, volume=1000.0)
         candles_5m[0]["candle_acc_trade_volume"] = 3500.0
-        candles_5m[0]["opening_price"] = 103.5
-        candles_5m[0]["high_price"] = 104.25
-        candles_5m[0]["low_price"] = 103.4
+        candles_5m[0]["opening_price"] = 103.0
+        candles_5m[0]["high_price"] = 103.3
+        candles_5m[0]["low_price"] = 102.9
+        candles_5m[2]["high_price"] = 104.25
         candles_1h = _make_candles([104.2] * 5 + [102.0] * 15 + [95.0] * 35, volume=5000.0)
         orderbook = {
             "orderbook_units": [
@@ -245,14 +246,15 @@ class TestSwingOnlyTransition(unittest.TestCase):
         cands = screener.scan_swing_markets(top_count=4, held_markets=[], btc_regime="RISK_OFF")
         self.assertEqual([c["market"] for c in cands], ["KRW-ALTA"])
 
-        pattern_5m = [104.2, 103.6, 103.9, 103.4, 103.7, 103.2, 103.5, 103.0, 103.3, 102.9] + [
+        pattern_5m = [103.2, 103.0, 104.2, 103.5, 103.8, 103.2, 103.5, 103.0, 103.3, 102.9] + [
             102.5 + (0.3 if i % 2 == 0 else -0.2) for i in range(20)
         ]
         candles_5m = _make_candles(pattern_5m, volume=1000.0)
         candles_5m[0]["candle_acc_trade_volume"] = 3500.0
-        candles_5m[0]["opening_price"] = 103.5
-        candles_5m[0]["high_price"] = 104.25
-        candles_5m[0]["low_price"] = 103.4
+        candles_5m[0]["opening_price"] = 103.0
+        candles_5m[0]["high_price"] = 103.3
+        candles_5m[0]["low_price"] = 102.9
+        candles_5m[2]["high_price"] = 104.25
         candles_1h = _make_candles([104.2] * 5 + [102.0] * 15 + [95.0] * 35, volume=5000.0)
         orderbook = {
             "orderbook_units": [
@@ -292,6 +294,80 @@ class TestSwingOnlyTransition(unittest.TestCase):
             with patch.object(StrategyPolicy, "SWING_ONLY_MODE", False):
                 tracker.reconcile_markets(["KRW-ALTSWING"], order_journal=mock_journal)
             self.assertTrue(tracker.is_swing_position("KRW-ALTSWING"))
+
+    def test_entry_signal_swing_blocks_top_chase_and_short_term_overheat(self):
+        """SWING 진입 분기가 직전 12봉 전고점 턱밑(0.3% 미만) 및 5분봉 %B/RSI 과열을 차단하는지 검증한다."""
+        self.assertEqual(StrategyPolicy.SWING_MIN_DISTANCE_BELOW_HIGH, 0.003)
+        self.assertEqual(StrategyPolicy.SWING_MAX_PCT_B, 0.75)
+        self.assertEqual(StrategyPolicy.SWING_MAX_RSI, 70.0)
+
+        # 직전 12봉 최고가와 동일한 꼭짓점(distance_below_recent_high == 0.0%) + %B > 0.75
+        pattern_top = [104.2, 103.6, 103.9, 103.4, 103.7, 103.2, 103.5, 103.0, 103.3, 102.9] + [
+            102.5 + (0.3 if i % 2 == 0 else -0.2) for i in range(20)
+        ]
+        candles_top = _make_candles(pattern_top, volume=1000.0)
+        candles_top[0]["candle_acc_trade_volume"] = 3500.0
+        candles_top[0]["opening_price"] = 103.5
+        candles_top[0]["high_price"] = 104.2
+        candles_top[0]["low_price"] = 103.4
+        candles_1h = _make_candles([104.2] * 5 + [102.0] * 15 + [95.0] * 35, volume=5000.0)
+        orderbook = {
+            "orderbook_units": [
+                {"bid_price": 104.1, "ask_price": 104.2, "bid_size": 300.0, "ask_size": 100.0}
+            ]
+        }
+
+        res = entry_signal(
+            candles=candles_top,
+            candles_1h=candles_1h,
+            btc_regime="NORMAL",
+            orderbook=orderbook,
+            market="KRW-ENA",
+            exchange="upbit",
+            entry_type="SWING",
+            is_night=False,
+            relative_strength=0.01,
+        )
+        self.assertFalse(res["allow_buy"])
+        self.assertIn("스윙 전고점 근접 차단", res["reason"])
+        self.assertIn("스윙 %B 과열 차단", res["reason"])
+
+    def test_swing_prompt_and_system_instruction_include_option_a_guards(self):
+        """SWING 프롬프트와 GeminiProvider.SYSTEM_INSTRUCTION에 방안 A 단기 과열/전고점 상한이 반영되는지 검증한다."""
+        from unittest.mock import patch
+        from gemini_analyzer import GeminiAnalyzer
+
+        self.assertIn("RSI > 70", GeminiProvider.SYSTEM_INSTRUCTION)
+        self.assertIn("%B > 0.75", GeminiProvider.SYSTEM_INSTRUCTION)
+        self.assertIn("0.3%", GeminiProvider.SYSTEM_INSTRUCTION)
+
+        analyzer = GeminiAnalyzer(api_key="fake_test_key")
+        analyzer.get_candidate_models = MagicMock(return_value=["gemini-3.5-flash-lite"])
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "candidates": [{"content": {"parts": [{
+                "text": '{"STATUS":"ACTIVE","ACTION":"HOLD","ENTRY_PRICE":100,"TARGET_PRICE":115,"STOP_LOSS":94.5,"ALLOC_PCT":0,"ALPHA_SCORE":70,"REASON":"대기"}'
+            }]}}]
+        }
+        candles = _make_candles([100.0] * 30, volume=100.0)
+        with patch("requests.post", return_value=mock_response) as mock_post:
+            analyzer.analyze(
+                market="KRW-ENA",
+                current_price=100.0,
+                candles=candles,
+                krw_balance=100000.0,
+                coin_balance=0.0,
+                avg_buy_price=0.0,
+                btc_regime="NORMAL",
+                is_night=False,
+                candidate_type="SWING",
+                entry_policy_mode="SWING",
+            )
+        prompt = mock_post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
+        self.assertIn("RSI <= 70", prompt)
+        self.assertIn("%B <= 0.75", prompt)
+        self.assertIn("0.3%", prompt)
 
     def test_evaluate_swing_trend_entry_require_1h_fail_closed(self):
         candles_4h = _make_candles([105.0] + [100.0] * 24)
