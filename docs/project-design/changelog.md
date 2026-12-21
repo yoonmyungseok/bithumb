@@ -1,5 +1,11 @@
 # 변경 이력
 
+## 2026-12-21 업비트 단독 운영 시 대시보드 통합 탭 숨김
+
+- `dashboard/src/app.js`: `canSelectExchange()`에서 활성 거래소가 2개 이상(`state.enabledExchanges.length > 1`)일 때만 `combined` 탭을 허용하도록 변경하고, 초기 진입 탭을 `state.defaultExchange || 'upbit'`로 맞췄다.
+- `dashboard/index.html`: 초기 로드 시 깜빡임 없이 업비트 탭만 활성 표시되도록 `exchange_combined`에 기본 `hidden` 클래스를 추가하고 `exchange_upbit`에 활성 스타일을 적용했다.
+- `tests/test_dashboard_frontend_korean.py`: 업비트 단독 게이트웨이 응답 시 `exchange_combined` 숨김 및 `switchExchange('combined')` 호출 시에도 `activeExchange`가 `'upbit'`로 유지됨을 검증하도록 `test_upbit_only_gateway_hides_combined_tab`으로 갱신했다.
+
 ## 2026-12-21 전략 분석 읽기 전용 로컬 AI 진단 및 백테스트 제안 API/UI
 
 - `src/analytics_advisor.py`: `AnalyticsService`의 퍼널·KPI 읽기 전용 집계와 허용 5종 파라미터(`TRAILING_START_PCT`, `TRAILING_STOP_PCT`, `MAX_ALT_ALLOC_PCT`, `MIN_ALT_ALLOC_PCT`, `MAX_TOTAL_EXPOSURE_PCT`)만 사용해 로컬 Ollama(`task="analytics_advisor"`)로 진단하고 비교 백테스트 후보를 제안하는 `StrategyAnalyticsAdvisor`를 추가했다. 민감·절대 금액 제외, 범위·상호 제약(`MIN_ALT_ALLOC_PCT <= MAX_ALT_ALLOC_PCT`) 검증, 표본 부족 스킵, 5분 캐시 및 `refresh` 30초 쿨다운, 미가동 시 수치 기반 폴백(Fail-Open)을 적용했다.

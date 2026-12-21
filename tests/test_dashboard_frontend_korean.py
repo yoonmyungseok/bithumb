@@ -140,7 +140,7 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
-    def test_upbit_only_gateway_keeps_combined_tab_selectable(self):
+    def test_upbit_only_gateway_hides_combined_tab(self):
         functions = "\n".join(self._extract_function(name) for name in (
             "isStatusObject", "getDirectStatusExchange", "canSelectExchange",
             "syncExchangeVisibility", "switchExchange",
@@ -151,7 +151,7 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         const document = {{ getElementById: id => ({{
           classList: {{ toggle: (cls, value) => {{ if (cls === 'hidden') hidden[id] = value; }} }},
         }}) }};
-        const state = {{ enabledExchanges: ['upbit'], activeExchange: 'upbit', alertRequestId: 0 }};
+        const state = {{ enabledExchanges: ['upbit'], activeExchange: 'combined', defaultExchange: 'upbit', alertRequestId: 0 }};
         const updateExchangeTabStyles = () => {{}};
         const applyAlertFiltersAndRender = () => {{}};
         const window = {{ closeChartModal() {{}} }};
@@ -161,14 +161,14 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         {functions}
         state.lastData = {{ enabled_exchanges: ['upbit'], default_exchange: 'upbit', combined: {{}} }};
         syncExchangeVisibility(state.lastData);
-        assert.equal(hidden.exchange_combined, false);
+        assert.equal(hidden.exchange_combined, true);
         assert.equal(hidden.exchange_bithumb, true);
         assert.equal(hidden.exchange_upbit, false);
         assert.equal(state.activeExchange, 'upbit');
         switchExchange('combined');
-        assert.equal(state.activeExchange, 'combined');
+        assert.equal(state.activeExchange, 'upbit');
         syncExchangeVisibility(state.lastData);
-        assert.equal(state.activeExchange, 'combined');
+        assert.equal(state.activeExchange, 'upbit');
 
         state.lastData = {{ title: 'Upbit Trading Core API' }};
         syncExchangeVisibility(state.lastData);

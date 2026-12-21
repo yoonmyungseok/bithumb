@@ -1780,7 +1780,12 @@ import {
   }
 
   function canSelectExchange(exchange, data) {
-    if (exchange === 'combined') return !getDirectStatusExchange(data) && isStatusObject(data?.combined);
+    // 단일 거래소 운영(예: 업비트 단독)에서는 통합 탭을 노출·선택하지 않는다.
+    if (exchange === 'combined') {
+      return state.enabledExchanges.length > 1
+        && !getDirectStatusExchange(data)
+        && isStatusObject(data?.combined);
+    }
     return state.enabledExchanges.includes(exchange);
   }
 
@@ -5045,7 +5050,7 @@ import {
 
   // Initialize on DOM Ready
   document.addEventListener('DOMContentLoaded', () => {
-    window.switchExchange('combined');
+    window.switchExchange(state.defaultExchange || 'upbit');
     setupPolling();
     fetchConfigHistory();
 
