@@ -99,7 +99,7 @@ class StrategyPolicy:
     SWING_TARGET_PCT: float = 0.150              # 스윙 기본 목표 수익률 +15.0%
     SWING_ALLOC_RATIO: float = 0.50              # 스윙 포지션 기본 배분 비중
     SWING_TIME_STOP_ENABLED: bool = False        # 스윙은 시간 기반 타임스탑 미적용 (추세 기반 청산)
-    SWING_4H_DATA_UNAVAILABLE_MAX_HOLD_SECONDS: int = 43200  # 4H 대사 불가가 12시간 지속되면 무기한 보유 방지 보호 청산
+    SWING_4H_DATA_UNAVAILABLE_MAX_HOLD_SECONDS: int = 43200  # 4H 확정봉 장애를 연속 관측한 뒤 보호 청산까지의 12시간
     SWING_ENTRY_EMA20_BUFFER_RATIO: float = 1.005            # 스윙 진입 시 4H EMA20 상단 지지 최소 비율 (1.005 = EMA20 +0.5% 이상 지지)
     SWING_MAX_4H_EMA20_DISPARITY: float = 1.15             # 스윙 진입 시 4H EMA20 대비 과열 이격 상한 (+15% 초과 추격 차단)
     SWING_MAX_CHANGE_RATE: float = 0.15                    # 스윙 스크리너 당일 등락률 과열 상한 (+15% 초과 상투 차단)
@@ -2654,9 +2654,9 @@ def is_new_listing_eligible(
     return True, "신규상장 단타 후보 자격 충족"
 
 
-def should_force_swing_data_unavailable_exit(hold_duration_sec: float) -> bool:
+def should_force_swing_data_unavailable_exit(outage_duration_sec: float) -> bool:
     """4H 데이터 불능이 장시간 지속될 때만 무기한 보유 방지 보호 청산을 허용한다."""
-    return hold_duration_sec >= StrategyPolicy.SWING_4H_DATA_UNAVAILABLE_MAX_HOLD_SECONDS
+    return outage_duration_sec >= StrategyPolicy.SWING_4H_DATA_UNAVAILABLE_MAX_HOLD_SECONDS
 
 
 def evaluate_swing_trend_entry(

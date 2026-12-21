@@ -22,6 +22,8 @@ Python과 `process_manager.py` 기반의 업비트 전용 자동매매 시스템
 6. `src/analysis_24h_generator.py`는 매일 09:00 KST에 `TradingBotBootstrap` 스케줄러에 의해 자동 실행되며, 업비트 수동 매수 종목(봇 관리 포지션 제외)에 대해 실시간 시세와 캔들 히스토리를 주입하고 Groq LLM(실패 시 또는 `ANALYSIS_24H_PREFER_LOCAL_LLM=true` 시 로컬 Ollama LLM 폴백)을 통해 24시간 분석 마크다운 보고서를 자동 생성하여 `24h/{SYMBOL}_24h_{YYYYMMDD}_UPBIT.md`로 저장한다.
 7. **읽기 전용 로컬 LLM 및 외부 거시·김치 프리미엄 브리핑 (`src/local_llm_provider.py`, `src/external_macro_briefing.py`, `config/macro_events.json`)**: 실매매 의사결정 코어(`trading_runtime.py`, `trading_orchestrator.py`, `strategy_engine.py`, `order_safety/`)와 완전히 분리된 관찰자 계층이다. Python이 각 거래소 공개 BTC 시세, 해외 BTC 시세, 원/달러 환율, 로컬 거시 일정 캘린더를 직접 계산하고, 로컬 Ollama(`qwen3.5:9b`)는 확정 수치의 한국어 브리핑 JSON 요약과 리포팅 폴백(`daily_quant_reporter.py`, `analysis_24h_generator.py`)만 담당한다. 영속 캐시는 `data/{exchange}/external_macro_briefing.json`에 거래소별로 격리 저장된다.
 
+`TradingCycleEngine`은 스윙 포지션별 4H 확정봉 장애의 관측 시작 시각을 프로세스 메모리에서 추적한다. 프로세스 재시작 시 4H 확정봉 상태를 다시 관측한다.
+
 `KRW-HOLO`는 업비트의 수동 관리 종목으로 환경 설정, 스크리닝, 매수, 주문, 자산 평가, 실시간 청산과 긴급 매도의 자동 경로에서 제외한다.
 
 - 시스템은 업비트 전용으로 동작하며, `process_manager.py`의 `all` 명령은 `upbit`과 `dashboard`를 대상으로 시작·상태 확인·종료를 수행한다.

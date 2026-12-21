@@ -85,6 +85,7 @@ class TestGeminiAIExpansion(unittest.TestCase):
         self.assertEqual(res["action"], "RUNNER_HOLD")
         self.assertEqual(res["adjusted_target_price"], 115000)
         self.assertEqual(res["adjusted_stop_loss"], 102000)
+        self.assertIn("RUNNER_HOLD와 TIGHTEN_STOP에는 같은 손절 보호 기준", mock_call.call_args.args[0])
 
     @patch.object(GeminiAnalyzer, "_call_gemini_json")
     def test_rank_candidate_markets_batch(self, mock_call):

@@ -84,9 +84,7 @@ def _make_cycle_engine(hold_sec: float):
         chart_renderer=types.SimpleNamespace(render_trade_chart=lambda **k: None),
     )
 
-    engine = TradingCycleEngine.__new__(TradingCycleEngine)
-    engine.context = ctx
-    engine.exit_profile = types.SimpleNamespace(
+    exit_profile = types.SimpleNamespace(
         partial_tp_stage2_ratio=0.5,
         partial_tp_stage1_name="1차",
         partial_tp_stage2_name="2차",
@@ -97,7 +95,12 @@ def _make_cycle_engine(hold_sec: float):
         time_stop_close_suffix="시장가 청산",
         entry_time_missing_log_template="{market} entry time missing at {now_str}",
     )
-    engine.config = types.SimpleNamespace(min_order_krw=5000.0)
+    config = types.SimpleNamespace(
+        profile=types.SimpleNamespace(exchange_key="upbit"),
+        exit_profile=exit_profile, entry_profile=None, buy_profile=None,
+        analyzer_factory=None, gemini_api_key="", min_order_krw=5000.0,
+    )
+    engine = TradingCycleEngine(config, ctx)
     engine._is_bot_managed_position = lambda _m: True
     return engine, submitted
 

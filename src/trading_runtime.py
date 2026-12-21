@@ -480,6 +480,7 @@ class TradingCycleEngine:
             (GeminiAnalyzer(api_key=self.config.gemini_api_key) if self.config.gemini_api_key else None)
         )
         self._swing_entry_cycle_cache: dict[tuple[str, float, int], tuple[bool, str]] = {}
+        self._swing_4h_unavailable_since: dict[str, tuple[float, float]] = {}
 
     def _load_cycle_environment(self) -> None:
         """공통 .env 로드 후 거래소 전용 env_file로 오버라이드하여 계층적으로 환경을 갱신한다."""
@@ -918,15 +919,48 @@ class TradingCycleEngine:
         btc_regime = market_inputs.btc_regime
         now_str = market_inputs.now_str
 
-        if not (coin_value >= min_order_krw and avg_buy_price > 0 and not ctx.order_journal.has_active_exit_order(market)):
+        if not (coin_value >= min_order_krw and avg_buy_price > 0):
+            self._swing_4h_unavailable_since.pop(market, None)
             return False
 
+        has_active_exit = ctx.order_journal.has_active_exit_order(market)
         # [거래 안전 규칙] 봇 매수 이력이 없는 수동 관리 포지션은 자동 매매/청산 대상에서 제외
         if not self._is_bot_managed_position(market):
+            self._swing_4h_unavailable_since.pop(market, None)
+            if has_active_exit:
+                return False
             logger.info(
                 f"🛡️ [{korean_name} / {market}] 봇 매수 이력이 없는 수동 관리 포지션으로 감지되어 자동 청산 대상에서 제외합니다."
             )
             return True
+
+        entry_ts = ctx.trailing_tracker.get_entry_time(market)
+        if entry_ts <= 0 and not has_active_exit:
+            entry_ts = time.time()
+            ctx.trailing_tracker.set_entry_time(market, entry_ts)
+            logger.info(
+                exit_profile.entry_time_missing_log_template.format(market=market, now_str=now_str)
+            )
+
+        is_swing = getattr(ctx.trailing_tracker, "is_swing_position", lambda m: False)(market)
+        candles_4h = market_inputs.candles_4h
+        has_swing_candles = is_swing and has_confirmed_swing_trend_candles(candles_4h)
+        outage_duration_sec = 0.0
+        if is_swing and not has_swing_candles and entry_ts > 0:
+            # 부분 청산 중에도 관측을 이어가되, 새 포지션에는 이전 장애 시간을 넘기지 않는다.
+            observed_at = time.monotonic()
+            tracked_entry_ts, unavailable_since = self._swing_4h_unavailable_since.get(
+                market, (entry_ts, observed_at)
+            )
+            if tracked_entry_ts != entry_ts:
+                unavailable_since = observed_at
+            self._swing_4h_unavailable_since[market] = (entry_ts, unavailable_since)
+            outage_duration_sec = observed_at - unavailable_since
+        else:
+            self._swing_4h_unavailable_since.pop(market, None)
+
+        if has_active_exit:
+            return False
 
         action_type, peak_p, _trigger_p, peak_profit_pct, realized_profit_pct = (
             ctx.trailing_tracker.check_position(market, current_price, avg_buy_price)
@@ -1015,14 +1049,6 @@ class TradingCycleEngine:
         if not (coin_value >= min_order_krw and avg_buy_price > 0 and not ctx.order_journal.has_active_exit_order(market)):
             return False
 
-        entry_ts = ctx.trailing_tracker.get_entry_time(market)
-        if entry_ts <= 0:
-            entry_ts = time.time()
-            ctx.trailing_tracker.set_entry_time(market, entry_ts)
-            logger.info(
-                exit_profile.entry_time_missing_log_template.format(market=market, now_str=now_str)
-            )
-
         hold_duration_sec = time.time() - entry_ts
         pnl_pct_current = ((current_price - avg_buy_price) / avg_buy_price) * 100.0
 
@@ -1098,15 +1124,15 @@ class TradingCycleEngine:
                         )
                         ai_action = fallback_action
 
-                # TIGHTEN_STOP 발동 시 최소 수익률 버퍼 (+2.0%) 및 호가 여유 간격(Gap) 검증
-                if ai_action == "TIGHTEN_STOP":
+                # AI가 동적 손절선을 갱신하는 두 경로에 같은 수익률과 가격 여유 기준을 적용한다.
+                if ai_action in ("TIGHTEN_STOP", "RUNNER_HOLD"):
                     pnl_rate = (current_price - avg_buy_price) / avg_buy_price if avg_buy_price > 0 else 0.0
                     min_req_rate = getattr(StrategyPolicy, "BREAKEVEN_MIN_PROFIT_PCT", 0.020)
                     min_gap_pct = getattr(StrategyPolicy, "MIN_TRAILING_GAP_PCT", 0.015)
 
                     if pnl_rate < min_req_rate:
                         logger.info(
-                            f"🛡️ [{korean_name} / {market} TIGHTEN_STOP 안전 가드] "
+                            f"🛡️ [{korean_name} / {market} {ai_action} 안전 가드] "
                             f"현재 수익률 {pnl_rate * 100:+.2f}% < 최소 요구치 +{min_req_rate * 100:.1f}% 미달 ➜ "
                             f"조급한 휩쏘 털림 방지를 위해 손절선 상향을 취소하고 HOLD 유지"
                         )
@@ -1118,34 +1144,33 @@ class TradingCycleEngine:
 
                         if max_allowed_sl <= min_guaranteed_sl:
                             logger.info(
-                                f"🛡️ [{korean_name} / {market} TIGHTEN_STOP 여유 간격 부족] "
+                                f"🛡️ [{korean_name} / {market} {ai_action} 여유 간격 부족] "
                                 f"현재가 여유 상한({max_allowed_sl:,.2f}원) <= 본전 보장선({min_guaranteed_sl:,.2f}원) ➜ "
                                 f"호가 노이즈 청산 방지를 위해 손절선 상향 보류(HOLD 유지)"
                             )
                             ai_action = "HOLD"
                         else:
-                            raw_sl = float(ai_eval.get("adjusted_stop_loss") or 0.0)
-                            safe_sl = min(max(raw_sl, min_guaranteed_sl), max_allowed_sl)
+                            proposed_sl = ai_eval.get("adjusted_stop_loss")
+                            safe_sl = None
+                            if proposed_sl is not None or ai_action == "TIGHTEN_STOP":
+                                raw_sl = float(proposed_sl or 0.0)
+                                if not math.isfinite(raw_sl):
+                                    raise ValueError("AI 손절 제안이 유한한 가격이 아닙니다")
+                                safe_sl = min(max(raw_sl, min_guaranteed_sl), max_allowed_sl)
                             ctx.trailing_tracker.update_dynamic_exit(
                                 market,
                                 target_price=ai_eval.get("adjusted_target_price"),
                                 stop_loss=safe_sl,
-                                runner_mode=False,
+                                runner_mode=(ai_action == "RUNNER_HOLD"),
                             )
-                            logger.info(
-                                f"🎯 [{korean_name} / {market} 손절선 상향 적용] "
-                                f"평단가 {avg_buy_price:,.2f}원 ➜ 상향 손절가 {safe_sl:,.2f}원 "
-                                f"(현재가 {current_price:,.2f}원 대비 -{((current_price - safe_sl) / current_price) * 100:.1f}% 여유 확보)"
-                            )
-
-                if ai_action == "RUNNER_HOLD":
-                    ctx.trailing_tracker.update_dynamic_exit(
-                        market,
-                        target_price=ai_eval.get("adjusted_target_price"),
-                        stop_loss=ai_eval.get("adjusted_stop_loss"),
-                        runner_mode=True,
-                    )
+                            if safe_sl is not None:
+                                logger.info(
+                                    f"🎯 [{korean_name} / {market} 손절선 상향 적용] "
+                                    f"평단가 {avg_buy_price:,.2f}원 ➜ 상향 손절가 {safe_sl:,.2f}원 "
+                                    f"(현재가 {current_price:,.2f}원 대비 -{((current_price - safe_sl) / current_price) * 100:.1f}% 여유 확보)"
+                                )
             except Exception as e:
+                ai_action = "HOLD"
                 logger.debug(f"[{market}] AI 포지션 평가 예외 무시 (로컬 룰 유지): {e}")
 
         # AI 동적 손절선(Tightened Stop) 도달 여부 검사
@@ -1193,13 +1218,10 @@ class TradingCycleEngine:
             effective_time_stop = StrategyPolicy.TIME_STOP_SECONDS_NORMAL
             effective_max_hold = StrategyPolicy.TIME_STOP_MAX_HOLD_SECONDS
 
-        is_swing = getattr(ctx.trailing_tracker, "is_swing_position", lambda m: False)(market)
         if is_swing:
             # 스윙 포지션은 4시간 확정봉 EMA20으로만 추세 청산을 판단한다.
-            candles_4h = getattr(market_inputs, "candles_4h", None)
-            if not has_confirmed_swing_trend_candles(candles_4h):
-                if not should_force_swing_data_unavailable_exit(hold_duration_sec):
-                    # 하드스탑·확정 손절·트레일링은 이 분기 전에 계속 평가되므로 보호를 유지한다.
+            if not has_swing_candles:
+                if not should_force_swing_data_unavailable_exit(outage_duration_sec):
                     logger.warning("[%s] 4H 확정봉 부족: 신규 BUY는 차단하고 기존 스윙 보호 주문만 유지합니다.", market)
                     return False
                 is_trend_exit = True
@@ -3017,6 +3039,8 @@ class TradingCycleEngine:
         dyn_max_positions = prefix.dyn_max_positions
         dyn_max_pos_pct = prefix.dyn_max_pos_pct
         held_markets = prefix.held_markets
+        for market in self._swing_4h_unavailable_since.keys() - set(held_markets):
+            self._swing_4h_unavailable_since.pop(market)
         current_total_equity = prefix.current_total_equity
         now_str = prefix.now_str
         is_bot_paused = self.config.is_bot_paused()
