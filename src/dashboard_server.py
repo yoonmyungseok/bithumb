@@ -25,6 +25,7 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
+from analytics_advisor import StrategyAnalyticsAdvisor
 from analytics_service import AnalyticsService, resolve_exchange_db_path
 from backtest_runner import BacktestRunner
 from confirmed_fill_performance import merge_exchange_reports, recover_recent_completed_trades
@@ -183,6 +184,7 @@ class UnifiedDashboardServer:
         self._alert_cache: dict[str, tuple[float, dict[str, Any], dict[str, float]]] = {}
         self._alert_cache_lock = threading.Lock()
         self._analytics_services: dict[str, AnalyticsService] = {}
+        self.analytics_advisor = StrategyAnalyticsAdvisor()
         self._preset_stores: dict[str, ConfigPresetStore] = {}
         self._analysis_24h_cache = TTLCache(ttl_sec=60.0)
         self._drive_sync_cache = TTLCache(ttl_sec=60.0)
@@ -221,6 +223,20 @@ class UnifiedDashboardServer:
 
     def get_analytics_kpi(self, exchange: str | None = None, days: int = 90) -> dict[str, Any]:
         return self._get_analytics_service(exchange).get_kpi_matrix(days=days)
+
+    def get_analytics_advisor(
+        self,
+        exchange: str | None = None,
+        days: int = 14,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """퍼널·KPI 통계 기반 읽기 전용 로컬 LLM 전략 진단을 반환한다."""
+        enabled = self.get_enabled_exchanges()
+        ex = str(exchange or "").strip().lower()
+        if ex not in ("bithumb", "upbit") or ex not in enabled:
+            ex = enabled[0] if enabled else "upbit"
+        svc = self._get_analytics_service(ex)
+        return self.analytics_advisor.diagnose(svc, exchange=ex, days=days, refresh=refresh)
 
     def start_backtest_comparison(self, payload: dict[str, Any]) -> dict[str, Any]:
         """설정 모달에서 전달한 후보 파라미터로 비교 백테스트 비동기 잡을 시작한다."""
@@ -1763,6 +1779,26 @@ class UnifiedDashboardServer:
                         except (TypeError, ValueError):
                             days = 90
                         data = server_self.get_analytics_kpi(exchange=ex, days=days)
+                        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if path == "/api/analytics/advisor":
+                        qs = urllib.parse.parse_qs(parsed_url.query)
+                        ex = qs.get("exchange", [""])[0]
+                        try:
+                            days = int(qs.get("days", ["14"])[0])
+                        except (TypeError, ValueError):
+                            days = 14
+                        refresh_raw = str(qs.get("refresh", ["false"])[0]).strip().lower()
+                        refresh = refresh_raw in {"1", "true", "yes", "on"}
+                        data = server_self.get_analytics_advisor(exchange=ex, days=days, refresh=refresh)
                         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")

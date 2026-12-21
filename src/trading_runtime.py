@@ -1828,7 +1828,34 @@ class TradingCycleEngine:
             }
         elif should_call_ai and analyzer is not None:
             called_ai_flag = True
-            feedback_context = ctx.trade_memory.get_feedback_context()
+            entry_policy_mode = (
+                "NEW_LISTING" if use_new_listing_path
+                else (
+                    "SHAKEOUT_SWEEP" if use_shakeout_sweep
+                    else ("RECOVERY_REBOUND" if use_recovery_rebound else "STANDARD")
+                )
+            )
+            entry_strategy_mode = (
+                "SWING"
+                if (
+                    not use_new_listing_path
+                    and (
+                        effective_candidate_type == "SWING"
+                        or str(candidate_metadata.get("strategy_mode", "")).upper() == "SWING"
+                    )
+                )
+                else "SCALP"
+            )
+            try:
+                feedback_context = ctx.trade_memory.get_feedback_context(
+                    btc_regime=btc_regime,
+                    strategy_mode=entry_strategy_mode,
+                    candidate_type=effective_candidate_type,
+                    policy_mode=entry_policy_mode,
+                    market=market,
+                )
+            except TypeError:
+                feedback_context = ctx.trade_memory.get_feedback_context()
             if entry_profile.whale_flow_requires_capability and hasattr(ctx.ws_client, "get_whale_flow_summary"):
                 whale_flow_context = ctx.ws_client.get_whale_flow_summary(market)
             elif entry_profile.whale_flow_requires_capability:
@@ -1858,13 +1885,7 @@ class TradingCycleEngine:
                 btc_regime=btc_regime,
                 is_night=night_session_active,
                 candidate_type=effective_candidate_type,
-                entry_policy_mode=(
-                    "NEW_LISTING" if use_new_listing_path
-                    else (
-                        "SHAKEOUT_SWEEP" if use_shakeout_sweep
-                        else ("RECOVERY_REBOUND" if use_recovery_rebound else "STANDARD")
-                    )
-                ),
+                entry_policy_mode=entry_policy_mode,
                 momentum_phase=momentum_phase,
             )
             perf_slice = getattr(self, "_cycle_perf", None)

@@ -3041,6 +3041,63 @@ import {
     }).join('');
   }
 
+  const TRADE_REVIEW_TAG_LABELS = {
+    OVEREXTENDED_ENTRY: '과열 진입',
+    WEAK_VOLUME_SUPPORT: '거래량 부족',
+    REGIME_MISMATCH: '레짐 불일치',
+    LATE_BREAKOUT_CHASE: '추격 돌파',
+    STOP_HUNT_WHIPSAW: '휩쏘 손절',
+    SLIPPAGE_DRAG: '슬리피지',
+    TIME_STOP_STALL: '횡보 시간초과',
+    CLEAN_TREND_FOLLOW: '추세 추종',
+    SOLID_SUPPORT_BOUNCE: '지지 반등',
+    SHAKEOUT_RECLAIM: '스윕 재탈환',
+    DISCIPLINED_TP: '원칙 익절',
+    OTHER: '기타',
+  };
+
+  function formatTradeReviewHtml(trade) {
+    const review = (trade && typeof trade.lesson_review === 'object' && trade.lesson_review) ? trade.lesson_review : {};
+    const source = String(trade?.lesson_source || review.provider || 'template').trim().toLowerCase();
+    const tag = String(trade?.root_cause_tag || review.root_cause_tag || '').trim().toUpperCase();
+    const lesson = String(trade?.lesson || '').trim();
+    const rule = String(trade?.actionable_rule || review.actionable_rule || '').trim();
+    const isAiReviewed = source === 'local_llm' || source === 'groq';
+
+    if (!isAiReviewed && !tag) {
+      return '';
+    }
+
+    const sourceLabel = source === 'local_llm' ? 'Ollama' : (source === 'groq' ? 'Groq' : 'AI');
+    const sourceCls = source === 'local_llm'
+      ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+      : 'bg-violet-500/15 text-violet-300 border-violet-500/30';
+    const tagLabel = tag ? (TRADE_REVIEW_TAG_LABELS[tag] || tag) : '';
+    const isLossTag = [
+      'OVEREXTENDED_ENTRY',
+      'WEAK_VOLUME_SUPPORT',
+      'REGIME_MISMATCH',
+      'LATE_BREAKOUT_CHASE',
+      'STOP_HUNT_WHIPSAW',
+      'SLIPPAGE_DRAG',
+      'TIME_STOP_STALL',
+    ].includes(tag);
+    const tagCls = isLossTag
+      ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+      : (tag === 'OTHER' || !tag
+        ? 'bg-slate-700/60 text-slate-300 border-slate-600/50'
+        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30');
+
+    const titleAttr = rule ? ` title="권장 규칙: ${escapeHtml(rule)}"` : '';
+    return `
+      <div class="mt-1.5 flex flex-wrap items-center gap-1"${titleAttr}>
+        <span class="px-1.5 py-0.5 rounded border text-[10px] font-semibold ${sourceCls}">${escapeHtml(sourceLabel)}</span>
+        ${tag ? `<span class="px-1.5 py-0.5 rounded border text-[10px] font-semibold ${tagCls}" title="${escapeHtml(tag)}">${escapeHtml(tagLabel)}</span>` : ''}
+      </div>
+      ${lesson ? `<div class="mt-1 text-[11px] text-slate-400 leading-snug break-words"${titleAttr}>${escapeHtml(lesson)}</div>` : ''}
+    `;
+  }
+
   // Render Recent Completed Trades Table (최근 24시간 내 완료 거래만 표시)
   function renderRecentTradesTable(trades) {
     const tbody = document.getElementById('trades_tbody');
@@ -3060,6 +3117,7 @@ import {
       const pnlCls = isProfit ? 'text-emerald-400' : 'text-rose-400';
       const sideBadge = formatTradeSideBadge(t.side, isProfit, pnlKrw);
       const reasonDisplay = escapeHtml(formatReason(t.reason || t.exit_reason || t.side));
+      const reviewHtml = formatTradeReviewHtml(t);
 
       return `
         <tr class="hover:bg-slate-800/30 border-b border-slate-800/60">
@@ -3067,7 +3125,10 @@ import {
           <td class="p-2.5 whitespace-nowrap font-medium text-slate-200">${escapeHtml(t.korean_name || t.market)}</td>
           <td class="p-2.5 whitespace-nowrap text-center">${sideBadge}</td>
           <td class="p-2.5 whitespace-nowrap font-bold ${pnlCls}">${pnlKrw !== 0 ? (pnlKrw > 0 ? '+' : '') + formatKrw(pnlKrw) : '-'}</td>
-          <td class="p-2.5 text-xs text-slate-300 min-w-[180px] break-words">${reasonDisplay}</td>
+          <td class="p-2.5 text-xs text-slate-300 min-w-[200px] break-words">
+            <div>${reasonDisplay}</div>
+            ${reviewHtml}
+          </td>
         </tr>
       `;
     }).join('');
@@ -4520,6 +4581,235 @@ import {
       state.isAnalyticsLoading = false;
     }
   }
+
+  function renderAnalyticsAdvisor(data) {
+    const badgeEl = document.getElementById('analytics_advisor_badge');
+    const timeEl = document.getElementById('analytics_advisor_time');
+    const bodyEl = document.getElementById('analytics_advisor_body');
+    if (!bodyEl) return;
+
+    const status = String(data?.status || '');
+    const source = String(data?.source || '');
+    if (badgeEl) {
+      if (status === 'ok' && source === 'local_llm') {
+        badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+        badgeEl.textContent = `Ollama ${data?.model || 'local'}${data?.cached ? ' · 캐시' : ''}`;
+      } else if (status === 'insufficient_data') {
+        badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30';
+        badgeEl.textContent = '표본 부족';
+      } else if (status === 'fallback') {
+        badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-700/70 text-slate-200 border border-slate-600';
+        badgeEl.textContent = '수치 기반 폴백';
+      } else {
+        badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30';
+        badgeEl.textContent = '오류';
+      }
+    }
+    if (timeEl) {
+      timeEl.textContent = data?.generated_at ? `생성 ${formatStatusTime(data.generated_at)}` : '';
+    }
+
+    const areaLabels = { entry: '진입', exit: '청산', regime: '레짐', time: '시간대' };
+    const bottlenecks = Array.isArray(data?.bottlenecks) ? data.bottlenecks : [];
+    const proposals = Array.isArray(data?.proposed_changes) ? data.proposed_changes : [];
+    const hints = Array.isArray(data?.observation_only_hints) ? data.observation_only_hints : [];
+
+    const bottleneckHtml = bottlenecks.length > 0
+      ? `<div class="grid grid-cols-1 md:grid-cols-3 gap-2">${bottlenecks.map(b => `
+          <div class="rounded-lg border border-slate-800 bg-slate-900/60 p-2.5">
+            <div class="flex items-center gap-1.5 mb-1">
+              <span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-semibold text-cyan-300">${escapeHtml(areaLabels[b.area] || b.area || '진입')}</span>
+              <span class="font-semibold text-slate-200 truncate">${escapeHtml(b.title || '')}</span>
+            </div>
+            <div class="text-[11px] text-slate-400 break-words">${escapeHtml(b.evidence || '')}</div>
+          </div>`).join('')}</div>`
+      : '';
+
+    const proposalsHtml = proposals.length > 0
+      ? `
+        <div class="overflow-x-auto rounded-lg border border-slate-800">
+          <table class="w-full text-left text-xs text-slate-300">
+            <thead class="bg-slate-800/80 text-slate-400">
+              <tr>
+                <th class="p-2 w-8 text-center">선택</th>
+                <th class="p-2 whitespace-nowrap">파라미터</th>
+                <th class="p-2 whitespace-nowrap text-right">현재 값</th>
+                <th class="p-2 whitespace-nowrap text-right">제안 값</th>
+                <th class="p-2 whitespace-nowrap text-right">증감</th>
+                <th class="p-2">제안 근거</th>
+                <th class="p-2 whitespace-nowrap text-center">신뢰도</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800 bg-slate-900/30">
+              ${proposals.map(p => {
+                const cur = Number(p.current_value || 0);
+                const prop = Number(p.proposed_value || 0);
+                const diff = prop - cur;
+                const diffCls = diff >= 0 ? 'text-emerald-400' : 'text-rose-400';
+                const confCls = p.confidence === 'HIGH'
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : (p.confidence === 'MEDIUM'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : 'bg-slate-700/60 text-slate-300 border-slate-600/50');
+                return `
+                  <tr>
+                    <td class="p-2 text-center">
+                      <input type="checkbox" class="advisor-param-chk rounded border-slate-600 bg-slate-900 text-cyan-500" data-key="${escapeHtml(p.key)}" data-value="${escapeHtml(String(prop))}" checked>
+                    </td>
+                    <td class="p-2 whitespace-nowrap">
+                      <div class="font-semibold text-slate-200">${escapeHtml(p.label || p.key)}</div>
+                      <div class="text-[10px] font-mono text-slate-500">${escapeHtml(p.key)}</div>
+                    </td>
+                    <td class="p-2 whitespace-nowrap text-right font-mono">${escapeHtml(String(cur))}</td>
+                    <td class="p-2 whitespace-nowrap text-right font-mono font-bold text-cyan-300">${escapeHtml(String(prop))}</td>
+                    <td class="p-2 whitespace-nowrap text-right font-mono ${diffCls}">${diff >= 0 ? '+' : ''}${diff.toFixed(4).replace(/\.?0+$/, '')}</td>
+                    <td class="p-2 text-[11px] text-slate-300 break-words">${escapeHtml(p.reason || '')}</td>
+                    <td class="p-2 text-center"><span class="px-1.5 py-0.5 rounded border text-[10px] font-semibold ${confCls}">${escapeHtml(p.confidence || 'LOW')}</span></td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <p class="text-[11px] text-slate-400">백테스트는 과거 확정봉 기반 근사 시뮬레이션이며 호가·AI 판단·실제 체결을 보장하지 않습니다. 실거래 설정 자동 반영 없음.</p>
+          <button id="analytics_advisor_bt_btn" onclick="window.runAdvisorBacktest()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition inline-flex items-center gap-1.5">
+            <span>🧪</span>
+            <span>선택 제안으로 7일 백테스트 비교 실행</span>
+          </button>
+        </div>`
+      : `<div class="text-[11px] text-slate-400">현재 허용 파라미터(5종)에 대한 추가 백테스트 제안이 없습니다.</div>`;
+
+    const hintsHtml = hints.length > 0
+      ? `<div class="rounded-lg border border-slate-800/80 bg-slate-950/50 p-2.5 space-y-1">
+          <div class="text-[11px] font-semibold text-slate-300">참고 관측 포인트 (BacktestRunner 미지원 범위)</div>
+          <ul class="list-disc list-inside text-[11px] text-slate-400 space-y-0.5">
+            ${hints.map(h => `<li>${escapeHtml(h)}</li>`).join('')}
+          </ul>
+        </div>`
+      : '';
+
+    bodyEl.innerHTML = `
+      <div class="rounded-lg border border-slate-800 bg-slate-900/50 p-3 text-slate-200 leading-relaxed">${escapeHtml(data?.summary || '진단 결과가 없습니다.')}</div>
+      ${bottleneckHtml}
+      ${proposalsHtml}
+      ${hintsHtml}
+    `;
+  }
+
+  window.runAnalyticsAdvisor = async function (refresh = false) {
+    const runBtn = document.getElementById('analytics_advisor_run_btn');
+    const refBtn = document.getElementById('analytics_advisor_refresh_btn');
+    const badgeEl = document.getElementById('analytics_advisor_badge');
+    const ex = state.activeExchange === 'combined' ? 'upbit' : (state.activeExchange || 'upbit');
+    const dVal = Number(state.analyticsDays ?? 14);
+
+    if (runBtn) runBtn.disabled = true;
+    if (refBtn) refBtn.disabled = true;
+    if (badgeEl) {
+      badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+      badgeEl.textContent = '진단 중...';
+    }
+
+    try {
+      const baseUrl = getApiBaseUrl();
+      const res = await fetch(`${baseUrl}/api/analytics/advisor?exchange=${encodeURIComponent(ex)}&days=${dVal}&refresh=${refresh ? 'true' : 'false'}`);
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || `HTTP ${res.status}`);
+      }
+      state.lastAdvisorData = data;
+      renderAnalyticsAdvisor(data);
+    } catch (err) {
+      renderAnalyticsAdvisor({
+        status: 'error',
+        summary: `AI 전략 진단 조회 실패: ${err.message || err}`,
+        bottlenecks: [],
+        proposed_changes: [],
+        observation_only_hints: [],
+      });
+    } finally {
+      if (runBtn) runBtn.disabled = false;
+      if (refBtn) refBtn.disabled = false;
+    }
+  };
+
+  window.runAdvisorBacktest = async function () {
+    const advisor = state.lastAdvisorData;
+    const btBox = document.getElementById('analytics_advisor_backtest_result');
+    const btn = document.getElementById('analytics_advisor_bt_btn');
+    if (!advisor || !btBox) return;
+
+    const candidateParams = {};
+    document.querySelectorAll('.advisor-param-chk:checked').forEach(chk => {
+      const key = chk.getAttribute('data-key');
+      const val = Number(chk.getAttribute('data-value'));
+      if (key && Number.isFinite(val)) candidateParams[key] = val;
+    });
+    if (Object.keys(candidateParams).length === 0) {
+      btBox.classList.remove('hidden');
+      btBox.innerHTML = `<span class="text-amber-300">비교할 파라미터를 1개 이상 선택하세요.</span>`;
+      return;
+    }
+
+    btBox.classList.remove('hidden');
+    btBox.innerHTML = `<span class="text-cyan-300">⏳ 7일 비교 백테스트 요청 중...</span>`;
+    if (btn) btn.disabled = true;
+
+    try {
+      const baseUrl = getApiBaseUrl();
+      const actionToken = window.sessionStorage.getItem('dashboardActionToken') || '';
+      const headers = { 'Content-Type': 'application/json' };
+      if (actionToken) headers['X-Dashboard-Action-Token'] = actionToken;
+      const ex = advisor.exchange || (state.activeExchange === 'combined' ? 'upbit' : state.activeExchange);
+
+      const res = await fetch(`${baseUrl}/api/backtest/run`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          exchange: ex,
+          days: 7,
+          entry_type: 'CONFIRMED',
+          current_params: advisor.current_params || {},
+          candidate_params: candidateParams,
+        }),
+      });
+      if (res.status === 401) {
+        const suppliedToken = window.prompt('원격 제어 토큰을 입력하세요. 토큰은 이 브라우저 세션에만 저장됩니다.');
+        if (!suppliedToken) throw new Error('백테스트 실행 인증이 필요합니다.');
+        window.sessionStorage.setItem('dashboardActionToken', suppliedToken);
+        throw new Error('인증 토큰이 저장되었습니다. 다시 클릭해 실행하세요.');
+      }
+      const startRes = await res.json();
+      if (!res.ok || !startRes.success) {
+        throw new Error(startRes.message || `HTTP ${res.status}`);
+      }
+      const jobId = startRes.job_id;
+      for (let attempt = 0; attempt < 90; attempt++) {
+        await new Promise(r => setTimeout(r, 1000));
+        const pollRes = await fetch(`${baseUrl}/api/backtest/status?job_id=${encodeURIComponent(jobId)}`);
+        const pollData = await pollRes.json();
+        if (pollData.status === 'done') {
+          const cur = pollData.current || {};
+          const cand = pollData.candidate || {};
+          btBox.innerHTML = `
+            <div class="font-semibold text-emerald-300 mb-1">✅ 7일 비교 백테스트 완료 (CONFIRMED)</div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+              <div class="rounded bg-slate-900/70 p-2">현재 설정: 거래 ${escapeHtml(String(cur.total_trades ?? 0))}건 · 승률 ${escapeHtml(String(cur.win_rate_pct ?? 0))}% · 수익률 ${escapeHtml(String(cur.return_pct ?? 0))}% · MDD ${escapeHtml(String(cur.max_drawdown_pct ?? 0))}%</div>
+              <div class="rounded bg-slate-900/70 p-2 border border-cyan-500/30">제안 설정: 거래 ${escapeHtml(String(cand.total_trades ?? 0))}건 · 승률 ${escapeHtml(String(cand.win_rate_pct ?? 0))}% · 수익률 ${escapeHtml(String(cand.return_pct ?? 0))}% · MDD ${escapeHtml(String(cand.max_drawdown_pct ?? 0))}%</div>
+            </div>`;
+          break;
+        }
+        if (pollData.status === 'error') {
+          throw new Error(pollData.message || '백테스트 오류');
+        }
+        btBox.innerHTML = `<span class="text-cyan-300">⏳ 시뮬레이션 진행 중... (${escapeHtml(String(pollData.progress ?? 0))}%)</span>`;
+      }
+    } catch (err) {
+      btBox.innerHTML = `<span class="text-rose-300">❌ ${escapeHtml(err.message || String(err))}</span>`;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
 
   function renderAnalyticsGroupList(containerId, items) {
     const el = document.getElementById(containerId);

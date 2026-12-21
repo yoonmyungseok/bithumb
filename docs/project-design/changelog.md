@@ -1,5 +1,25 @@
 # 변경 이력
 
+## 2026-12-21 전략 분석 읽기 전용 로컬 AI 진단 및 백테스트 제안 API/UI
+
+- `src/analytics_advisor.py`: `AnalyticsService`의 퍼널·KPI 읽기 전용 집계와 허용 5종 파라미터(`TRAILING_START_PCT`, `TRAILING_STOP_PCT`, `MAX_ALT_ALLOC_PCT`, `MIN_ALT_ALLOC_PCT`, `MAX_TOTAL_EXPOSURE_PCT`)만 사용해 로컬 Ollama(`task="analytics_advisor"`)로 진단하고 비교 백테스트 후보를 제안하는 `StrategyAnalyticsAdvisor`를 추가했다. 민감·절대 금액 제외, 범위·상호 제약(`MIN_ALT_ALLOC_PCT <= MAX_ALT_ALLOC_PCT`) 검증, 표본 부족 스킵, 5분 캐시 및 `refresh` 30초 쿨다운, 미가동 시 수치 기반 폴백(Fail-Open)을 적용했다.
+- `src/dashboard_server.py`: `GET /api/analytics/advisor?exchange=...&days=...&refresh=...` 읽기 전용 엔드포인트를 추가하고 `src/local_llm_telemetry.py`에 `analytics_advisor`(`전략 분석 AI 진단`) 라벨을 추가했다.
+- `dashboard/index.html`, `dashboard/src/app.js`: `#view-analytics`에 온디맨드 `#analytics-advisor-card`를 추가해 진단 요약, 병목 카드, 체크박스 선택형 파라미터 제안 테이블, 참고 관측 포인트, 기존 `POST /api/backtest/run`(토큰 인증 필수) 연동 `[선택 제안으로 7일 백테스트 비교 실행]` 버튼을 구현했다.
+- `tests/test_analytics_advisor.py`: 화이트리스트, 절대 금액 배제, 범위·충돌 검증, 표본 부족 스킵, 캐시·폴백, 엔드포인트 테스트를 추가했다.
+
+## 2026-12-21 대시보드 최근 완료 거래 AI 사후 복기 표시 확장
+
+- `src/bot_controller.py`: `recent_trades` 응답에 `lesson_source`(`template`/`local_llm`/`groq`), `lesson`, `root_cause_tag`, `actionable_rule` 및 정제된 `lesson_review` 필드를 명시적으로 정규화해 노출하도록 확장했다.
+- `dashboard/src/app.js`: `renderRecentTradesTable()`의 체결 사유 열에 AI 복기 완료 거래(`local_llm`/`groq`)의 출처 배지(`Ollama`/`Groq`), 한국어 원인 태그 배지(`root_cause_tag` 코드 툴팁), 한 줄 교훈(`lesson`, 권장 규칙 툴팁)을 XSS 이스케이프(`escapeHtml`) 적용 상태로 표시하도록 추가했다.
+
+## 2026-12-21 거래 메모리 비동기 AI 사후 복기 및 조건부 교훈 주입
+
+- `src/trade_lesson_reviewer.py`: Gemini 쿼터를 사용하지 않는 단일 백그라운드 데몬 워커(`TradeLessonReviewer`, 기본 `TRADE_MEMORY_AI_REVIEW_ENABLED=true`, `TRADE_MEMORY_REVIEW_PROVIDER_ORDER=local,groq`, `TRADE_MEMORY_REVIEW_TIMEOUT_SEC=15.0`, Bounded Queue `maxsize=32`, `trade_id` 중복 방지)를 추가했다. 민감정보·원화 절대 손익액을 제외한 정제 페이로드와 화이트리스트 기반 JSON 스키마 검증을 적용하고 실패 시 Fail-Open으로 기존 템플릿을 유지한다.
+- `src/db_manager.py`: DDL 변경 없이 `trade_memory.raw_data` JSON에 `lesson`, `lesson_source`, `lesson_review`를 병합 갱신하는 `update_trade_review()`를 추가했다.
+- `src/trade_memory.py`: `record_completed_trade()` 시 초기 `lesson_source="template"` 동기 저장 후 비동기 복기를 큐에 적재하고, `apply_lesson_review()`로 JSON 메모리(최근 50건)와 SQLite를 갱신하도록 확장했다. `get_feedback_context()`는 레짐·전략·후보 유형·종목 유사도 스코어링, AI 복기 가산점, `root_cause_tag` 중복 방지, 레짐 승률 헤더(표본 3건 이상), 600자 상한 캡을 지원하며 인자 없는 하위 호환 호출을 유지한다.
+- `src/trading_runtime.py`: `GeminiAnalyzer.analyze()` 직전에 현재 `btc_regime`, `strategy_mode`, `candidate_type`, `policy_mode`, `market`을 `get_feedback_context()`로 전달하고(테스트 더블 `TypeError` 하위 호환 포함), `src/local_llm_telemetry.py`·`src/groq_telemetry.py`에 `trade_review`(`매매 사후 복기`) 라벨을 추가했다.
+- `tests/test_trade_memory_ai_review.py`: 정제 페이로드, 스키마 검증, `local -> groq` 폴백/Fail-Open, 비동기 JSON+SQLite 갱신, 50건 초과 DB 갱신, 조건부 선별·다양성·600자 캡 단위·통합 테스트를 추가하고 회귀 테스트 73건 통과를 확인했다.
+
 ## 2026-12-21 진입 후보 병행 평가(연구 기록) 구현
 
 - `src/parallel_entry_eval/` 독립 실행 패키지와 CLI(`select`, `evaluate`, `outcomes`, `report`, `status`)를 추가했다. 기본 비활성화(`PARALLEL_EVAL_ENABLED=false`)이며 주문·잔고·Private WebSocket 클라이언트를 초기화하지 않는다.

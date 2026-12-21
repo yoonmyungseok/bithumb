@@ -365,6 +365,43 @@ class DatabaseManager:
             conn.commit()
             return cursor.lastrowid or 0
 
+    def update_trade_review(self, exchange: str, trade_id: str, review_fields: dict[str, Any]) -> bool:
+        """완료된 거래의 raw_data JSON에 AI 사후 복기 결과(lesson, lesson_source, lesson_review)를 병합 갱신한다."""
+        ex = str(exchange or "").strip().lower()
+        tid = str(trade_id or "").strip()
+        if not ex or not tid or not isinstance(review_fields, dict):
+            return False
+
+        allowed_keys = ("lesson", "lesson_source", "lesson_review")
+        updates = {k: review_fields[k] for k in allowed_keys if k in review_fields}
+        if not updates:
+            return False
+
+        with self._write_lock, self._get_connection() as conn:
+            cursor = conn.cursor()
+            row = cursor.execute(
+                "SELECT id, raw_data FROM trade_memory WHERE exchange = ? AND trade_id = ? LIMIT 1",
+                (ex, tid),
+            ).fetchone()
+            if not row:
+                return False
+
+            raw_dict: dict[str, Any] = {}
+            try:
+                parsed = json.loads(row["raw_data"] or "{}")
+                if isinstance(parsed, dict):
+                    raw_dict = parsed
+            except Exception:
+                raw_dict = {}
+
+            raw_dict.update(updates)
+            cursor.execute(
+                "UPDATE trade_memory SET raw_data = ? WHERE id = ?",
+                (json.dumps(raw_dict, ensure_ascii=False), row["id"]),
+            )
+            conn.commit()
+            return True
+
     def get_trades(self, exchange: str | None = None, market: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         """Fetch completed trade records with optional exchange/market filter."""
         query = "SELECT * FROM trade_memory WHERE 1=1"

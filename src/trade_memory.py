@@ -6,8 +6,11 @@ from typing import Any
 
 from db_manager import get_db_manager, get_exchange_db_path
 from order_safety import load_json_with_backup_recovery, write_json_atomically
+from trade_lesson_reviewer import TradeLessonReviewer
 
 logger = logging.getLogger(__name__)
+
+MAX_FEEDBACK_CONTEXT_CHARS = 600
 
 
 class TradeMemoryManager:
@@ -25,6 +28,8 @@ class TradeMemoryManager:
         data_dir: str | None = None,
         exchange_scope: str = "",
         legacy_exchange: str = "",
+        lesson_reviewer: TradeLessonReviewer | None = None,
+        enable_ai_review: bool | None = None,
     ):
         self._lock = threading.RLock()
         self.data_dir = data_dir or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
@@ -38,6 +43,72 @@ class TradeMemoryManager:
         self.legacy_exchange = legacy_exchange.strip().lower()
         self.trades: list[dict[str, Any]] = []
         self._load_memory()
+        if lesson_reviewer is not None:
+            self.lesson_reviewer = lesson_reviewer
+            if getattr(self.lesson_reviewer, "on_review_complete", None) is None:
+                self.lesson_reviewer.on_review_complete = self.apply_lesson_review
+        else:
+            self.lesson_reviewer = TradeLessonReviewer(
+                on_review_complete=self.apply_lesson_review,
+                exchange_scope=self.exchange_scope or "upbit",
+                enabled=enable_ai_review,
+            )
+
+    def _enqueue_lesson_review(self, trade_item: dict[str, Any]) -> None:
+        """확정 거래 기록 후 비동기 사후 복기 큐에 안전하게 적재한다 (실패 무시)."""
+        reviewer = getattr(self, "lesson_reviewer", None)
+        if reviewer is None:
+            return
+        try:
+            reviewer.enqueue(trade_item)
+        except Exception as exc:
+            logger.debug("거래 사후 복기 큐 적재 예외 (무시): %s", exc)
+
+    def apply_lesson_review(self, trade_id: str, review_fields: dict[str, Any]) -> bool:
+        """비동기 사후 복기 결과를 JSON 메모리와 SQLite raw_data에 원자적으로 반영한다."""
+        tid = str(trade_id or "").strip()
+        if not tid or not isinstance(review_fields, dict):
+            return False
+
+        lesson_text = str(review_fields.get("lesson") or "").strip()
+        lesson_source = str(review_fields.get("lesson_source") or "").strip()
+        lesson_review = review_fields.get("lesson_review")
+        if not lesson_text or not lesson_source or not isinstance(lesson_review, dict):
+            return False
+
+        updates = {
+            "lesson": lesson_text,
+            "lesson_source": lesson_source,
+            "lesson_review": dict(lesson_review),
+        }
+        updated_json = False
+        exchange_for_db = self.exchange_scope or "upbit"
+
+        with self._lock:
+            self._load_memory()
+            for item in self.trades:
+                if str(item.get("trade_id") or "").strip() == tid:
+                    item.update(updates)
+                    exchange_for_db = str(item.get("exchange") or exchange_for_db).strip().lower()
+                    updated_json = True
+                    break
+            if updated_json:
+                self._save_memory()
+
+        updated_db = False
+        try:
+            updated_db = bool(self.db.update_trade_review(exchange_for_db, tid, updates))
+        except Exception as exc:
+            logger.debug("SQLite 사후 복기 반영 오류: trade_id=%s err=%s", tid, exc)
+
+        if updated_json or updated_db:
+            logger.info(
+                "📝 [AI 사후 복기 반영] trade_id=%s source=%s tag=%s",
+                tid,
+                lesson_source,
+                lesson_review.get("root_cause_tag", "OTHER"),
+            )
+        return updated_json or updated_db
 
     def _load_memory(self):
         with self._lock:
@@ -183,6 +254,7 @@ class TradeMemoryManager:
             "is_win": is_win,
             "reason": reason or side,
             "lesson": lesson,
+            "lesson_source": "template",
             "btc_regime": btc_regime,
             "market_regime": btc_regime,
             "alpha_score": alpha_score,
@@ -206,6 +278,8 @@ class TradeMemoryManager:
                         raise
                 # JSON 기록 직후 중단되었더라도 SQLite까지 반영될 때까지 예외를 전달한다.
                 self.db.insert_trade(exchange, existing if existing is not None else trade_item)
+                if existing is None:
+                    self._enqueue_lesson_review(trade_item)
                 return
             if target_tid:
                 for existing in self.trades:
@@ -218,6 +292,7 @@ class TradeMemoryManager:
                 self.db.insert_trade(exchange, trade_item)
             except Exception as exc:
                 logger.warning("SQLite 매매 기록 저장 오류: %s", exc)
+            self._enqueue_lesson_review(trade_item)
         logger.info(f"🧠 [AI 매매 메모리 저장] {market} {side} 결과: {'승리(익절)' if is_win else '패배(손절)'} ({pnl_pct:+.2f}%, 실현: {pnl_krw:+,.0f}원)")
 
     def get_regime_performance_stats(self, min_sample_size: int = 3) -> dict[str, Any]:
@@ -329,25 +404,168 @@ class TradeMemoryManager:
                 "total_realized_pnl_krw": round(total_pnl, 2),
             }
 
-    def get_feedback_context(self) -> str:
-        """Gemini 퀀트 분석 엔진에 주입할 자가 학습 피드백 텍스트 생성"""
+    @staticmethod
+    def _format_trade_lesson_line(trade: dict[str, Any]) -> str:
+        """개별 거래의 태그·요약·실행 규칙을 한 줄 피드백 문자열로 포맷한다."""
+        market = str(trade.get("market") or "UNKNOWN")
+        lesson = str(trade.get("lesson") or "복기 정보 없음").strip()
+        review = trade.get("lesson_review") if isinstance(trade.get("lesson_review"), dict) else {}
+        tag = str(review.get("root_cause_tag") or "").strip()
+        rule = str(review.get("actionable_rule") or "").strip()
+        tag_part = f" [{tag}]" if tag else ""
+        rule_part = f" → 규칙: {rule}" if rule else ""
+        return f"  - {market}{tag_part}: {lesson}{rule_part}"
+
+    @staticmethod
+    def _score_trade_relevance(
+        trade: dict[str, Any],
+        *,
+        idx: int,
+        total: int,
+        btc_regime: str,
+        strategy_mode: str,
+        candidate_type: str,
+        policy_mode: str,
+        market: str,
+    ) -> float:
+        """현재 진입 조건 대비 과거 거래 교훈의 유사도 점수를 산출한다."""
+        score = 0.0
+        trade_regime = str(trade.get("entry_btc_regime") or trade.get("btc_regime") or "").strip().upper()
+        if btc_regime and trade_regime == btc_regime:
+            score += 3.0
+        trade_mode = str(trade.get("strategy_mode") or "").strip().upper()
+        if strategy_mode and trade_mode == strategy_mode:
+            score += 3.0
+        trade_candidate = str(trade.get("candidate_type") or "").strip().upper()
+        trade_policy = str(trade.get("policy_mode") or "").strip().upper()
+        if (candidate_type and trade_candidate == candidate_type) or (policy_mode and trade_policy == policy_mode):
+            score += 2.0
+        trade_market = str(trade.get("market") or "").strip().upper()
+        if market and trade_market == market:
+            score += 1.0
+        lesson_source = str(trade.get("lesson_source") or "template").strip().lower()
+        if lesson_source and lesson_source != "template":
+            score += 1.5
+        # 최근 거래일수록 0.0~1.0 선형 가산점을 부여해 동점 시 최신 교훈을 우선한다.
+        recency = (idx + 1) / max(1, total)
+        return score + recency
+
+    @staticmethod
+    def _select_diverse_trades(scored_items: list[tuple[float, int, dict[str, Any]]], limit: int) -> list[dict[str, Any]]:
+        """동일 root_cause_tag 중복을 줄이면서 상위 관련도 거래를 선별한다."""
+        if limit <= 0 or not scored_items:
+            return []
+        remaining = list(scored_items)
+        selected: list[dict[str, Any]] = []
+        used_tags: set[str] = set()
+        while remaining and len(selected) < limit:
+            best_idx = 0
+            best_eff_score = float("-inf")
+            for pos, (base_score, rec_idx, item) in enumerate(remaining):
+                review = item.get("lesson_review") if isinstance(item.get("lesson_review"), dict) else {}
+                tag = str(review.get("root_cause_tag") or "").strip().upper()
+                eff_score = base_score - (2.5 if tag and tag in used_tags else 0.0)
+                if eff_score > best_eff_score or (eff_score == best_eff_score and rec_idx > remaining[best_idx][1]):
+                    best_eff_score = eff_score
+                    best_idx = pos
+            _, _, chosen = remaining.pop(best_idx)
+            selected.append(chosen)
+            chosen_review = chosen.get("lesson_review") if isinstance(chosen.get("lesson_review"), dict) else {}
+            chosen_tag = str(chosen_review.get("root_cause_tag") or "").strip().upper()
+            if chosen_tag:
+                used_tags.add(chosen_tag)
+        return selected
+
+    def get_feedback_context(
+        self,
+        *,
+        btc_regime: str | None = None,
+        strategy_mode: str | None = None,
+        candidate_type: str | None = None,
+        policy_mode: str | None = None,
+        market: str | None = None,
+        max_losses: int = 2,
+        max_wins: int = 2,
+    ) -> str:
+        """Gemini 퀀트 분석 엔진에 주입할 레짐·전략 조건부 복기 피드백 텍스트를 생성한다."""
         with self._lock:
             self._load_memory()
             if not self.trades:
                 return "최근 매매 이력이 아직 없습니다. 표준 퀀트 원칙에 따라 신중하게 분석하세요."
 
-            recent = self.trades[-6:]
-            wins = [t for t in recent if t.get("is_win", False)]
-            losses = [t for t in recent if not t.get("is_win", False)]
+            norm_regime = str(btc_regime or "").strip().upper()
+            norm_mode = str(strategy_mode or "").strip().upper()
+            norm_candidate = str(candidate_type or "").strip().upper()
+            norm_policy = str(policy_mode or "").strip().upper()
+            norm_market = str(market or "").strip().upper()
+            has_filter = any((norm_regime, norm_mode, norm_candidate, norm_policy, norm_market))
 
-            summary = [f"[최근 매매 학습 피드백: 총 {len(recent)}건 중 승리 {len(wins)}건, 손절 {len(losses)}건]"]
-            if losses:
-                summary.append("⚠️ 최근 손절 사례 교훈:")
-                for loss_item in losses[-2:]:
-                    summary.append(f"  - {loss_item['market']}: {loss_item.get('lesson', '손절 발생')}")
-            if wins:
-                summary.append("✅ 최근 성공 사례 패턴:")
-                for w in wins[-2:]:
-                    summary.append(f"  - {w['market']}: {w.get('lesson', '익절 성공')}")
+            if not has_filter:
+                recent = self.trades[-6:]
+                wins = [t for t in recent if t.get("is_win", False)]
+                losses = [t for t in recent if not t.get("is_win", False)]
+                summary = [f"[최근 매매 학습 피드백: 총 {len(recent)}건 중 승리 {len(wins)}건, 손절 {len(losses)}건]"]
+                if losses:
+                    summary.append("⚠️ 최근 손절 사례 교훈:")
+                    for loss_item in losses[-max(0, max_losses):]:
+                        summary.append(self._format_trade_lesson_line(loss_item))
+                if wins:
+                    summary.append("✅ 최근 성공 사례 패턴:")
+                    for w in wins[-max(0, max_wins):]:
+                        summary.append(self._format_trade_lesson_line(w))
+                text = "\n".join(summary)
+                return text[: MAX_FEEDBACK_CONTEXT_CHARS - 1] + "…" if len(text) > MAX_FEEDBACK_CONTEXT_CHARS else text
 
-            return "\n".join(summary)
+            total = len(self.trades)
+            scored_losses: list[tuple[float, int, dict[str, Any]]] = []
+            scored_wins: list[tuple[float, int, dict[str, Any]]] = []
+            regime_total = 0
+            regime_wins = 0
+
+            for idx, trade in enumerate(self.trades):
+                trade_regime = str(trade.get("entry_btc_regime") or trade.get("btc_regime") or "").strip().upper()
+                is_win = bool(trade.get("is_win", False))
+                if norm_regime and trade_regime == norm_regime:
+                    regime_total += 1
+                    if is_win:
+                        regime_wins += 1
+
+                rel_score = self._score_trade_relevance(
+                    trade,
+                    idx=idx,
+                    total=total,
+                    btc_regime=norm_regime,
+                    strategy_mode=norm_mode,
+                    candidate_type=norm_candidate,
+                    policy_mode=norm_policy,
+                    market=norm_market,
+                )
+                if is_win:
+                    scored_wins.append((rel_score, idx, trade))
+                else:
+                    scored_losses.append((rel_score, idx, trade))
+
+            selected_losses = self._select_diverse_trades(scored_losses, max(0, max_losses))
+            selected_wins = self._select_diverse_trades(scored_wins, max(0, max_wins))
+
+            criteria_parts = [p for p in (norm_regime, norm_mode) if p]
+            header = f"[매매 복기 피드백 | 기준: {' / '.join(criteria_parts) or '전체'}"
+            if norm_regime and regime_total >= 3:
+                win_rate = regime_wins / regime_total * 100.0
+                header += f" | {norm_regime} 최근 {regime_total}건 승률 {win_rate:.1f}%"
+            header += "]"
+
+            summary = [header]
+            if selected_losses:
+                summary.append("⚠️ 유사 구간 손절 교훈:")
+                for loss_item in selected_losses:
+                    summary.append(self._format_trade_lesson_line(loss_item))
+            if selected_wins:
+                summary.append("✅ 유사 구간 성공 패턴:")
+                for win_item in selected_wins:
+                    summary.append(self._format_trade_lesson_line(win_item))
+
+            text = "\n".join(summary)
+            if len(text) > MAX_FEEDBACK_CONTEXT_CHARS:
+                text = text[: MAX_FEEDBACK_CONTEXT_CHARS - 1].rstrip() + "…"
+            return text

@@ -16,6 +16,8 @@ TASK_LABELS_KO: dict[str, str] = {
     "external_briefing": "외부 거시·김프 브리핑",
     "daily_report": "일일 퀀트 리포트",
     "analysis_24h": "24h 종목 분석",
+    "trade_review": "매매 사후 복기",
+    "analytics_advisor": "전략 분석 AI 진단",
     "general": "기타 추론",
 }
 

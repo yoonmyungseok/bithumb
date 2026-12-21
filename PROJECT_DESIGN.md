@@ -35,3 +35,4 @@
 
 - AI 진입·후보 순위 캐시의 재사용 조건은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
 - 실거래와 격리된 진입 후보 병행 평가(연구 기록, 기본 비활성화)의 규칙·쿼터·조회 절차는 [운영 및 관측성](docs/project-design/operations-and-observability.md#진입-후보-병행-평가-연구-기록-기본-비활성화)을 따른다.
+- 거래 메모리 비동기 AI 사후 복기 및 레짐·전략별 교훈 선별 주입 규칙은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.

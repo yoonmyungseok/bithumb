@@ -266,3 +266,8 @@ BTC 레짐별 노출과 스윙 슬롯 한도를 적용한다. OHLC에서 알 수
 
 - 진입 HOLD 캐시는 거래량과 호가 총 매수·매도 잔량이 각각 10% 미만, 최우선 매수·매도 호가가 각각 0.5% 미만으로 변한 경우에만 재사용한다. 유효한 데이터가 없으면 재분석한다. API 실패로 인한 동일 조건의 HOLD는 재시도 폭주 방지를 위해 최대 300초 유지한다.
 - 후보 순위는 모든 후보의 분석 당시 가격 대비 변동이 0.5% 미만일 때만 재사용한다. 개별 점수 합성도 모든 후보에 유효한 점수와 가격 기준이 있어야 하며 원래 분석 시간을 유지한다.
+- **거래 메모리 비동기 AI 사후 복기 및 레짐·전략별 교훈 선별 주입 (`src/trade_lesson_reviewer.py`, `src/trade_memory.py`)**:
+  - 확정 매도 체결 시 `record_completed_trade()`는 기존과 동일하게 `lesson_source="template"`으로 JSON·SQLite에 즉시 동기 저장해 체결 경로를 블로킹하지 않는다.
+  - 이후 단일 백그라운드 데몬 워커(`TradeLessonReviewer`, `maxsize=32`, `trade_id` 중복 제거)가 기본 활성화(`TRADE_MEMORY_AI_REVIEW_ENABLED=true`) 상태에서 Gemini 쿼터를 소모하지 않고 `local(Ollama) -> groq` 우선순위(`TRADE_MEMORY_REVIEW_PROVIDER_ORDER=local,groq`, `TRADE_MEMORY_REVIEW_TIMEOUT_SEC=15.0`)로 사후 복기를 수행한다.
+  - LLM 입력에는 API 키·계좌/주문 식별자·원화 절대 손익액을 제외하고 비율(%)·레짐·전략·허용 지표 스냅샷만 정제해 전달하며, 응답 JSON(`root_cause_tag`, `lesson_summary`, `actionable_rule`, `confidence`)을 화이트리스트와 길이 상한으로 검증한다. 실패·타임아웃·스키마 오류 시 예외를 전파하지 않고 기존 템플릿 교훈을 유지한다(Fail-Open).
+  - 진입 시 `TradeMemoryManager.get_feedback_context()`는 현재 `btc_regime`, `strategy_mode`, `candidate_type`, `policy_mode`, `market` 기준 유사도 점수와 AI 복기 완료 가산점, `root_cause_tag` 다양성 규칙, 레짐 승률 헤더(표본 3건 이상)를 적용하고 600자 이내로 캡핑해 `GeminiAnalyzer.analyze()`에 주입한다. 인자 없는 호출은 기존과 호환된다.

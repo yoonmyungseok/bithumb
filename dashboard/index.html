@@ -1167,6 +1167,30 @@
         </button>
       </div>
 
+      <!-- 온디맨드 로컬 AI 전략 진단 카드 (읽기 전용) -->
+      <div id="analytics-advisor-card" class="card-glass p-5 space-y-4 border border-cyan-500/20">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="text-base font-bold text-white flex items-center gap-2"><span>🤖</span>로컬 AI 전략 진단 <span class="text-xs font-normal text-slate-400">(읽기 전용)</span></h2>
+            <span id="analytics_advisor_badge" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">실행 대기</span>
+            <span id="analytics_advisor_time" class="text-[11px] text-slate-400"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="analytics_advisor_run_btn" onclick="window.runAnalyticsAdvisor(false)" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-600 hover:bg-cyan-700 text-white transition inline-flex items-center gap-1.5">
+              <span>🤖</span>
+              <span>AI 진단 실행</span>
+            </button>
+            <button id="analytics_advisor_refresh_btn" onclick="window.runAnalyticsAdvisor(true)" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+              새로고침
+            </button>
+          </div>
+        </div>
+        <div id="analytics_advisor_body" class="space-y-3 text-xs text-slate-300">
+          <p class="text-slate-400">버튼을 눌러 현재 기간의 퍼널·KPI 통계를 로컬 Ollama로 진단하고, BacktestRunner 비교 후보 파라미터 제안을 받아보세요. (실거래 설정 자동 변경 없음)</p>
+        </div>
+        <div id="analytics_advisor_backtest_result" class="hidden rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs"></div>
+      </div>
+
       <!-- Row 1: 진입 필터 병목 퍼널 + 세부 차단 사유 TOP 10 -->
       <div class="analytics-result analytics-funnel hidden grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
         <div class="card-glass p-5 space-y-4">

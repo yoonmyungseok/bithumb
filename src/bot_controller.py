@@ -550,6 +550,25 @@ class BotController:
                     t_copy = dict(t)
                     m = t.get("market", "")
                     t_copy["korean_name"] = exchange.get_korean_name(m) if m else ""
+                    raw_review = t.get("lesson_review") if isinstance(t.get("lesson_review"), dict) else {}
+                    lesson_source = str(t.get("lesson_source") or "template").strip().lower() or "template"
+                    root_cause_tag = str(raw_review.get("root_cause_tag") or t.get("root_cause_tag") or "").strip().upper()
+                    actionable_rule = str(raw_review.get("actionable_rule") or t.get("actionable_rule") or "").strip()
+                    review_confidence = str(raw_review.get("confidence") or "").strip().upper()
+                    reviewed_at = str(raw_review.get("reviewed_at") or "").strip()
+                    t_copy["lesson_source"] = lesson_source
+                    t_copy["lesson"] = str(t.get("lesson") or "").strip()
+                    t_copy["root_cause_tag"] = root_cause_tag
+                    t_copy["actionable_rule"] = actionable_rule
+                    if raw_review:
+                        t_copy["lesson_review"] = {
+                            "root_cause_tag": root_cause_tag,
+                            "actionable_rule": actionable_rule,
+                            "confidence": review_confidence,
+                            "provider": str(raw_review.get("provider") or lesson_source).strip().lower(),
+                            "model": str(raw_review.get("model") or "").strip(),
+                            "reviewed_at": reviewed_at,
+                        }
                     recent_trades_data.append(t_copy)
             except Exception as e:
                 logger.debug(f"대시보드 최근 거래 로드 예외: {e}")

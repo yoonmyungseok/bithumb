@@ -20,6 +20,7 @@ TASK_LABELS_KO: dict[str, str] = {
     "analysis_24h": "24h 종목 보고서",
     "daily_report": "일일 퀀트 리포트",
     "market_context_report": "시장 환경 리포트",
+    "trade_review": "매매 사후 복기",
     "general": "기타 요청",
 }
 
