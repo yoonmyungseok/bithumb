@@ -245,6 +245,8 @@ class MarketEntryInputs:
     four_hour_history_status: str | None = None
     # 사이클 prefix에서 1회 확보한 BTC 5분봉(RS 계산 공유용). 비어 있으면 per-market REST 폴백.
     btc_candles_5m: list[dict[str, Any]] | None = None
+    # 병행 평가 연구용 감사 기록에서 AI 예산 소진을 명시적으로 판별하기 위한 선택적 잔여 예산.
+    ai_budget_remaining: int | None = None
 
 
 @dataclass
@@ -2439,6 +2441,126 @@ class TradingCycleEngine:
             "local_checklist": selected_entry.get("checklist_details", {}),
             "recovery_checklist": recovery_entry.get("recovery_checklist", {}),
         }
+        # 연구용 병행 평가에서 사후 재현·후보 분류를 할 수 있도록 공개 시장 특징과 판단 상태만 추가한다.
+        # 잔고, 계좌/주문 식별자, API 키, 원본 운영 로그, 거래 메모리는 절대 포함하지 않는다.
+        try:
+            def _extract_public_candles(candles: list[dict[str, Any]] | None, limit: int) -> list[dict[str, Any]]:
+                out: list[dict[str, Any]] = []
+                for c in (candles or [])[:limit]:
+                    if not isinstance(c, dict):
+                        continue
+                    out.append({
+                        "candle_date_time_utc": c.get("candle_date_time_utc", ""),
+                        "opening_price": c.get("opening_price"),
+                        "high_price": c.get("high_price"),
+                        "low_price": c.get("low_price"),
+                        "trade_price": c.get("trade_price"),
+                        "candle_acc_trade_price": c.get("candle_acc_trade_price"),
+                        "candle_acc_trade_volume": c.get("candle_acc_trade_volume"),
+                    })
+                return out
+
+            def _extract_spread_pct(ob: dict[str, Any] | None) -> float | None:
+                if not isinstance(ob, dict):
+                    return None
+                units = ob.get("orderbook_units")
+                if not isinstance(units, list) or not units or not isinstance(units[0], dict):
+                    return None
+                ask = float(units[0].get("ask_price") or 0.0)
+                bid = float(units[0].get("bid_price") or 0.0)
+                if ask > 0 and bid > 0 and ask >= bid:
+                    return round((ask - bid) / bid * 100.0, 4)
+                return None
+
+            ai_budget_rem = getattr(market_inputs, "ai_budget_remaining", None)
+            bar_5m_utc = (
+                str(completed_candles_5m[0].get("candle_date_time_utc", "") or "")
+                if completed_candles_5m and isinstance(completed_candles_5m[0], dict)
+                else ""
+            )
+            bar_5m_ts = (
+                completed_candles_5m[0].get("timestamp")
+                if completed_candles_5m and isinstance(completed_candles_5m[0], dict)
+                else None
+            )
+            bar_1h_utc = (
+                str(completed_candles_1h[0].get("candle_date_time_utc", "") or "")
+                if completed_candles_1h and isinstance(completed_candles_1h[0], dict)
+                else ""
+            )
+            bar_4h_utc = (
+                str(candles_4h[0].get("candle_date_time_utc", "") or "")
+                if candles_4h and isinstance(candles_4h[0], dict)
+                else ""
+            )
+            hard_gates_dict = (
+                selected_entry.get("checklist", {}).get("hard_gates", {})
+                if isinstance(selected_entry.get("checklist"), dict)
+                else {}
+            )
+            entry_audit_payload["allow_ai_analysis"] = bool(allow_ai)
+            entry_audit_payload["ai_budget_remaining"] = int(ai_budget_rem) if ai_budget_rem is not None else None
+            entry_audit_payload["ai_budget_exhausted"] = bool(
+                not allow_ai and ai_budget_rem is not None and int(ai_budget_rem) <= 0
+            )
+            entry_audit_payload["called_ai"] = bool(called_ai_flag)
+            entry_audit_payload["local_allow_buy"] = bool(selected_entry.get("allow_buy", False))
+            entry_audit_payload["alpha_score"] = int(selected_entry.get("alpha_score", 0) or 0)
+            entry_audit_payload["strategy_path"] = entry_policy_mode
+            entry_audit_payload["candidate_group_hint"] = effective_candidate_type
+            entry_audit_payload["safety_state"] = {
+                "base_safety_passed": bool(base_safety_passed),
+                "is_holding": bool(is_holding),
+                "reentry_allowed": bool(reentry_allowed),
+                "ws_healthy": bool(ws_healthy),
+                "is_entry_ready": bool(market_inputs.is_entry_ready),
+                "is_bot_paused": bool(market_inputs.is_bot_paused),
+                "is_kill_switch": bool(market_inputs.is_kill_switch),
+                "is_btc_crashing": bool(is_btc_crashing),
+                "is_macro_shock": bool(is_macro_shock),
+                "provider_blocked": bool(provider_block_reason),
+            }
+            entry_audit_payload["gating_checks"] = {
+                "hard_gates_passed": bool(hard_gates_dict.get("all_passed", False)),
+                "is_dip_support": bool(is_dip_support),
+                "rebound_ok": bool(rebound_ok),
+                "orderbook_ok": bool(orderbook_ok),
+                "risk_off_alpha_ok": bool(risk_off_alpha_ok),
+                "risk_off_macd_ok": bool(risk_off_macd_ok),
+                "swing_entry_passed": bool(swing_entry_passed),
+                "pre_qualification_passed": bool(pre_qualification_passed),
+                "is_candle_valid": bool(is_candle_valid),
+                "is_macro_valid": bool(is_macro_valid),
+                "rsi_valid": bool(rsi_valid),
+                "is_1h_trend_valid": bool(is_1h_trend_valid),
+                "is_quality_promising": bool(is_quality_promising),
+                "momentum_entry_slot_available": bool(market_inputs.momentum_entry_slot_available),
+            }
+            entry_audit_payload["public_market_features"] = {
+                "bar_5m_utc": bar_5m_utc,
+                "bar_5m_ts": bar_5m_ts,
+                "bar_1h_utc": bar_1h_utc,
+                "bar_4h_utc": bar_4h_utc,
+                "current_price": current_price,
+                "rsi": selected_entry.get("rsi"),
+                "pct_b": sel_pct_b,
+                "pct_b_cap": pct_b_cap,
+                "atr_pct": selected_entry.get("atr_pct"),
+                "orderbook_ratio": ob_ratio,
+                "min_orderbook_ratio": min_ob_ratio,
+                "rebound_confirmed": entry_indicators.get("rebound_confirmed", selected_entry.get("rebound_confirmed")),
+                "macd_slope": entry_indicators.get("macd_slope"),
+                "macd_is_accelerating": entry_indicators.get("macd_is_accelerating"),
+                "relative_strength": candidate_relative_strength,
+                "acc_trade_price_24h": candidate_trade_value,
+                "change_rate_24h": float(candidate_metadata.get("change_rate", 0.0) or 0.0),
+                "spread_pct": _extract_spread_pct(orderbook),
+                "candles_5m_recent": _extract_public_candles(completed_candles_5m, 12),
+                "candles_1h_recent": _extract_public_candles(completed_candles_1h, 8),
+                "candles_4h_recent": _extract_public_candles(candles_4h, 6),
+            }
+        except Exception as audit_meta_exc:
+            logger.debug("[%s] 병행 평가 감사 메타데이터 생성 생략: %s", market, audit_meta_exc)
         if risk_off_loss_reentry_blocked:
             entry_audit_payload.update(risk_off_loss_reentry_payload)
 
@@ -3272,6 +3394,7 @@ class TradingCycleEngine:
                     allow_ai_analysis=allow_ai_for_market,
                     momentum_entry_slot_available=momentum_entry_slot_available,
                     btc_candles_5m=btc_candles_5m,
+                    ai_budget_remaining=ai_budget_remaining,
                 ))
                 if getattr(entry, "called_ai", False):
                     ai_budget_remaining = max(0, ai_budget_remaining - 1)

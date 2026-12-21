@@ -1,5 +1,12 @@
 # 변경 이력
 
+## 2026-12-21 진입 후보 병행 평가(연구 기록) 구현
+
+- `src/parallel_entry_eval/` 독립 실행 패키지와 CLI(`select`, `evaluate`, `outcomes`, `report`, `status`)를 추가했다. 기본 비활성화(`PARALLEL_EVAL_ENABLED=false`)이며 주문·잔고·Private WebSocket 클라이언트를 초기화하지 않는다.
+- `src/trading_runtime.py`: `MarketEntryInputs`에 선택적 `ai_budget_remaining` 필드를 추가하고, `entry_audit_payload`에 공개 시장 특징(`public_market_features`), 안전 상태(`safety_state`), 게이트 결과(`gating_checks`), `ai_budget_exhausted`, `called_ai`, `local_allow_buy`, `alpha_score`, `strategy_path`만 추가했다. 기존 `action`, `policy_mode`, `block_reasons`, 진입 조건, 후보 순서, 캐시, 타임아웃은 변경하지 않았다.
+- `America/Los_Angeles` 날짜 기준 일일 20회 원자적 쿼터 차감(`BEGIN IMMEDIATE`), 429 발생 시 당일 차단, 단일 모델·재시도·폴백 없음, 엄격한 응답 검증(`관망` 변환 금지), 미래 데이터·민감정보 배제, 대조군 매칭 및 비용 공제 전/후 사후 성과 집계를 구현했다.
+- `tests/test_parallel_entry_eval.py`: 격리 테스트 10건 및 `tests/test_trading_runtime.py` 회귀 테스트 40건 통과를 확인했다. 운영 Gemini 호출·스케줄러 등록·봇 재시작은 수행하지 않았다.
+
 ## 2026-12-21 스윙 데이터 장애 및 AI 손절 보호
 
 - 4H 확정봉 실패를 포지션별 최초 관측 시점부터 측정하고, 복구 시 초기화한다. 12시간 연속 실패 뒤에만 데이터 장애 보호 청산을 허용한다.

@@ -34,3 +34,4 @@
 스윙 비교 백테스트의 체결 가정은 [전략과 리스크](docs/project-design/strategy-and-risk.md), 주문 저널 저장 실패 처리는 [체결과 안전](docs/project-design/execution-and-safety.md)에서 확인한다.
 
 - AI 진입·후보 순위 캐시의 재사용 조건은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
+- 실거래와 격리된 진입 후보 병행 평가(연구 기록, 기본 비활성화)의 규칙·쿼터·조회 절차는 [운영 및 관측성](docs/project-design/operations-and-observability.md#진입-후보-병행-평가-연구-기록-기본-비활성화)을 따른다.

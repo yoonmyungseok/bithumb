@@ -85,3 +85,26 @@ GitHub Actions는 `tools/check_design_docs.py`를 실행한다. `src/` 운영 �
 
 설정 화면의 백테스트 비교에서 확정봉 또는 스윙 모드를 선택할 수 있다.
 비교 결과에는 사용한 봉 수, 편도 수수료·슬리피지 가정과 과거 AI·호가 미재현을 표시한다.
+
+## 진입 후보 병행 평가 (연구 기록, 기본 비활성화)
+
+실거래에서 Gemini 분석을 받지 못한 후보 일부를 별도 프로세스(`src/parallel_entry_eval/`)에서 평가하고, 공개 시세 기반 사후 성과와 대조군을 비교하기 위한 독립 연구 도구다.
+
+- **실거래 격리 원칙**: `PARALLEL_EVAL_ENABLED=false`가 기본값이며, 봇 시작 시 자동 실행되거나 주문 사이클에서 호출되지 않는다. 주문·잔고·Private WebSocket 클라이언트를 초기화하지 않고, 기존 `strategy_decisions` SQLite는 읽기 전용(`mode=ro`) URI로만 조회한다. 결과와 PT 일자 쿼터 상태는 별도 SQLite(`data/upbit/parallel_entry_eval.db`)에 영속 저장한다.
+- **실거래 감사 기록 보강**: `src/trading_runtime.py`의 `MarketEntryInputs`에 선택적 `ai_budget_remaining` 필드를 추가하고, `process_entry_gating`의 `entry_audit_payload`에 공개 시장 특징(`public_market_features`), 안전 상태(`safety_state`), 게이트 결과(`gating_checks`), `ai_budget_exhausted`, `called_ai`, `local_allow_buy`, `alpha_score`, `strategy_path`만 추가했다. 기존 `action`, `policy_mode`, `block_reasons`, 진입 조건, 후보 순서, 캐시, 타임아웃은 변경하지 않았으며, 민감 정보(잔고·계좌/주문 식별자·키·원본 운영 로그·거래 메모리)는 포함하지 않는다.
+- **실험 전용 자격 증명 및 단일 모델**: `PARALLEL_EVAL_GEMINI_API_KEY`, `PARALLEL_EVAL_GEMINI_PROJECT_ID`, `PARALLEL_EVAL_GEMINI_MODEL`이 모두 명시적으로 설정되고 실거래 키·프로젝트와 다를 때만 호출한다. 모델 목록 조회, 자동 재시도, 다른 모델 폴백을 두지 않는다.
+- **PT 일자 기준 일일 20회 원자적 제한**: `America/Los_Angeles` 날짜 기준으로 HTTP 요청 직전에 `BEGIN IMMEDIATE` 트랜잭션으로 `attempts_used`를 1회 차감한다. 성공·실패·429·타임아웃·전송 불확실성 모두 차감을 유지한다. 429 발생 시 해당 PT 날짜의 추가 호출을 즉시 차단하며, 최소 호출 간격(`PARALLEL_EVAL_MIN_INTERVAL_SECONDS`, 기본 1800초)을 적용한다. 예산 저장소 오류 시 fail-closed로 호출을 중단한다.
+- **후보 선정·대조군 매칭 규칙 (`v1.0`)**:
+  - 그룹 A: 안전 상태가 명확히 통과이고 하드 게이트 통과 상태에서 확인 가능한 소프트 기준 1개(`alpha_score` 5점 이내, `orderbook_ratio` 0.05 이내, `pct_b` 0.05 이내, `rsi` 3.0 이내)에 근소하게 미달해 관망한 후보.
+  - 그룹 B: 안전 상태가 명확히 통과이고 `local_allow_buy=true`이면서 `ai_budget_exhausted=true`로 AI 예산 소진이 명시적으로 확인된 후보.
+  - 동일 `exchange:market:bar_5m_utc`는 한 번만 평가하며, 안전 상태·확정봉·제외 사유가 불명확한 행은 제외 사유를 집계한다.
+  - Gemini 결과 확인 전에 동일 `(btc_regime, strategy_path, alpha_band)` 미호출 후보를 대조군(`CONTROL`)으로 매칭하고, 후보가 없으면 `UNMATCHED`로 기록한다.
+- **평가·사후 성과**: 응답은 `'진입 우호'`, `'관망'`, `'정보 부족'` 중 하나와 `reason_codes`, `evidence_values` JSON 스키마로 엄격 검증하며 오류·타임아웃은 실패 상태로 남긴다(`관망` 변환 금지). 사후 성과는 판단 이후 첫 확정 5분봉 시가 기준 1시간·4시간 비용 공제 전/후 수익률 및 MFE/MAE를 계산하고(기본 편도 수수료 0.05%, 슬리피지 0.10%), 봉 누락·미확정 시 `MISSING_DATA` 또는 `PENDING`으로 둔다.
+- **로컬 실행·조회·중단 명령**:
+  - 상태 조회: `PYTHONPATH=src venv/bin/python -m parallel_entry_eval.cli status`
+  - 후보 선정(Gemini 호출 없음): `PYTHONPATH=src venv/bin/python -m parallel_entry_eval.cli select`
+  - 평가 실행(전용 설정 및 `PARALLEL_EVAL_ENABLED=true` 필수): `PYTHONPATH=src venv/bin/python -m parallel_entry_eval.cli evaluate --max-items 20`
+  - 사후 성과 계산: `PYTHONPATH=src venv/bin/python -m parallel_entry_eval.cli outcomes`
+  - 비교 리포트 조회: `PYTHONPATH=src venv/bin/python -m parallel_entry_eval.cli report`
+  - 즉시 중단: `PARALLEL_EVAL_ENABLED=false` 유지(또는 프로세스 종료).
+- **제한 사항**: 운영 Gemini 호출, 스케줄러 등록, 실거래 배포·재시작은 별도 승인 범위다. 기존 누적 `strategy_decisions` 행 중 새 메타데이터(`safety_state`, `public_market_features`, `ai_budget_exhausted`)가 없는 과거 이력은 선정 단계에서 불명확 표본으로 제외된다.
