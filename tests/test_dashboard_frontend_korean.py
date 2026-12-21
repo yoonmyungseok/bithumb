@@ -140,6 +140,45 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_upbit_only_gateway_keeps_combined_tab_selectable(self):
+        functions = "\n".join(self._extract_function(name) for name in (
+            "isStatusObject", "getDirectStatusExchange", "canSelectExchange",
+            "syncExchangeVisibility", "switchExchange",
+        ))
+        script = f"""
+        const assert = require('node:assert/strict');
+        const hidden = {{}};
+        const document = {{ getElementById: id => ({{
+          classList: {{ toggle: (cls, value) => {{ if (cls === 'hidden') hidden[id] = value; }} }},
+        }}) }};
+        const state = {{ enabledExchanges: ['upbit'], activeExchange: 'upbit', alertRequestId: 0 }};
+        const updateExchangeTabStyles = () => {{}};
+        const applyAlertFiltersAndRender = () => {{}};
+        const window = {{ closeChartModal() {{}} }};
+        const fetchConfigHistory = () => {{}};
+        const fetchStatus = () => {{}};
+        const renderDashboard = data => syncExchangeVisibility(data);
+        {functions}
+        state.lastData = {{ enabled_exchanges: ['upbit'], default_exchange: 'upbit', combined: {{}} }};
+        syncExchangeVisibility(state.lastData);
+        assert.equal(hidden.exchange_combined, false);
+        assert.equal(hidden.exchange_bithumb, true);
+        assert.equal(hidden.exchange_upbit, false);
+        assert.equal(state.activeExchange, 'upbit');
+        switchExchange('combined');
+        assert.equal(state.activeExchange, 'combined');
+        syncExchangeVisibility(state.lastData);
+        assert.equal(state.activeExchange, 'combined');
+
+        state.lastData = {{ title: 'Upbit Trading Core API' }};
+        syncExchangeVisibility(state.lastData);
+        assert.equal(hidden.exchange_combined, true);
+        switchExchange('combined');
+        assert.equal(state.activeExchange, 'upbit');
+        """
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_status_snapshot_isolation_and_observation(self):
         """개별 거래소, 누락 응답, 조회 실패와 복구의 안전 상태를 검증한다."""
         funcs = "\n".join(self._extract_function(name) for name in (

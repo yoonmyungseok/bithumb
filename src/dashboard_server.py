@@ -25,9 +25,9 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
-from analytics_service import AnalyticsService
+from analytics_service import AnalyticsService, resolve_exchange_db_path
 from backtest_runner import BacktestRunner
-from confirmed_fill_performance import merge_exchange_reports
+from confirmed_fill_performance import merge_exchange_reports, recover_recent_completed_trades
 from external_macro_briefing import ExternalMacroBriefingService
 from market_intelligence import MarketIntelligenceService
 from runtime_config import COMMON_CONFIG_SCHEMA, CommonConfigManager, ConfigPresetStore
@@ -843,6 +843,12 @@ class UnifiedDashboardServer:
                 ):
                     received_at = time.time()
                     data = {**data, "online": True, "exchange": exchange_name}
+                    recent_trades = data.get("recent_trades")
+                    if exchange_name == "upbit" and isinstance(recent_trades, list):
+                        journal_path = os.path.join(os.path.dirname(resolve_exchange_db_path(exchange_name)), "order_journal.json")
+                        data["recent_trades"] = recover_recent_completed_trades(
+                            journal_path, recent_trades, data["recent_orders"], now=received_at,
+                        )
                     self._last_known_good[exchange_name] = data
                     self._last_success_ts[exchange_name] = received_at
                     self._last_success_monotonic[exchange_name] = time.monotonic()
@@ -1061,12 +1067,13 @@ class UnifiedDashboardServer:
         up_status = "ONLINE" if upbit_data.get("online") else "OFFLINE"
         bot_state = "🟢 정상 가동 중" if (bithumb_data.get("online") or upbit_data.get("online")) else "⚪ 봇 미가동 (오프라인)"
 
-        # 통합 화면은 한 거래소라도 안전 상태가 불명확하면 신규 매수를 허용하지 않는다.
+        # 통합 신규 매수 상태는 활성 거래소의 봇 상태와 안전 게이트를 기준으로 집계한다.
         safety_by_exchange = {
             "bithumb": bithumb_data.get("safety") if isinstance(bithumb_data.get("safety"), dict) else {},
             "upbit": upbit_data.get("safety") if isinstance(upbit_data.get("safety"), dict) else {},
         }
-        combined_block_reasons: list[str] = []
+        combined_block_reasons = [] if enabled else ["활성화된 거래소 없음"]
+        combined_blocking_markets: set[str] = set()
         combined_counts: dict[str, int] = {}
         feed_by_exchange: dict[str, dict[str, Any]] = {}
         for exchange, data in (("bithumb", bithumb_data), ("upbit", upbit_data)):
@@ -1078,11 +1085,14 @@ class UnifiedDashboardServer:
                 "status": "DATA_UNAVAILABLE",
                 "message": "시세 스트림 상태 미전달",
             }
+            if exchange not in enabled:
+                continue
             if not data.get("online", False):
                 combined_block_reasons.append(f"{label} 봇 오프라인")
             if not bool(safety.get("entry_ready", False)):
                 for reason in safety.get("entry_block_reasons", []) or ["매수 준비 상태 확인 불가"]:
                     combined_block_reasons.append(f"{label}: {reason}")
+            combined_blocking_markets.update(safety.get("entry_blocking_markets") or [])
             for status, count in (safety.get("order_status_counts", {}) or {}).items():
                 try:
                     combined_counts[str(status)] = combined_counts.get(str(status), 0) + int(count)
@@ -1097,10 +1107,6 @@ class UnifiedDashboardServer:
             ),
             "by_exchange": feed_by_exchange,
         }
-        combined_blocking_markets = sorted(set(
-            list(bithumb_data.get("safety", {}).get("entry_blocking_markets", []) or []) +
-            list(upbit_data.get("safety", {}).get("entry_blocking_markets", []) or [])
-        ))
         private_ws_by_exchange = {
             ex: (
                 dict(safety_by_exchange[ex].get("private_ws"))
@@ -1121,7 +1127,7 @@ class UnifiedDashboardServer:
         combined_safety = {
             "entry_ready": len(combined_block_reasons) == 0,
             "entry_block_reasons": combined_block_reasons,
-            "entry_blocking_markets": combined_blocking_markets,
+            "entry_blocking_markets": sorted(combined_blocking_markets),
             "order_status_counts": combined_counts,
             "by_exchange": safety_by_exchange,
             "feed": combined_feed,

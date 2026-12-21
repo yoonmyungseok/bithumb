@@ -7,9 +7,14 @@ ACK·미체결·취소(체결량 0) 주문은 실현 성과에 포함하지 않�
 from __future__ import annotations
 
 import datetime
+import hashlib
+import json
+import math
 import os
+from decimal import Decimal
 from typing import Any
 
+from order_safety.fee_allocation import apply_confirmed_fill
 from order_safety.types import OrderStatus
 from risk_manager import get_kst_now_str
 from state_store import load_json_with_backup_recovery
@@ -66,6 +71,105 @@ def load_daily_stats_snapshot(stats_path: str) -> dict[str, Any]:
     """daily_stats.json을 읽기 전용으로 로드한다."""
     data = load_json_with_backup_recovery(stats_path, default={})
     return dict(data) if isinstance(data, dict) else {}
+
+
+def recover_recent_completed_trades(
+    journal_path: str, recent_trades: list[dict[str, Any]], recent_orders: list[dict[str, Any]], *, now: float,
+) -> list[dict[str, Any]]:
+    """회계 연결이 막힌 전량 청산을 업비트 대시보드에서만 읽기 전용으로 보완한다."""
+    try:
+        with open(journal_path, encoding="utf-8") as file:
+            journal = json.load(file)
+    except (OSError, ValueError):
+        return recent_trades
+    if not isinstance(journal, dict) or journal.get("exchange_scope") != "upbit":
+        return recent_trades
+    orders = journal.get("orders")
+    if not isinstance(orders, list):
+        return recent_trades
+
+    names = {o.get("market"): o.get("korean_name") for o in recent_orders if isinstance(o, dict)}
+    if not all(isinstance(t, dict) for t in recent_trades):
+        return recent_trades
+    existing = {str(t.get("trade_id") or "") for t in recent_trades}
+    existing_times = {(str(t.get("market") or ""), str(t.get("timestamp") or "")) for t in recent_trades}
+    last_order: dict[str, dict[str, Any]] = {}
+    cost_states: dict[str, dict[str, dict[str, Any]]] = {}
+    recovered = []
+    for order in orders:
+        if not isinstance(order, dict) or order.get("exchange") not in (None, "", "upbit"):
+            continue
+        market = order.get("market")
+        if not isinstance(market, str) or not market.startswith("KRW-"):
+            continue
+        entry = last_order.get(market)
+        last_order[market] = order
+        position = order.get("position_id")
+        checkpoints = cost_states.setdefault(market, {})
+        state = order.get("fill_cost_state")
+        if isinstance(position, str) and isinstance(state, dict):
+            checkpoints[position] = state
+        if (
+            not entry or order.get("accounting_blocked") is not True
+            or position != market or order.get("side") not in ("ask", "sell")
+            or entry.get("side") not in ("bid", "buy")
+            or entry.get("accounting_blocked") is not False
+            or "PARTIAL_TP" in str(order.get("exit_reason", "")).upper()
+        ):
+            continue
+        # 직전 동일 종목 매수가 유일한 활성 원가 장부여야 한다. 이전 구형 저널의
+        # 순수량은 보유 증빙으로 사용하지 않고, 수량·계좌 평단가·양쪽 REST 체결을 교차 검증한다.
+        try:
+            ts = float(order["confirmed_event_ts"])
+            entry_position = entry["position_id"]
+            if not (
+                entry_position and entry_position != market
+                and 0 < float(entry["confirmed_event_ts"]) <= float(order["created_at"]) <= ts
+                and now - 86400 <= ts <= now
+                and all(
+                    leg.get("status") == OrderStatus.FILLED and leg.get("exchange_state") == "done"
+                    and not leg.get("pending_confirmed_fill") and Decimal(str(leg["remaining_volume"])) == 0
+                    for leg in (entry, order)
+                )
+                and {pid for pid, cp in checkpoints.items() if Decimal(cp["volume"]) != 0} == {entry_position}
+            ):
+                continue
+            volume = Decimal(str(order["processed_executed_volume"]))
+            entry_price = Decimal(str(entry["confirmed_cumulative_average"]))
+            exit_price = Decimal(str(order["confirmed_cumulative_average"]))
+            buy_fee = Decimal(str(entry["processed_fee"]))
+            sell_fee = Decimal(str(order["processed_fee"]))
+            account_price = Decimal(str(order["avg_buy_price"]))
+            cost_state = checkpoints[entry_position]
+            if not (
+                volume == Decimal(str(entry["processed_executed_volume"])) == Decimal(cost_state["volume"])
+                and buy_fee == Decimal(cost_state["entry_fee"])
+                and entry_price > 0 and account_price > 0
+                and math.isclose(float(entry_price), float(account_price), rel_tol=0, abs_tol=1e-8)
+                and math.isclose(float(Decimal(cost_state["cost"]) / volume), float(entry_price), rel_tol=0, abs_tol=1e-8)
+                and order["client_order_id"]
+            ):
+                continue
+            timestamp = kst_datetime_from_ts(ts)
+            event_key = hashlib.sha256(f'{order["client_order_id"]}:{float(volume):.8f}'.encode()).hexdigest()
+            if f"fill-{event_key}" in existing or (market, timestamp) in existing_times:
+                continue
+            _, outcome = apply_confirmed_fill(cost_state, {
+                "event_key": event_key, "side": "sell", "volume": volume, "price": exit_price, "fee": sell_fee,
+            })
+            pnl = Decimal(outcome["net_pnl"])
+        except (ArithmeticError, KeyError, TypeError, ValueError):
+            continue
+        exit_reason = str(order.get("exit_reason") or "매도")
+        recovered.append({
+            "market": market, "exchange": "upbit", "korean_name": names.get(market) or market,
+            "timestamp": timestamp, "side": exit_reason, "reason": f"{exit_reason} (저널 대사)",
+            "entry_price": float(entry_price), "exit_price": float(exit_price), "pnl_krw": float(pnl),
+        })
+        existing_times.add((market, timestamp))
+    if not recovered:
+        return recent_trades
+    return sorted([*recent_trades, *recovered], key=lambda trade: str(trade.get("timestamp") or ""), reverse=True)[:10]
 
 
 def _order_event_ts(order: dict[str, Any]) -> float:

@@ -1,6 +1,9 @@
+import json
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -15,6 +18,8 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         env_patcher = patch.dict(os.environ, {"ENABLED_EXCHANGES": ""})
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
+        data_dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("dashboard_server.resolve_exchange_db_path", return_value=Path(data_dir) / "trading.db"))
         self.server = UnifiedDashboardServer(
             port=17999,
             host="127.0.0.1",
@@ -90,6 +95,58 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertEqual(len(combined["positions"]), 1)
         self.assertTrue(combined["upbit_online"])
 
+    def test_recent_completed_trade_uses_confirmed_full_exit_despite_legacy_volume(self):
+        """구형 잔량과 분리된 전량 청산만 왕복 수수료 차감 손익으로 표시한다."""
+        legacy = {"market": "KRW-TEST", "side": "bid", "processed_executed_volume": 0.5}
+        scope = {"market": "KRW-TEST", "status": "FILLED", "exchange_state": "done",
+                 "remaining_volume": 0, "processed_executed_volume": 2}
+        buy = {**scope, "exchange": "upbit", "side": "bid", "position_id": "모의 포지션",
+               "confirmed_event_ts": 900, "confirmed_cumulative_average": 100.00000000000001,
+               "processed_fee": 1, "accounting_blocked": False,
+               "fill_cost_state": {"volume": "2", "cost": "200", "entry_fee": "1", "events": {}}}
+        sell = {**scope, "side": "ask", "position_id": "KRW-TEST", "client_order_id": "모의 매도",
+                "created_at": 990, "confirmed_event_ts": 995, "confirmed_cumulative_average": 95,
+                "processed_fee": 2, "accounting_blocked": True, "avg_buy_price": 100,
+                "exit_reason": "SWING_TREND_STOP"}
+        payload = {"total_equity": 0, "positions": [], "recent_trades": [],
+                   "recent_orders": [{"market": "KRW-TEST", "korean_name": "모의 종목"}]}
+        response = MagicMock(status_code=200)
+        response.json.return_value = payload
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("dashboard_server.resolve_exchange_db_path", return_value=Path(directory) / "trading.db"),
+            patch.object(self.server.http_session, "get", return_value=response),
+            patch("dashboard_server.time.time", return_value=1000),
+        ):
+            journal = Path(directory) / "order_journal.json"
+
+            def read_rows(orders, exchange_scope="upbit"):
+                journal.write_text(json.dumps({"exchange_scope": exchange_scope, "orders": orders}), encoding="utf-8")
+                return self.server.get_aggregated_status()
+
+            result = read_rows([legacy, buy, sell])
+            trade, = result["upbit"]["recent_trades"]
+            self.assertEqual(result["combined"]["recent_trades"], [trade])
+            self.assertEqual(trade["pnl_krw"], -13)
+            self.assertEqual(trade["korean_name"], "모의 종목")
+            self.assertIn("저널 대사", trade["reason"])
+            self.assertEqual(payload["recent_trades"], [])
+            for changed_sell in (
+                {**sell, "remaining_volume": 1}, {**sell, "exchange_state": "wait"},
+                {**sell, "avg_buy_price": 101}, {**sell, "processed_executed_volume": 1},
+                {**sell, "exchange": "bithumb"}, {**sell, "pending_confirmed_fill": {"volume": 2}},
+                {**sell, "created_at": 998}, {**sell, "exit_reason": "PARTIAL_TP_1"},
+            ):
+                with self.subTest(changed_sell=changed_sell):
+                    self.assertEqual(read_rows([legacy, buy, changed_sell])["upbit"]["recent_trades"], [])
+            self.assertEqual(read_rows([legacy, buy, legacy, sell])["upbit"]["recent_trades"], [])
+            earlier_buy = {**buy, "position_id": "다른 활성 포지션", "confirmed_event_ts": 800}
+            self.assertEqual(read_rows([earlier_buy, buy, sell])["upbit"]["recent_trades"], [])
+            self.assertEqual(read_rows([legacy, buy, {**sell, "confirmed_event_ts": 1001}])["upbit"]["recent_trades"], [])
+            self.assertEqual(read_rows([legacy, buy, sell], "bithumb")["upbit"]["recent_trades"], [])
+            payload["recent_trades"] = [{**trade, "reason": "기존 기록"}]
+            self.assertEqual(read_rows([legacy, buy, sell])["upbit"]["recent_trades"], payload["recent_trades"])
+
     def test_combined_watchlist_sorts_by_alpha_score_across_exchanges(self):
         """Watchlist는 7대 알파 점수 내림차순이어야 한다."""
         def mock_fetch(_url, exchange_name):
@@ -142,7 +199,29 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         self.assertFalse(combined["safety"]["entry_ready"])
         self.assertIn("업비트 봇 오프라인", combined["safety"]["entry_block_reasons"])
 
-    def test_combined_safety_requires_all_exchanges_to_be_entry_ready(self):
+    def test_combined_entry_ready_ignores_disabled_bithumb(self):
+        self.server.fetch_exchange_status = MagicMock(return_value={
+            "online": True,
+            "safety": {"entry_ready": True},
+        })
+        status = self.server.get_aggregated_status()
+
+        self.server.fetch_exchange_status.assert_called_once_with(self.server.upbit_api_url, "upbit")
+        self.assertEqual(status["bithumb"]["status"], "DISABLED")
+        self.assertTrue(status["combined"]["safety"]["entry_ready"])
+        self.assertEqual(status["combined"]["safety"]["entry_block_reasons"], [])
+        self.assertEqual(status["combined"]["safety"]["entry_blocking_markets"], [])
+
+    def test_combined_entry_is_blocked_without_enabled_exchanges(self):
+        with patch.object(self.server, "get_enabled_exchanges", return_value=[]), \
+                patch.object(self.server, "fetch_exchange_status") as fetch:
+            safety = self.server.get_aggregated_status()["combined"]["safety"]
+
+        fetch.assert_not_called()
+        self.assertFalse(safety["entry_ready"])
+        self.assertEqual(safety["entry_block_reasons"], ["활성화된 거래소 없음"])
+
+    def test_combined_safety_requires_active_exchange_to_be_entry_ready(self):
         """대사 또는 시세 상태가 불명확하면 매수를 차단한다."""
         def mock_fetch(_url, exchange_name):
             return {
@@ -166,7 +245,7 @@ class UnifiedDashboardServerTests(unittest.TestCase):
         safety = self.server.get_aggregated_status()["combined"]["safety"]
 
         self.assertFalse(safety["entry_ready"])
-        self.assertIn("업비트: 체결 대사 진행 주문 1건", safety["entry_block_reasons"])
+        self.assertEqual(safety["entry_block_reasons"], ["업비트: 체결 대사 진행 주문 1건"])
         self.assertEqual(safety["entry_blocking_markets"], ["KRW-FOLD"])
         self.assertEqual(safety["order_status_counts"]["FILLED"], 2)
         self.assertEqual(safety["order_status_counts"]["RECONCILIATION_PENDING"], 1)

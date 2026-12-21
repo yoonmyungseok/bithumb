@@ -1779,6 +1779,11 @@ import {
     }
   }
 
+  function canSelectExchange(exchange, data) {
+    if (exchange === 'combined') return !getDirectStatusExchange(data) && isStatusObject(data?.combined);
+    return state.enabledExchanges.includes(exchange);
+  }
+
   function syncExchangeVisibility(data) {
     const direct = getDirectStatusExchange(data);
     if (direct) {
@@ -1797,18 +1802,15 @@ import {
       ? data.default_exchange
       : (isSingle ? state.enabledExchanges[0] : 'combined');
 
-    // 단일 거래소 모드에서는 허용되지 않은 탭을 자동으로 기본 거래소로 보정한다.
-    if (isSingle && state.activeExchange !== state.defaultExchange) {
+    if (!canSelectExchange(state.activeExchange, data)) {
       state.activeExchange = state.defaultExchange;
-    } else if (!isSingle && !['combined', 'bithumb', 'upbit'].includes(state.activeExchange)) {
-      state.activeExchange = 'combined';
     }
     updateExchangeTabStyles(state.activeExchange);
 
     const tabCombined = document.getElementById('exchange_combined');
     const tabBithumb = document.getElementById('exchange_bithumb');
     const tabUpbit = document.getElementById('exchange_upbit');
-    if (tabCombined) tabCombined.classList.toggle('hidden', isSingle);
+    if (tabCombined) tabCombined.classList.toggle('hidden', !canSelectExchange('combined', data));
     if (tabBithumb) tabBithumb.classList.toggle('hidden', !state.enabledExchanges.includes('bithumb'));
     if (tabUpbit) tabUpbit.classList.toggle('hidden', !state.enabledExchanges.includes('upbit'));
 
@@ -3057,7 +3059,7 @@ import {
       const isProfit = pnlKrw >= 0;
       const pnlCls = isProfit ? 'text-emerald-400' : 'text-rose-400';
       const sideBadge = formatTradeSideBadge(t.side, isProfit, pnlKrw);
-      const reasonDisplay = formatReason(t.reason || t.exit_reason || t.side);
+      const reasonDisplay = escapeHtml(formatReason(t.reason || t.exit_reason || t.side));
 
       return `
         <tr class="hover:bg-slate-800/30 border-b border-slate-800/60">
@@ -3824,12 +3826,8 @@ import {
   };
 
   // Exchange Switcher
-  window.switchExchange = function (exchange) {
-    const isSingle = state.enabledExchanges.length === 1;
-    let targetEx = exchange;
-    if (isSingle && !state.enabledExchanges.includes(targetEx)) {
-      targetEx = state.defaultExchange;
-    }
+  window.switchExchange = function switchExchange(exchange) {
+    const targetEx = canSelectExchange(exchange, state.lastData) ? exchange : state.defaultExchange;
     if (state.activeExchange !== targetEx) {
       // 늦게 도착한 이전 탭의 로그가 새 탭에 섞이지 않도록 조회 결과를 무효화한다.
       state.alertRequestId++;
