@@ -2,7 +2,7 @@ import os
 import sys
 import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -329,13 +329,17 @@ class TradingOrchestratorPerformanceTests(unittest.TestCase):
             "summary": "AI 눌림목 경보",
         }
 
-        is_crashing, regime, reason = self.orchestrator.classify_market_regime(
-            self.adapter,
-            interval_minutes=5,
-            crash_threshold_pct=0.015,
-            analyzer=analyzer,
-            fng_index={"desc": "탐욕"},
-        )
+        with patch("trading_orchestrator.MarketIntelligenceService.get_instance") as mock_mi_get:
+            mock_mi = MagicMock()
+            mock_mi.get_latest_intelligence.return_value = None
+            mock_mi_get.return_value = mock_mi
+            is_crashing, regime, reason = self.orchestrator.classify_market_regime(
+                self.adapter,
+                interval_minutes=5,
+                crash_threshold_pct=0.015,
+                analyzer=analyzer,
+                fng_index={"desc": "탐욕"},
+            )
 
         self.assertFalse(is_crashing)
         self.assertEqual(regime, "RISK_OFF")
@@ -354,12 +358,16 @@ class TradingOrchestratorPerformanceTests(unittest.TestCase):
 
         analyzer.diagnose_macro_regime.side_effect = mock_legacy_diagnose
 
-        is_crashing, regime, reason = self.orchestrator.classify_market_regime(
-            self.adapter,
-            interval_minutes=5,
-            crash_threshold_pct=0.015,
-            analyzer=analyzer,
-        )
+        with patch("trading_orchestrator.MarketIntelligenceService.get_instance") as mock_mi_get:
+            mock_mi = MagicMock()
+            mock_mi.get_latest_intelligence.return_value = None
+            mock_mi_get.return_value = mock_mi
+            is_crashing, regime, reason = self.orchestrator.classify_market_regime(
+                self.adapter,
+                interval_minutes=5,
+                crash_threshold_pct=0.015,
+                analyzer=analyzer,
+            )
 
         self.assertFalse(is_crashing)
         self.assertEqual(regime, "RISK_OFF")

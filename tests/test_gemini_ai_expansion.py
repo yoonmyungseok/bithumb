@@ -14,8 +14,22 @@ class TestGeminiAIExpansion(unittest.TestCase):
     """Gemini AI 활용 고도화 1, 2, 3순위 기능 검증 테스트"""
 
     def setUp(self):
+        # 다른 테스트 모듈의 .env 로딩(UPBIT_GROQ_API_KEY 등) 및 공유 캐시 누수를 격리한다.
+        env_patcher = patch.dict(os.environ, {"UPBIT_GROQ_API_KEY": "", "GROQ_API_KEY": ""}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        groq_patcher = patch.object(GeminiAnalyzer, "_get_groq_provider", return_value=None)
+        groq_patcher.start()
+        self.addCleanup(groq_patcher.stop)
         self.analyzer = GeminiAnalyzer(api_key="test-api-key")
+        self._holding_cache_backup = dict(self.analyzer._holding_eval_cache)
+        self.analyzer._holding_eval_cache.clear()
+        self.addCleanup(self._restore_holding_cache)
         self.tracker = TrailingStopTracker()
+
+    def _restore_holding_cache(self):
+        self.analyzer._holding_eval_cache.clear()
+        self.analyzer._holding_eval_cache.update(self._holding_cache_backup)
 
     def test_trailing_tracker_dynamic_exit(self):
         """TrailingStopTracker의 동적 손절가, 목표가 및 러너 모드 관리 검증"""

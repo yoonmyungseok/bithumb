@@ -109,7 +109,8 @@ class TestGeminiPTRollover(unittest.TestCase):
         tomorrow_pt = (datetime.now(PT_TZ) + timedelta(days=1)).strftime("%Y-%m-%d")
         with patch("gemini_telemetry.get_pt_today_str", return_value=tomorrow_pt):
             snap = GeminiTelemetry.snapshot().to_dict()
-            self.assertEqual(snap["date"], tomorrow_pt)
+            # date는 운영 기준 KST 날짜이고, PT 쿼터 롤오버 기준 날짜는 quota_date_pt에 저장된다.
+            self.assertEqual(snap["quota_date_pt"], tomorrow_pt)
             self.assertEqual(snap["api_calls"], 0)
             self.assertEqual(snap["models"]["gemini-3.5-flash-lite"]["calls"], 0)
             self.assertEqual(snap["models"]["gemini-3.1-flash-lite"]["calls"], 0)

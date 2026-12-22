@@ -1,3 +1,4 @@
+import copy
 import os
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from exchange_adapter import UpbitAdapter
-from strategy_engine import get_kst_now
+from strategy_engine import StrategyPolicy, get_kst_now
 from trading_orchestrator import TradingOrchestrator
 from trading_runtime import (
     ExchangeBuyProfile,
@@ -68,6 +69,10 @@ class FakeExchangeClient:
 
 class TradingRuntimePrefixTests(unittest.TestCase):
     def setUp(self):
+        # 사이클 내 load_dotenv() 및 매크로 쇼크 전역 상태가 후속 테스트로 누수되지 않도록 격리한다.
+        self._env_backup = dict(os.environ)
+        self._macro_shock_backup = copy.deepcopy(StrategyPolicy._MACRO_SHOCK_STATE)
+        StrategyPolicy._MACRO_SHOCK_STATE.clear()
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.ws_subscriptions: list[list[str]] = []
         self.purged: list[tuple[str, float]] = []
@@ -143,6 +148,10 @@ class TradingRuntimePrefixTests(unittest.TestCase):
         self.create_screener = create_screener
 
     def tearDown(self):
+        StrategyPolicy._MACRO_SHOCK_STATE.clear()
+        StrategyPolicy._MACRO_SHOCK_STATE.update(self._macro_shock_backup)
+        os.environ.clear()
+        os.environ.update(self._env_backup)
         self.tmp_dir.cleanup()
 
     def _build_engine(

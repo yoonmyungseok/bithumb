@@ -58,6 +58,7 @@ class DbConcurrencyResilienceTests(unittest.TestCase):
         manager._conns_lock = MagicMock()
         manager._all_conns = set()
         manager._conn_owners = {}
+        manager._last_conn_gc_ts = 0.0
 
         real_conn = MagicMock()
         real_conn.execute.return_value.fetchone.return_value = ("wal",)
@@ -96,8 +97,12 @@ class DbConcurrencyResilienceTests(unittest.TestCase):
                     worker.start()
                     worker.join(timeout=5)
                     self.assertFalse(worker.is_alive())
+                    # 30초 GC 쓰로틀을 통과시켜 회수 동작 자체를 결정적으로 검증한다.
+                    manager._last_conn_gc_ts = 0.0
+                    manager._get_connection()
                     self.assertLessEqual(len(manager._all_conns), 2)
 
+                manager._last_conn_gc_ts = 0.0
                 conn = manager._get_connection()
                 self.assertEqual(errors, [])
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM probe").fetchone()[0], 150)
@@ -138,6 +143,7 @@ class DbConcurrencyResilienceTests(unittest.TestCase):
                 worker.join(timeout=5)
                 self.assertFalse(worker.is_alive())
                 self.assertEqual(errors, [])
+                manager._last_conn_gc_ts = 0.0
                 manager._get_connection()
                 self.assertNotIn(connections[0], manager._all_conns)
                 with self.assertRaises(sqlite3.ProgrammingError):
@@ -163,6 +169,7 @@ class DbConcurrencyResilienceTests(unittest.TestCase):
                 worker.start()
                 worker.join(timeout=5)
                 self.assertFalse(worker.is_alive())
+                managers[0]._last_conn_gc_ts = 0.0
                 managers[0]._get_connection()
                 for value, manager in enumerate(managers):
                     conn = manager._get_connection()

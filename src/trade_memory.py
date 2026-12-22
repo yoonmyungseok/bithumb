@@ -2,6 +2,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from collections import Counter
 from typing import Any
 
@@ -242,7 +243,7 @@ class TradeMemoryManager:
         trade_item = {
             "timestamp": timestamp,
             "exit_time": timestamp,
-            "trade_id": trade_id or f"tr-{int(time.time() * 1000)}",
+            "trade_id": trade_id or f"tr-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}",
             "position_id": position_id or market,
             "exchange": exchange,
             "market": market,

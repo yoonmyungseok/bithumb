@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -70,6 +71,9 @@ class AIPriorityQueueTests(unittest.TestCase):
         prefix.excluded_markets = set()
         prefix.is_btc_crashing = False
         prefix.is_kill_switch = False
+        prefix.current_total_equity = 1_000_000.0
+        prefix.krw_available = 100_000.0
+        config.min_order_krw = 5000.0
 
         with patch("trading_runtime.entry_signal", return_value={"allow_buy": True, "alpha_score": 95}):
             engine.run_market_loop(prefix)
@@ -103,9 +107,36 @@ class AIPriorityQueueTests(unittest.TestCase):
         target_markets = ["KRW-A", "KRW-B", "KRW-C"]
         held_markets = []
 
-        snap_a = MagicMock(korean_name="종목A", coin_available=0.0, avg_buy_price=0.0, current_price=1000.0, krw_available=100000.0, candles_5m=[{"trade_price": 1000.0}] * 30, candles_1h=[{"trade_price": 1000.0}] * 25, orderbook={})
-        snap_b = MagicMock(korean_name="종목B", coin_available=0.0, avg_buy_price=0.0, current_price=2000.0, krw_available=100000.0, candles_5m=[{"trade_price": 2000.0}] * 30, candles_1h=[{"trade_price": 2000.0}] * 25, orderbook={})
-        snap_c = MagicMock(korean_name="종목C", coin_available=0.0, avg_buy_price=0.0, current_price=3000.0, krw_available=100000.0, candles_5m=[{"trade_price": 3000.0}] * 30, candles_1h=[{"trade_price": 3000.0}] * 25, orderbook={})
+        now_ts = time.time()
+
+        def _make_completed(count: int, step_sec: int, price: float) -> list[dict]:
+            base_bucket = int(now_ts // step_sec) * step_sec - step_sec
+            return [
+                {
+                    "candle_date_time_utc": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(base_bucket - i * step_sec)),
+                    "trade_price": price,
+                }
+                for i in range(count)
+            ]
+
+        snap_a = MagicMock(
+            korean_name="종목A", coin_available=0.0, avg_buy_price=0.0, current_price=1000.0,
+            krw_available=100000.0, listing_maturity="MATURE",
+            candles_5m=_make_completed(30, 300, 1000.0), candles_1h=_make_completed(25, 3600, 1000.0),
+            candles_4h=[], orderbook={},
+        )
+        snap_b = MagicMock(
+            korean_name="종목B", coin_available=0.0, avg_buy_price=0.0, current_price=2000.0,
+            krw_available=100000.0, listing_maturity="MATURE",
+            candles_5m=_make_completed(30, 300, 2000.0), candles_1h=_make_completed(25, 3600, 2000.0),
+            candles_4h=[], orderbook={},
+        )
+        snap_c = MagicMock(
+            korean_name="종목C", coin_available=0.0, avg_buy_price=0.0, current_price=3000.0,
+            krw_available=100000.0, listing_maturity="MATURE",
+            candles_5m=_make_completed(30, 300, 3000.0), candles_1h=_make_completed(25, 3600, 3000.0),
+            candles_4h=[], orderbook={},
+        )
 
         def mock_load_snapshot(exchange, market, interval, prefetched, **kwargs):
             if market == "KRW-A": return snap_a
@@ -148,6 +179,9 @@ class AIPriorityQueueTests(unittest.TestCase):
         prefix.excluded_markets = set()
         prefix.is_btc_crashing = False
         prefix.is_kill_switch = False
+        prefix.current_total_equity = 1_000_000.0
+        prefix.krw_available = 100_000.0
+        config.min_order_krw = 5000.0
 
         with patch("trading_runtime.entry_signal", side_effect=mock_entry_signal):
             with patch.dict(os.environ, {"MAX_AI_CANDIDATES_PER_CYCLE": "2"}):
