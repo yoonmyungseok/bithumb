@@ -2,6 +2,11 @@
 
 ## 2026-12-22
 
+- 업비트 신규 BUY `TRADING_MODELS`에서 구체 Flash-Lite(`3.5`/`3.1`) 1개 이상이 확인된 경우에만 `gemini-flash-lite-latest`를 최후(3순위) 폴백으로 공식 허용하도록 통일하고(구체 모델 부재 시 `required_model_unavailable` fail-closed 유지), `exchange-isolation.md` 및 관련 테스트를 동기화했다.
+- Gemini + Groq `BUY` 전용 2중 합의 검증 관찰(Shadow) 모드(`src/buy_consensus_shadow.py`, 기본 비활성화 `AI_BUY_CONSENSUS_SHADOW_ENABLED=false`)와 `TradingCycleEngine.process_entry_gating()` 비블로킹 관찰 훅, 사후 성과 비교 리포트 CLI(`scripts/buy_consensus_report.py`)를 추가했다.
+- `rank_candidate_markets`(`screener_rank`)와 `evaluate_holding_position`(`holding_eval`)에 업비트 전용 Groq 1순위(실패 시 Gemini 폴백) 라우팅을 추가하고, Gemini 전패 폴백 모델(`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-4-hydrogen`)을 제거해 Flash-Lite 2종(`3.5` → `3.1`)으로 통일했다.
+- `GeminiAnalyzer._record_cache_hit()`가 `AIProviderTelemetry`에도 캐시 적중을 동기 기록하도록 보강하고, 5분 사이클 경계 만료를 피하기 위해 `GEMINI_ENTRY_CACHE_SEC` 기본값을 600초로 조정했다.
+- `GroqProvider`에 `requests.Session` 커넥션 풀링, 거래소별 모델 쿨다운 영속화(`groq_model_cooldowns.json`)·5xx/타임아웃 지수 백오프, `GroqTelemetry` 기반 사전 RPD/TPD 쿼터 가드(평시 95%·긴급 98%), 태스크별 `reasoning_effort` 옵션 및 미지원 400 제거 재시도를 구현했다.
 - Gemini `TRADING`/`MACRO`/`BRIEFING` 기본 모델 우선순위와 동적 정렬을 `gemini-3.5-flash-lite` 중심으로 통일하고 `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-4-hydrogen`을 후순위로 배치했다.
 - Gemini 모델 쿨다운과 연속 실패 횟수를 거래소별 `gemini_model_cooldowns.json`에 원자적으로 영속화해 재시작 시 만료 전 쿨다운이 초기화되지 않도록 개선하고, 5xx(300초~1800초)·타임아웃(600초~1800초) 지수 백오프 및 HTTP 200 성공 시 리셋을 적용했다.
 

@@ -2607,6 +2607,46 @@ class TradingCycleEngine:
             )
             return EntryGatingResult(should_continue=True, called_ai=called_ai_flag)
 
+        # 최종 BUY 확정 건에 한해 실매매와 완전 분리된 관찰(Shadow) 2중 합의 검증을 비블로킹으로 적재한다.
+        if action == "BUY" and not risk_off_loss_reentry_blocked and not is_holding:
+            try:
+                try:
+                    from buy_consensus_shadow import maybe_enqueue_buy_consensus_shadow
+                except ImportError:
+                    from src.buy_consensus_shadow import maybe_enqueue_buy_consensus_shadow
+
+                pub_features = entry_audit_payload.get("public_market_features")
+                bar_5m_str = str(pub_features.get("bar_5m_utc", "")) if isinstance(pub_features, dict) else ""
+                raw_reason = str(strategy.get("reason", "") or "")
+                gemini_model_hint = ""
+                if raw_reason.startswith("[") and "]" in raw_reason:
+                    gemini_model_hint = raw_reason[1:raw_reason.index("]")][:64]
+                consensus_id = maybe_enqueue_buy_consensus_shadow(
+                    exchange_scope=buy_profile.exchange_name,
+                    market=market,
+                    bar_5m_utc=bar_5m_str,
+                    decision_ts=time.time(),
+                    current_price=current_price,
+                    btc_regime=btc_regime,
+                    strategy_path=entry_policy_mode,
+                    candidate_type=effective_candidate_type,
+                    entry_price=entry_price,
+                    target_price=target_price,
+                    stop_loss=stop_loss,
+                    alloc_pct=alloc_pct,
+                    gemini_alpha_score=alpha_score_val,
+                    gemini_model=gemini_model_hint,
+                    public_market_features=pub_features if isinstance(pub_features, dict) else None,
+                )
+                if consensus_id:
+                    entry_audit_payload["buy_consensus_shadow"] = {
+                        "enabled": True,
+                        "mode": "SHADOW",
+                        "consensus_id": consensus_id,
+                    }
+            except Exception as shadow_exc:
+                logger.debug("[%s] BUY 2중 합의 관찰 훅 생략: %s", market, shadow_exc)
+
         audit_decision(
             market,
             "BLOCKED" if risk_off_loss_reentry_blocked else ("BUY_APPROVED" if action == "BUY" else "HOLD"),

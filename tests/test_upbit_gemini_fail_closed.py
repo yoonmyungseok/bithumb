@@ -84,19 +84,20 @@ class UpbitGeminiFailClosedTests(unittest.TestCase):
 
     @patch("ai_provider.requests.get")
     def test_upbit_requires_concrete_flash_lite_models(self, mock_get):
-        """업비트 신규 BUY도 빗썸과 동일하게 구체 Flash-Lite(3.5 및 3.1) 순차 모델만 허용한다."""
-        # 1. 3.5와 3.1 모두 존재하는 경우 -> 3.5 최우선 후 3.1 순차 반환
+        """업비트 신규 BUY는 구체 Flash-Lite(3.5/3.1) 1개 이상 확인 시에만 latest를 최후(3순위) 폴백으로 허용한다."""
+        # 1. 3.5, 3.1, latest 모두 존재하는 경우 -> 3.5 -> 3.1 -> latest 순차 반환
         response_both = MagicMock(status_code=200)
         response_both.json.return_value = {"models": [
             {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.1-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-flash-lite-latest", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
         ]}
         mock_get.return_value = response_both
 
         provider = GeminiProvider("upbit-test-key")
         models = provider.models_for("trading")
-        self.assertEqual(models, ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+        self.assertEqual(models, ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"])
 
         # 2. 3.1 단독 존재하는 경우 -> 3.1 반환
         response_31 = MagicMock(status_code=200)
@@ -107,7 +108,7 @@ class UpbitGeminiFailClosedTests(unittest.TestCase):
         provider_31 = GeminiProvider("upbit-test-key")
         self.assertEqual(provider_31.models_for("trading"), ["gemini-3.1-flash-lite"])
 
-        # 3. 허용된 Flash-Lite 모델이 없거나 latest 별칭만 있는 경우 -> required_model_unavailable 차단
+        # 3. 허용된 구체 Flash-Lite 모델이 없고 latest 별칭만 있는 경우 -> required_model_unavailable 차단
         response_no_lite = MagicMock(status_code=200)
         response_no_lite.json.return_value = {"models": [
             {"name": "models/gemini-flash-lite-latest", "supportedGenerationMethods": ["generateContent"]},
@@ -132,39 +133,45 @@ class UpbitGeminiFailClosedTests(unittest.TestCase):
 
     @patch("ai_provider.requests.get")
     def test_upbit_macro_models_for_prefers_flash_and_includes_3_6(self, mock_get):
-        """업비트 거시 레짐 모델은 일반 Flash(3.8, 3.7, 3.6 등) 순차 폴백 후 Flash-Lite 목록을 반환해야 한다."""
+        """업비트 거시 레짐 모델은 503·타임아웃 전패 모델(3.8/3.6/hydrogen)을 제외하고 안정 Flash-Lite 목록을 반환해야 한다."""
         response = MagicMock(status_code=200)
         response.json.return_value = {"models": [
             {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.1-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
         ]}
         mock_get.return_value = response
         provider = GeminiProvider("upbit-test-key")
         macro_models = provider.models_for("macro")
 
-        self.assertEqual(macro_models, ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"])
+        self.assertEqual(macro_models, ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
         self.assertNotIn("gemini-2.5-pro", macro_models)
+        self.assertNotIn("gemini-4-hydrogen", macro_models)
 
     @patch("ai_provider.requests.get")
     def test_upbit_briefing_models_for_prefers_flash_and_falls_back_to_lite(self, mock_get):
-        """업비트 브리핑 모델은 일반 Flash 최우선 후 Flash-Lite 순차 폴백 목록을 반환해야 한다."""
+        """업비트 브리핑 모델은 503·타임아웃 전패 모델을 제외하고 안정 Flash-Lite 목록을 반환해야 한다."""
         response = MagicMock(status_code=200)
         response.json.return_value = {"models": [
             {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.1-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
         ]}
         mock_get.return_value = response
         provider = GeminiProvider("upbit-test-key")
         briefing_models = provider.models_for("briefing")
 
-        self.assertEqual(briefing_models, ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"])
+        self.assertEqual(briefing_models, ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
         self.assertNotIn("gemini-2.5-pro", briefing_models)
+        self.assertNotIn("gemini-4-hydrogen", briefing_models)
 
     @patch("ai_provider.requests.post")
     def test_upbit_briefing_uses_briefing_system_instruction(self, mock_post):

@@ -1,5 +1,30 @@
 # 변경 이력
 
+## 2026-12-22 업비트 신규 BUY gemini-flash-lite-latest 최후(3순위) 폴백 정책 통일
+
+- `src/ai_provider.py`: `CONCRETE_TRADING_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")`를 명시하고, `_discover_models()`에서 구체 모델이 1개 이상 존재할 때만 `gemini-flash-lite-latest`를 최후(3순위) 폴백으로 허용하도록 통일했다(구체 모델 부재·`latest` 단독 시 기존 `required_model_unavailable` fail-closed 차단 유지). `3.5`/`3.1` 503 동시 발생 시 동일 사이클 내 즉시 `latest`로 폴백해 불필요한 BUY 차단을 방지한다.
+- `tests/test_upbit_gemini_fail_closed.py`, `tests/test_gemini_cooldown_backoff.py`, `docs/agent-rules/exchange-isolation.md`, `docs/project-design/strategy-and-risk.md`: 새 단일 정책 기준과 회귀 테스트를 동기화했다.
+
+## 2026-12-22 Gemini + Groq BUY 전용 2중 합의 검증 (관찰/Shadow 모드) 구현
+
+- `src/buy_consensus_shadow.py`: 기본 비활성화(`AI_BUY_CONSENSUS_SHADOW_ENABLED=false`) 관찰 워커(`BuyConsensusShadowEvaluator`, Bounded Queue `maxsize=16`, 단일 백그라운드 데몬 스레드, 동일 봉 중복 방지)를 추가했다. 확증 편향 차단용 Blind 스냅샷(`build_blind_snapshot`, `SHADOW_FORBIDDEN_KEYS` 재귀 검사로 계좌·민감 키·Gemini 결론 배제), `UPBIT_GROQ_API_KEY` 전용 Groq 호출(`task="entry_eval"`, `reasoning_effort="medium"`, 평시 95% 쿼터 가드), 엄격 스키마 검증(`AGREE_BUY`/`VETO_HOLD`, 오류는 `FAILED_*` 분리), `data/upbit/buy_consensus_shadow.jsonl` 영속 저장 및 그룹별 사후 성과 비교 집계(`summarize_shadow_records`)를 구현했다.
+- `src/trading_runtime.py`: `process_entry_gating()`에서 모든 진입·안전 게이트(`refreshed_provider_block` 포함)를 통과한 최종 `BUY` 확정 건에 한해 비블로킹 관찰 훅(`maybe_enqueue_buy_consensus_shadow`)을 호출하고 `entry_audit_payload["buy_consensus_shadow"]` 참조 ID만 선택 기록하도록 연결했다(실거래 결과·지연·fail-closed 영향 없음).
+- `scripts/buy_consensus_report.py`: `data/upbit/buy_consensus_shadow.jsonl`과 공개 5분봉 사후 성과(`parallel_entry_eval.outcomes.compute_candidate_outcome` 재사용)를 결합해 `AGREE_BUY` vs `VETO_HOLD` vs `FAILED` 비교 및 Enforcement 승격 기준을 출력하는 읽기 전용 CLI를 추가했다.
+- `tests/test_buy_consensus_shadow.py`: 기본 비활성화, Blind 프롬프트·금지 키 차단, 엄격 응답 검증, 비동기 워커·공용 키 차단·중복 방지, 오류 분리·큐 포화 드롭, `TradingCycleEngine.process_entry_gating` 최종 BUY 한정 트리거 및 실거래 BUY 보존, 비교 집계·CLI JSON 출력 단위/통합 테스트를 추가했다.
+
+## 2026-12-22 screener_rank·holding 평가 Groq 1순위 라우팅, Gemini 전패 폴백 정리 및 cache_hits 개선
+
+- `src/gemini_analyzer.py`: 업비트 전용 키(`UPBIT_GROQ_API_KEY`, 공용 키 폴백 금지) 기반 공유 `GroqProvider` 캐시(`_get_groq_provider`, Session 풀 재사용)를 추가하고, `rank_candidate_markets()`(`task="screener_rank"`, `reasoning_effort="low"`)와 `evaluate_holding_position()`(`task="holding_eval"`, `for_emergency=True`, `reasoning_effort="medium"`) 및 `generate_market_briefing()`에 Groq 1순위(미설정·실패 시 기존 Gemini 폴백) 라우팅을 적용했다.
+- `src/ai_provider.py`, `src/gemini_analyzer.py`: 운영 실측에서 503·타임아웃 전패(성공률 0%)였던 `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-4-hydrogen`을 `TRADING`/`MACRO`/`BRIEFING` 기본 폴백 및 동적 트레이딩 탐색(`_discover_models`, `fetch_available_models`)에서 배제하고 안정 Flash-Lite 2종(`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`)으로 통일했다.
+- `src/gemini_analyzer.py`, `src/runtime_config.py`: `cache_hits: 0` 원인이었던 ① `_record_cache_hit()`의 `AIProviderTelemetry.record_cache_hit()` 미호출 누락을 동기 기록으로 수정하고, ② 5분(300초) 매매 사이클 경계에서 1~5초 실행 지연으로 매번 만료되던 `GEMINI_ENTRY_CACHE_SEC` 기본값을 300초에서 600초(10분)로 조정했다.
+- `tests/test_groq_core_routing_and_cache.py`, `tests/test_gemini_cooldown_backoff.py`, `tests/test_gemini_macro_flash.py`, `tests/test_upbit_gemini_fail_closed.py`, `tests/test_macro_regime_timeout_safety.py`: Groq 1순위/Gemini 폴백, 공용 키 격리, Gemini 쿼터 소진 시 Groq 보유 평가, 전패 모델 배제, 양쪽 텔레메트리 `cache_hits` 동기 기록 및 5분 사이클 경계(305초) 캐시 적중 테스트를 추가·갱신했다.
+
+## 2026-12-22 GroqProvider 커넥션 풀링, 모델 쿨다운 영속화, 사전 쿼터 가드 및 태스크별 reasoning_effort 도입
+
+- `src/groq_telemetry.py`: 모델별 일일 RPD(1,000)·TPD(200,000) 안전선(평시 95%, 긴급 98%)과 `estimated_tokens`를 사전 검증하는 `get_model_quota_status()` 및 `can_call_model()`을 추가하고, `screener_rank`/`entry_eval`/`holding_eval` 한국어 태스크 라벨을 확장했다.
+- `src/groq_provider.py`: 프로덕션 호출용 `requests.Session` + `HTTPAdapter` 커넥션 풀링(단위 테스트의 `requests.post` 모킹 호환 유지), 거래소별 모델 쿨다운 영속화(`data/<exchange>/groq_model_cooldowns.json`, 원자적 저장·재시작 복원)와 429(`Retry-After`/일일 한도 UTC 자정)·404(24시간)·5xx(180초 기준)·타임아웃(300초 기준) 지수 백오프(상한 1,800초, HTTP 200 시 리셋), 호출 전 RPD/TPD 쿼터 가드(`can_call_model_safety`, `get_available_models`), 태스크별·모델 패밀리별 `reasoning_effort` 주입 및 미지원 HTTP 400 자동 제거 재시도를 구현했다.
+- `tests/test_groq_provider.py`, `tests/test_groq_telemetry.py`: Session 풀링 재사용, 쿨다운 재시작 복원·지수 백오프·429/404/503/Timeout 처리, 사전 RPD/TPD 쿼터 가드(평시/긴급/예상 토큰), 태스크별 `reasoning_effort` 매핑 및 400 재시도 단위 테스트를 추가하고 임시 저장소 격리를 적용했다.
+
 ## 2026-12-22 Gemini 모델 우선순위 통일 및 쿨다운 영속화·지수 백오프
 
 - `src/ai_provider.py`, `src/gemini_analyzer.py`: `TRADING_MODELS`, `MACRO_FALLBACK_MODELS`, `BRIEFING_FALLBACK_MODELS` 및 동적 정렬(`_briefing_model_priority_key`, `_macro_model_priority_key`)을 모두 `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-4-hydrogen` 순으로 통일해 503·타임아웃 빈발 모델의 선행 호출과 불필요한 폴백을 줄였다.

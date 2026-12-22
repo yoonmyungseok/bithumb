@@ -825,26 +825,25 @@ class BaseGeminiProvider:
     exchange = "base"
     is_entry_fail_closed = True
 
-    # 신규 BUY 진입·거시 레짐·브리핑 모두 503·타임아웃 빈발 모델을 후순위로 내리고 Flash-Lite(3.5 우선 후 3.1) 중심으로 통일한다.
+    # 신규 BUY 진입·거시 레짐·브리핑 모두 구체 Flash-Lite(3.5 우선 후 3.1)를 1·2순위로 두고,
+    # 구체 모델이 1개 이상 확인된 경우에만 gemini-flash-lite-latest를 최후(3순위) 폴백으로 허용한다.
+    CONCRETE_TRADING_MODELS = (
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    )
     TRADING_MODELS = [
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-4-hydrogen",
+        "gemini-flash-lite-latest",
     ]
     TRADING_MODEL = TRADING_MODELS[0]
     MACRO_FALLBACK_MODELS = [
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-4-hydrogen",
     ]
     BRIEFING_FALLBACK_MODELS = [
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-4-hydrogen",
     ]
 
     # 5xx / 타임아웃 지수 백오프 설정 (5분 매매 사이클과 맞물린 반복 재시도 완화)
@@ -1236,21 +1235,19 @@ class BaseGeminiProvider:
                 str(item.get("name", "")).replace("models/", "").strip()
                 for item in payload.get("models", []) if isinstance(item, dict)
                 and "generateContent" in item.get("supportedGenerationMethods", [])
-                and (
-                    "flash-lite" in str(item.get("name", "")).lower()
-                    or "hydrogen" in str(item.get("name", "")).lower()
-                )
+                and "flash-lite" in str(item.get("name", "")).lower()
             ]
             if not models:
                 self._record_entry_safety(ProviderResult(None, "", "no_flash_lite", status_code), "list_models")
                 return []
-            available_trading = [m for m in self.TRADING_MODELS if m in models]
-            if not available_trading:
-                # 허용된 구체 Flash-Lite 모델이 전혀 없으면 신규 BUY를 차단한다.
+            has_concrete_trading = any(m in models for m in self.CONCRETE_TRADING_MODELS)
+            if not has_concrete_trading:
+                # 허용된 구체 Flash-Lite 모델(3.5/3.1)이 없으면 latest 별칭만 있어도 신규 BUY를 차단한다.
                 self._record_entry_safety(
                     ProviderResult(None, "", "required_model_unavailable", status_code), "list_models"
                 )
                 return []
+            available_trading = [m for m in self.TRADING_MODELS if m in models]
             return available_trading
         except requests.exceptions.Timeout:
             error_kind = "timeout"

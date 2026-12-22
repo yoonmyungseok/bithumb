@@ -24,10 +24,16 @@ class TestGroqTelemetry(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.upbit_path = os.path.join(self.tmpdir.name, "upbit_groq.json")
         self.bithumb_path = os.path.join(self.tmpdir.name, "bithumb_groq.json")
+        self.cooldown_path = os.path.join(self.tmpdir.name, "groq_model_cooldowns.json")
         GroqTelemetry.reset_for_tests("upbit", storage_path=self.upbit_path)
         GroqTelemetry.reset_for_tests("bithumb", storage_path=self.bithumb_path)
+        GroqProvider.configure_cooldown_store(self.cooldown_path)
+        GroqProvider.clear_cooldowns()
 
     def tearDown(self) -> None:
+        GroqProvider.clear_cooldowns()
+        GroqProvider.configure_cooldown_store(None)
+        GroqTelemetry.configure_storage("upbit", None, reset_memory=True)
         self.tmpdir.cleanup()
 
     def test_scope_isolation_and_persistence(self) -> None:
@@ -155,6 +161,39 @@ class TestGroqTelemetry(unittest.TestCase):
         snap = GroqTelemetry.snapshot("upbit")
         self.assertEqual(snap["by_task"]["market_briefing"]["calls"], 1)
         self.assertEqual(snap["total_tokens"], 160)
+
+    def test_rpd_and_tpd_quota_guard_thresholds(self) -> None:
+        """모델별 RPD(95%/98%) 및 TPD(95%/98%) 안전선 판정과 estimated_tokens 반영을 검증한다."""
+        for _ in range(950):
+            GroqTelemetry.record_call(
+                exchange_scope="upbit",
+                model="openai/gpt-oss-20b",
+                success=True,
+                latency_sec=0.1,
+                total_tokens=10,
+            )
+
+        normal = GroqTelemetry.get_model_quota_status("openai/gpt-oss-20b", "upbit")
+        self.assertFalse(normal["allowed"])
+        self.assertEqual(normal["reason"], "RPD_LIMIT_REACHED")
+
+        emerg = GroqTelemetry.get_model_quota_status(
+            "openai/gpt-oss-20b",
+            "upbit",
+            for_emergency=True,
+        )
+        self.assertTrue(emerg["allowed"])
+
+        # estimated_tokens가 TPD 안전선을 넘으면 사전 차단
+        GroqTelemetry.record_call(
+            exchange_scope="upbit",
+            model="qwen/qwen3.8-27b",
+            success=True,
+            latency_sec=0.2,
+            total_tokens=188000,
+        )
+        self.assertTrue(GroqTelemetry.can_call_model("qwen/qwen3.8-27b", "upbit", estimated_tokens=1000))
+        self.assertFalse(GroqTelemetry.can_call_model("qwen/qwen3.8-27b", "upbit", estimated_tokens=3000))
 
 
 if __name__ == "__main__":

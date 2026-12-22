@@ -12,8 +12,8 @@
 
 ## AI Provider와 키
 
-- 업비트 신규 BUY는 `UPBIT_GEMINI_API_KEY`와 Flash-Lite 순차 폴백(`gemini-3.5-flash-lite` 후 `gemini-3.1-flash-lite`)만 사용한다. 공용 `GEMINI_API_KEY`나 타 거래소 키 fallback은 사용하지 않는다.
-- 거시 레짐 진단과 브리핑은 일반 Flash(`gemini-3.8-flash`)를 우선 시도하고 Flash-Lite 폴백을 허용한다.
+- 업비트 신규 BUY는 `UPBIT_GEMINI_API_KEY`와 구체 Flash-Lite 순차 폴백(`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`)을 사용하며, 구체 모델 1개 이상이 확인된 경우에만 `gemini-flash-lite-latest`를 최후(3순위) 폴백으로 허용한다. 공용 `GEMINI_API_KEY`나 타 거래소 키 fallback은 사용하지 않는다.
+- 거시 레짐 진단과 브리핑은 `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` 순차 폴백을 사용한다.
 - Groq 거시 시장 인텔리전스는 `UPBIT_GROQ_API_KEY`만 사용하며 공용 `GROQ_API_KEY`는 fallback으로도 사용하지 않는다.
 - 키 누락이나 Gemini 호출 실패는 신규 BUY를 fail-closed로 차단한다.
 

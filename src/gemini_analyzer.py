@@ -133,31 +133,24 @@ class GeminiAnalyzer:
     - [안정형 모델 라우터 & 무중단 로컬 퀀트 폴백]: Rate Limit 429 시 100% 로컬 앙상블 자율 전환
     """
 
-    # 1. Fallback 기본 안정 모델 (무료 티어 20 RPD 제한 회피 및 500 RPD 쿼터 최적화를 위해 Flash-Lite 우선 + Hydrogen 폴백 구성)
+    # 1. Fallback 기본 안정 모델 (503·타임아웃 전패 모델 배제 및 500 RPD Flash-Lite 순차 폴백 통일)
     FALLBACK_MODELS: ClassVar[list[str]] = [
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-4-hydrogen",
     ]
     # 하위 호환성을 위한 참조
     STABLE_MODELS = FALLBACK_MODELS
 
-    # 브리핑 전용 Fallback 모델 (503·타임아웃 빈발 모델을 후순위로 내리고 Flash-Lite 3.5 우선 중심으로 통일, Pro 모델 배제)
+    # 브리핑 전용 Fallback 모델 (503·타임아웃 전패 모델 제거, 안정 Flash-Lite 2종 통일)
     BRIEFING_FALLBACK_MODELS: ClassVar[list[str]] = [
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-4-hydrogen",
     ]
 
-    # 거시 레짐(Macro Regime) 정밀 진단 전용 Fallback 모델 (안정 응답 Flash-Lite 3.5 우선 ➜ Flash ➜ Hydrogen 후순위)
+    # 거시 레짐(Macro Regime) 정밀 진단 전용 Fallback 모델 (안정 Flash-Lite 2종 통일)
     MACRO_FALLBACK_MODELS: ClassVar[list[str]] = [
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-4-hydrogen",
     ]
 
     # 동적 감지된 모델 캐시 및 TTL (6시간)
@@ -184,6 +177,8 @@ class GeminiAnalyzer:
     _MARKET_AI_SCORE_CACHE: ClassVar[dict[str, dict[str, Any]]] = {}
     _HOLDING_EVAL_CACHE: ClassVar[dict[str, dict[str, Any]]] = {}
     _ANALYSIS_CACHE: ClassVar[dict[str, dict[str, Any]]] = {}
+    # Session 커넥션 풀을 유지하기 위한 스코프·키별 공유 GroqProvider 캐시
+    _GROQ_PROVIDERS: ClassVar[dict[str, tuple[str, Any]]] = {}
 
     @classmethod
     def clear_caches(cls) -> None:
@@ -207,6 +202,13 @@ class GeminiAnalyzer:
             cls._MARKET_AI_SCORE_CACHE.clear()
             cls._HOLDING_EVAL_CACHE.clear()
             cls._ANALYSIS_CACHE.clear()
+            for _, provider in list(cls._GROQ_PROVIDERS.values()):
+                if hasattr(provider, "close"):
+                    try:
+                        provider.close()
+                    except Exception:
+                        pass
+            cls._GROQ_PROVIDERS.clear()
 
     # 무료 티어 15 RPM(분당 15회) 준수를 위한 최소 호출 간격 제어 (최대 10 RPM으로 33% 안전 마진 확보)
     _LAST_CALL_TS: ClassVar[float] = 0.0
@@ -267,10 +269,46 @@ class GeminiAnalyzer:
         """업비트 Gemini 쿼터·캐시 계측 사용 여부를 반환한다."""
         return getattr(self.provider, "exchange", "upbit") == "upbit"
 
-    def _record_cache_hit(self, market: str) -> None:
-        """업비트 캐시 계측을 기록한다."""
+    def _record_cache_hit(self, market: str, model: str = "cache") -> None:
+        """업비트 캐시 계측을 GeminiTelemetry와 AIProviderTelemetry(설정된 경우)에 동기 기록한다."""
         if self._uses_upbit_gemini_telemetry():
             GeminiTelemetry.record_cache_hit(market)
+            if getattr(AIProviderTelemetry, "_configured", False):
+                try:
+                    AIProviderTelemetry.record_cache_hit(
+                        getattr(self.provider, "name", "gemini"),
+                        getattr(self.provider, "exchange", "upbit"),
+                        model,
+                        market,
+                    )
+                except Exception:
+                    pass
+
+    @classmethod
+    def _get_groq_provider(cls, exchange_scope: str = "upbit") -> Any | None:
+        """업비트 전용 키(UPBIT_GROQ_API_KEY)가 설정된 경우 Session 풀이 유지되는 GroqProvider를 반환한다."""
+        scope = str(exchange_scope or "upbit").strip().lower() or "upbit"
+        if scope != "upbit":
+            return None
+        api_key = os.getenv("UPBIT_GROQ_API_KEY", "").strip()
+        if not api_key:
+            return None
+        with cls._CLASS_LOCK:
+            cached = cls._GROQ_PROVIDERS.get(scope)
+            if cached is not None and cached[0] == api_key:
+                return cached[1]
+            try:
+                from groq_provider import GroqProvider
+            except ImportError:
+                from src.groq_provider import GroqProvider
+            if cached is not None and hasattr(cached[1], "close"):
+                try:
+                    cached[1].close()
+                except Exception:
+                    pass
+            provider = GroqProvider(api_key=api_key, exchange_scope=scope)
+            cls._GROQ_PROVIDERS[scope] = (api_key, provider)
+            return provider
 
     def _record_local_fallback(self, market: str, reason: str) -> None:
         """fail-closed 정책상 로컬 BUY 폴백이 허용된 경우에만 기록한다."""
@@ -394,10 +432,8 @@ class GeminiAnalyzer:
                     m_name = item.get("name", "").replace("models/", "").strip()
                     methods = item.get("supportedGenerationMethods", [])
 
-                    # generateContent 지원 및 Flash-Lite / Hydrogen 계열만 선별 (일반 Flash는 일일 20회 제한으로 배제)
-                    if "generateContent" in methods and (
-                        "flash-lite" in m_name.lower() or "hydrogen" in m_name.lower()
-                    ):
+                    # generateContent 지원 및 Flash-Lite 계열만 선별 (일반 Flash·503 빈발 Hydrogen 배제)
+                    if "generateContent" in methods and "flash-lite" in m_name.lower():
                         # 트레이딩 부적합 모델(이미지/오디오/음성/임베딩/특수 목적) 엄격 배제
                         bad_keywords = [
                             "embedding", "aqa", "imagen", "image", "audio",
@@ -1101,7 +1137,7 @@ class GeminiAnalyzer:
                 self._record_cache_hit(market)
                 return dict(cached_entry["result"])
             if (str(cached_entry.get("result", {}).get("action", "HOLD")).upper() == "HOLD"
-                and (time.time() - float(cached_entry.get("cached_at", 0))) < min(300.0, max(60.0, float(os.getenv("GEMINI_ENTRY_CACHE_SEC", "300"))))
+                and (time.time() - float(cached_entry.get("cached_at", 0))) < min(300.0, max(60.0, float(os.getenv("GEMINI_ENTRY_CACHE_SEC", "600"))))
                 and _cache_snapshot_matches(cached_entry.get("market_snapshot"), market_snapshot)
                 and float(cached_entry.get("price", 0) or 0) > 0
                 and abs(current_price / float(cached_entry["price"]) - 1) < 0.005):
@@ -1112,7 +1148,8 @@ class GeminiAnalyzer:
             cached_entry = self._analysis_cache[stable_cache_key]
             cached_price = float(cached_entry.get("price", 0.0) or 0.0)
             price_change = abs(current_price - cached_price) / cached_price if cached_price > 0 else float("inf")
-            entry_cache_ttl = max(60.0, float(os.getenv("GEMINI_ENTRY_CACHE_SEC", "300")))
+            # 5분(300초) 매매 사이클 경계에서 1~5초 차이로 매번 만료되지 않도록 기본 TTL을 600초(10분)로 설정한다.
+            entry_cache_ttl = max(60.0, float(os.getenv("GEMINI_ENTRY_CACHE_SEC", "600")))
             cached_action = str(cached_entry.get("result", {}).get("action", "HOLD")).upper()
             # 이전 BUY 판단은 다음 확정봉에서 항상 다시 검증한다. 안정적인 HOLD만 장기 재사용한다.
             if (
@@ -1569,7 +1606,12 @@ class GeminiAnalyzer:
             "adjusted_stop_loss": None,
             "confidence": 50,
         }
-        if not self.api_key or not candles or avg_buy_price <= 0:
+        if not candles or avg_buy_price <= 0:
+            return fallback_res
+
+        exchange_scope = str(getattr(self.provider, "exchange", "default")).lower()
+        groq_provider = self._get_groq_provider(exchange_scope)
+        if not self.api_key and groq_provider is None:
             return fallback_res
 
         # 로컬 손절·트레일링은 AI와 독립적으로 즉시 실행된다. AI는 보조 판단이므로
@@ -1579,7 +1621,6 @@ class GeminiAnalyzer:
         adaptive_ttl = 300.0 if pnl_band == "LOSS_ALERT" else max(300.0, float(os.getenv("GEMINI_HOLDING_CACHE_SEC", "900")))
 
         # 거래소와 손익 구간을 키에 포함해 거래소 혼합을 막고 임계값 통과 시에만 즉시 재평가한다.
-        exchange_scope = str(getattr(self.provider, "exchange", "default")).lower()
         cache_key = f"HOLDING:{exchange_scope}:{market}:{pnl_band}"
         legacy_key = f"HOLDING:{market}"
         lookup_key = cache_key if (hasattr(self, "_holding_eval_cache") and cache_key in self._holding_eval_cache) else legacy_key
@@ -1588,18 +1629,6 @@ class GeminiAnalyzer:
             if (time.time() - float(cached.get("cached_at", 0))) < adaptive_ttl:
                 self._record_cache_hit(market)
                 return dict(cached["result"])
-
-        # 일일 비상 쿼터 가드 (안전 한도 도달 시 긴급 탈출 AI 호출 차단 및 로컬 유지)
-        if self._uses_upbit_gemini_telemetry() and self.provider.name == "gemini" and hasattr(GeminiTelemetry, "can_make_api_call") and not GeminiTelemetry.can_make_api_call(for_emergency_exit=True):
-            logger.info(f"[{market}] 🛑 Gemini AI 일일 비상 쿼터 한도 도달 ➜ 기보유 포지션 로컬 룰 유지")
-            return fallback_res
-
-        # 사용 가능한 모델 확인 (일일 쿼터 소진 시 즉시 로컬 룰 유지 및 429 원천 방지)
-        provider_models = self.provider.models_for("trading", for_emergency_exit=True)
-        holding_models = provider_models or self.get_candidate_models(limit=2, for_emergency_exit=True)
-        if not holding_models:
-            logger.info(f"[{market}] 🛑 Gemini AI 가용 모델(쿼터 여유) 없음 ➜ 기보유 포지션 로컬 룰 유지")
-            return fallback_res
 
         try:
             close_prices = [float(c.get("trade_price", 0)) for c in candles if "trade_price" in c]
@@ -1652,11 +1681,56 @@ class GeminiAnalyzer:
   "CONFIDENCE": 85
 }}
 """
-            parsed = self._call_gemini_json(
-                prompt, candidate_models=holding_models, timeout=12.0, schema=HOLDING_JSON_SCHEMA,
-                context=f"holding_eval:{market}",
-                schema_name=f"{getattr(self.provider, 'exchange', 'upbit')}_holding_result",
-            )
+            parsed: dict[str, Any] | None = None
+            used_provider_label = self.provider_label
+
+            # 1순위: 초저지연 Groq 우선 호출 (긴급 탈출 응답 속도 확보 및 Gemini 503·쿼터 절감)
+            if groq_provider is not None:
+                try:
+                    groq_res = groq_provider.complete_json(
+                        prompt,
+                        system_instruction=(
+                            "당신은 업비트 전용 AI 포지션 리스크 분석 보조자입니다. "
+                            "제공된 수치만 근거로 판단하고, 마크다운 없이 유효한 JSON 객체만 응답하세요."
+                        ),
+                        schema=HOLDING_JSON_SCHEMA,
+                        timeout=8.0,
+                        max_tokens=1024,
+                        temperature=0.1,
+                        for_emergency=True,
+                        task="holding_eval",
+                    )
+                    if groq_res.success and isinstance(groq_res.value, dict):
+                        parsed = groq_res.value
+                        used_provider_label = f"Groq/{groq_res.model}"
+                except Exception as groq_exc:
+                    logger.debug("[%s] Groq 보유 포지션 평가 우선 호출 실패 -> Gemini 폴백: %s", market, groq_exc)
+
+            # 2순위: Groq 미사용 또는 실패 시 Gemini 폴백 (비상 쿼터 가드 준수)
+            if parsed is None and self.api_key:
+                if (
+                    self._uses_upbit_gemini_telemetry()
+                    and self.provider.name == "gemini"
+                    and hasattr(GeminiTelemetry, "can_make_api_call")
+                    and not GeminiTelemetry.can_make_api_call(for_emergency_exit=True)
+                ):
+                    logger.info(f"[{market}] 🛑 Gemini AI 일일 비상 쿼터 한도 도달 ➜ 기보유 포지션 로컬 룰 유지")
+                    return fallback_res
+
+                provider_models = self.provider.models_for("trading", for_emergency_exit=True)
+                holding_models = provider_models or self.get_candidate_models(limit=2, for_emergency_exit=True)
+                if not holding_models:
+                    logger.info(f"[{market}] 🛑 Gemini AI 가용 모델(쿼터 여유) 없음 ➜ 기보유 포지션 로컬 룰 유지")
+                    return fallback_res
+
+                gemini_parsed = self._call_gemini_json(
+                    prompt, candidate_models=holding_models, timeout=12.0, schema=HOLDING_JSON_SCHEMA,
+                    context=f"holding_eval:{market}",
+                    schema_name=f"{getattr(self.provider, 'exchange', 'upbit')}_holding_result",
+                )
+                if isinstance(gemini_parsed, dict):
+                    parsed = gemini_parsed
+
             if isinstance(parsed, dict):
                 act = str(parsed.get("ACTION", "HOLD")).upper()
                 if act not in ("HOLD", "EMERGENCY_EXIT", "RUNNER_HOLD", "TIGHTEN_STOP"):
@@ -1678,7 +1752,7 @@ class GeminiAnalyzer:
                     # 보유 평가 캐시 저장 시 현재 캔들·호가 스냅샷을 함께 기록해 NameError를 방지한다.
                     market_snapshot = _cache_market_snapshot(candles, orderbook)
                     self._holding_eval_cache[cache_key] = {"cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": res}
-                logger.info(f"🤖 [{market}] AI 포지션 진단: {act} ({reason_txt}) | 현재 손익: {pnl_pct:+.2f}%")
+                logger.info(f"🤖 [{market}] AI 포지션 진단 ({used_provider_label}): {act} ({reason_txt}) | 현재 손익: {pnl_pct:+.2f}%")
                 return res
         except Exception as e:
             logger.warning(f"[{market}] evaluate_holding_position 예외: {e}")
@@ -1697,12 +1771,15 @@ class GeminiAnalyzer:
         [2순위] 1차 스크리닝 통과 종목들을 1회 배치(Batch) 프롬프트로 AI Provider에게 전달하여
         세력 덤핑/설거지 여부를 여과하고 우선순위 랭킹(Tier 1, 2, 3)을 부여
         """
-        if not self.api_key or not candidates or len(candidates) <= 1:
+        if not candidates or len(candidates) <= 1:
             return candidates
 
         # 후보 순서·경미한 가격 변동은 재랭킹 사유가 아니므로 거래소별 정렬된 마켓 집합을 사용한다.
         # 캐시 시간은 설정값을 따르며 레짐이 달라지면 별도로 분석한다.
         exchange_scope = str(getattr(self.provider, "exchange", "default")).lower()
+        groq_provider = self._get_groq_provider(exchange_scope)
+        if not self.api_key and groq_provider is None:
+            return candidates
         cand_keys = ",".join(sorted(str(c.get("market", "")).upper() for c in candidates))
         regime_scope = str(btc_regime or "NORMAL").upper()
         # 레짐 변경 시 이전 후보 점수와 순위를 재사용하지 않는다.
@@ -1808,10 +1885,42 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
   ]
 }}
 """
-            parsed = self._call_gemini_json(
-                prompt, timeout=15.0, schema=RANKING_JSON_SCHEMA, context="screener_rank",
-                schema_name=f"{getattr(self.provider, 'exchange', 'upbit')}_ranking_result",
-            )
+            parsed: dict[str, Any] | list[Any] | None = None
+            ranking_provider_label = self.provider_label
+
+            # 1순위: 초저지연 Groq 우선 호출 (스크리너 랭킹 지연 단축 및 Gemini 쿼터 보존)
+            if groq_provider is not None:
+                try:
+                    groq_res = groq_provider.complete_json(
+                        prompt,
+                        system_instruction=(
+                            "당신은 업비트 전용 AI 후보 종목 랭킹 분석 보조자입니다. "
+                            "제공된 종목 수치만 비교해 마크다운 없이 유효한 JSON 객체만 응답하세요."
+                        ),
+                        schema=RANKING_JSON_SCHEMA,
+                        timeout=8.0,
+                        max_tokens=1536,
+                        temperature=0.1,
+                        task="screener_rank",
+                    )
+                    if (
+                        groq_res.success
+                        and isinstance(groq_res.value, dict)
+                        and isinstance(groq_res.value.get("rankings"), list)
+                        and any(isinstance(item, dict) and "market" in item for item in groq_res.value["rankings"])
+                    ):
+                        parsed = groq_res.value
+                        ranking_provider_label = f"Groq/{groq_res.model}"
+                except Exception as groq_exc:
+                    logger.debug("Groq 후보 종목 랭킹 우선 호출 실패 -> Gemini 폴백: %s", groq_exc)
+
+            # 2순위: Groq 미사용 또는 실패 시 Gemini 폴백
+            if parsed is None and self.api_key:
+                parsed = self._call_gemini_json(
+                    prompt, timeout=15.0, schema=RANKING_JSON_SCHEMA, context="screener_rank",
+                    schema_name=f"{getattr(self.provider, 'exchange', 'upbit')}_ranking_result",
+                )
+
             rank_items: list[Any] = []
             if isinstance(parsed, dict) and isinstance(parsed.get("rankings"), list):
                 rank_items = parsed["rankings"]
@@ -1856,7 +1965,7 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
                 if hasattr(self, "_screener_rank_cache") and cache_key:
                     self._screener_rank_cache[cache_key] = {"cached_at": now_ts, "result": ranked_candidates, "prices": current_prices}
 
-                logger.info("✨ [%s AI 후보 종목 랭킹 완료]", self.provider_label)
+                logger.info("✨ [%s AI 후보 종목 랭킹 완료]", ranking_provider_label)
                 for rk, item in enumerate(ranked_candidates[:5], 1):
                     logger.info(
                         f"  #{rk} {item.get('market')} [{item.get('ai_tier')}] 점수: {item.get('ai_score')}점 - {item.get('ai_reason')}"
@@ -2147,12 +2256,10 @@ MATURE 종목은 신규상장 상한을 적용하지 않으며, NEW_LISTING 후�
    • [전략 제언]: 향후 몇 시간 동안의 안전 운용 지침
 3. 반드시 한국어로 정중하고 명확하게 작성.
 """
-            # 1단계: Groq 우선 시도 (Gemini RPD 절감)
+            # 1단계: Groq 우선 시도 (Gemini RPD 절감 및 Session 커넥션 풀 재사용)
             try:
-                from groq_provider import GroqProvider
-                scope = "upbit"
-                groq_provider = GroqProvider(exchange_scope=scope)
-                if groq_provider.is_available:
+                groq_provider = self._get_groq_provider("upbit")
+                if groq_provider is not None and groq_provider.is_available:
                     groq_res = groq_provider.complete_text(
                         prompt,
                         system_instruction=f"당신은 {exchange_name} 전담 AI 퀀트 트레이딩 비서입니다. 지시된 3줄 한국어 브리핑 형식만 정확히 출력하세요.",

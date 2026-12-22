@@ -47,19 +47,18 @@ class TestGeminiCooldownPersistenceAndBackoff(unittest.TestCase):
         GeminiAnalyzer.clear_caches()
 
     def test_model_priority_centers_on_flash_lite_3_5(self) -> None:
-        """TRADING / MACRO / BRIEFING 기본 목록이 모두 gemini-3.5-flash-lite 최우선인지 검증."""
+        """TRADING은 구체 Flash-Lite(3.5/3.1) 우선 후 latest 최후 폴백, MACRO/BRIEFING은 Flash-Lite 2종 통일 검증."""
         expected = [
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
-            "gemini-3.8-flash",
-            "gemini-3.6-flash",
-            "gemini-4-hydrogen",
         ]
+        self.assertEqual(list(BaseGeminiProvider.CONCRETE_TRADING_MODELS), expected)
+        self.assertEqual(BaseGeminiProvider.TRADING_MODELS, [*expected, "gemini-flash-lite-latest"])
         self.assertEqual(BaseGeminiProvider.MACRO_FALLBACK_MODELS, expected)
         self.assertEqual(BaseGeminiProvider.BRIEFING_FALLBACK_MODELS, expected)
+        self.assertEqual(GeminiAnalyzer.FALLBACK_MODELS, expected)
         self.assertEqual(GeminiAnalyzer.MACRO_FALLBACK_MODELS, expected)
         self.assertEqual(GeminiAnalyzer.BRIEFING_FALLBACK_MODELS, expected)
-        self.assertEqual(BaseGeminiProvider.TRADING_MODELS[0], "gemini-3.5-flash-lite")
 
     def test_cooldown_persists_across_memory_reset(self) -> None:
         """재시작(메모리 초기화) 후에도 만료 전 쿨다운과 연속 실패 횟수가 복원되는지 검증."""

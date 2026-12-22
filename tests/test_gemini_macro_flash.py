@@ -157,10 +157,10 @@ class GeminiMacroFlashTests(unittest.TestCase):
         trading_models = provider.models_for("trading")
         self.assertEqual(trading_models, ["gemini-3.5-flash-lite"])
 
-        # macro 목적: 거시 진단은 Flash-Lite(3.5) 우선 후보군 반환
+        # macro 목적: 거시 진단은 503·타임아웃 전패 모델(3.8-flash 등)을 배제하고 안정 Flash-Lite 후보군만 반환
         macro_models = provider.models_for("macro")
-        self.assertEqual(macro_models[0], "gemini-3.5-flash-lite")
-        self.assertIn("gemini-3.8-flash", macro_models)
+        self.assertEqual(macro_models, ["gemini-3.5-flash-lite"])
+        self.assertNotIn("gemini-3.8-flash", macro_models)
 
     @patch("ai_provider.requests.post")
     def test_diagnose_macro_regime_background_non_blocking_and_updates_cache(self, mock_post):

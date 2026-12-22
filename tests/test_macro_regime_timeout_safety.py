@@ -195,16 +195,14 @@ class MacroRegimeTimeoutSafetyTests(unittest.TestCase):
         self.assertEqual(mock_post.call_count, 3)
 
     def test_macro_fallback_models_deprioritize_hydrogen(self):
-        """MACRO_FALLBACK_MODELS에서 장애 빈발 모델(gemini-4-hydrogen)은 안정 Flash 및 Flash-Lite보다 후순위에 배치된다."""
+        """MACRO_FALLBACK_MODELS에서 장애 전패 모델(3.8-flash, 3.6-flash, 4-hydrogen)이 제거되고 안정 Flash-Lite만 유지된다."""
         from ai_provider import BaseGeminiProvider
-        self.assertLess(
-            BaseGeminiProvider.MACRO_FALLBACK_MODELS.index("gemini-3.8-flash"),
-            BaseGeminiProvider.MACRO_FALLBACK_MODELS.index("gemini-4-hydrogen"),
-        )
-        self.assertLess(
-            GeminiAnalyzer.MACRO_FALLBACK_MODELS.index("gemini-3.8-flash"),
-            GeminiAnalyzer.MACRO_FALLBACK_MODELS.index("gemini-4-hydrogen"),
-        )
+        expected = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+        self.assertEqual(BaseGeminiProvider.MACRO_FALLBACK_MODELS, expected)
+        self.assertEqual(GeminiAnalyzer.MACRO_FALLBACK_MODELS, expected)
+        for excluded in ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen"):
+            self.assertNotIn(excluded, BaseGeminiProvider.MACRO_FALLBACK_MODELS)
+            self.assertNotIn(excluded, GeminiAnalyzer.MACRO_FALLBACK_MODELS)
 
 
 if __name__ == "__main__":

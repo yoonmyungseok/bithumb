@@ -449,12 +449,12 @@ COMMON_CONFIG_SCHEMA: dict[str, ConfigFieldDef] = {
     "GEMINI_ENTRY_CACHE_SEC": ConfigFieldDef(
         key="GEMINI_ENTRY_CACHE_SEC",
         type_name="int",
-        default=300,
+        default=600,
         min_val=60,
         max_val=3600,
         category="ai",
         label="AI 진입 판단 캐시 주기",
-        description="안정 구간(HOLD 및 가격 변동 1.5% 이내)에서 이전 AI 판단을 재사용하는 시간입니다. (기본: 300초/5분, 권장: 180~600초)",
+        description="안정 구간(HOLD 및 가격 변동 0.5%·거래량/호가 10% 이내)에서 이전 AI 판단을 재사용하는 시간입니다. (기본: 600초/10분, 권장: 360~900초)",
         unit="초",
     ),
     "GEMINI_RANK_CACHE_SEC": ConfigFieldDef(

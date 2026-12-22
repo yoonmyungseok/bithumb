@@ -17,6 +17,9 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TASK_LABELS_KO: dict[str, str] = {
     "market_intelligence": "거시 시장 분석",
     "market_briefing": "시황 브리핑",
+    "screener_rank": "후보 종목 랭킹",
+    "entry_eval": "신규 진입 평가",
+    "holding_eval": "보유 포지션 감시",
     "analysis_24h": "24h 종목 보고서",
     "daily_report": "일일 퀀트 리포트",
     "market_context_report": "시장 환경 리포트",
@@ -32,6 +35,9 @@ MODEL_QUOTA_LIMITS: dict[str, dict[str, int]] = {
 }
 DEFAULT_MODEL_RPD = 1000
 DEFAULT_MODEL_TPD = 200000
+# 429 사전 차단을 위한 안전선 비율 (평시 95%, 긴급/보유 포지션 보호 98%)
+QUOTA_SAFETY_RATIO = 0.95
+EMERGENCY_QUOTA_SAFETY_RATIO = 0.98
 
 
 def _normalize_scope(exchange_scope: str | None) -> str:
@@ -380,6 +386,88 @@ class GroqTelemetry:
                 state.last_event = f"{task_ko} · 실패 ({state.last_error or 'ERROR'})"
 
             cls._save_to_disk_locked(state)
+
+    @classmethod
+    def get_model_quota_status(
+        cls,
+        model: str,
+        exchange_scope: str = "upbit",
+        *,
+        for_emergency: bool = False,
+        safety_ratio: float | None = None,
+        estimated_tokens: int = 0,
+        refresh_from_disk: bool = True,
+    ) -> dict[str, Any]:
+        """모델별 일일 RPD/TPD 안전선 도달 여부를 반환해 429 발생 전에 사전 차단한다."""
+        norm_model = str(model or "").strip()
+        ratio = (
+            float(safety_ratio)
+            if safety_ratio is not None
+            else (EMERGENCY_QUOTA_SAFETY_RATIO if for_emergency else QUOTA_SAFETY_RATIO)
+        )
+        ratio = min(1.0, max(0.05, ratio))
+        est_tok = max(0, int(estimated_tokens or 0))
+
+        with cls._lock:
+            state = cls._get_state_locked(exchange_scope)
+            cls._ensure_loaded_locked(state)
+            if refresh_from_disk:
+                disk_total = cls._peek_disk_total_calls_locked(state)
+                if disk_total > state.total_calls:
+                    cls._load_from_disk_locked(state)
+                    cls._rollover_if_needed_locked(state)
+
+            limits = MODEL_QUOTA_LIMITS.get(
+                norm_model,
+                {"rpd": DEFAULT_MODEL_RPD, "tpd": DEFAULT_MODEL_TPD},
+            )
+            rpd_limit = max(0, int(limits.get("rpd", DEFAULT_MODEL_RPD)))
+            tpd_limit = max(0, int(limits.get("tpd", DEFAULT_MODEL_TPD)))
+            m_stat = state.models.get(norm_model, {})
+            rpd_used = max(0, int(m_stat.get("success", 0) or 0))
+            tpd_used = max(0, int(m_stat.get("total_tokens", 0) or 0))
+
+            rpd_threshold = int(rpd_limit * ratio) if rpd_limit > 0 else 0
+            tpd_threshold = int(tpd_limit * ratio) if tpd_limit > 0 else 0
+
+            allowed = True
+            reason = ""
+            if rpd_threshold > 0 and rpd_used >= rpd_threshold:
+                allowed = False
+                reason = "RPD_LIMIT_REACHED"
+            elif tpd_threshold > 0 and (tpd_used + est_tok) >= tpd_threshold:
+                allowed = False
+                reason = "TPD_LIMIT_REACHED"
+
+            return {
+                "allowed": allowed,
+                "reason": reason,
+                "model": norm_model,
+                "rpd_used": rpd_used,
+                "rpd_limit": rpd_limit,
+                "rpd_threshold": rpd_threshold,
+                "tpd_used": tpd_used,
+                "tpd_limit": tpd_limit,
+                "tpd_threshold": tpd_threshold,
+            }
+
+    @classmethod
+    def can_call_model(
+        cls,
+        model: str,
+        exchange_scope: str = "upbit",
+        *,
+        for_emergency: bool = False,
+        estimated_tokens: int = 0,
+    ) -> bool:
+        """지정한 Groq 모델이 일일 RPD/TPD 안전선 이내인지 확인한다."""
+        status = cls.get_model_quota_status(
+            model,
+            exchange_scope=exchange_scope,
+            for_emergency=for_emergency,
+            estimated_tokens=estimated_tokens,
+        )
+        return bool(status["allowed"])
 
     @classmethod
     def snapshot(cls, exchange_scope: str = "upbit", *, refresh_from_disk: bool = True) -> dict[str, Any]:

@@ -16,19 +16,39 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import pytest
 import requests
 
-from ai_provider import BaseGeminiProvider, GeminiProvider, ProviderResult
+from ai_provider import AIProviderTelemetry, BaseGeminiProvider, GeminiProvider, ProviderResult
 from gemini_analyzer import GeminiAnalyzer
+from gemini_telemetry import GeminiTelemetry
 from strategy_engine import StrategyPolicy
 from trading_runtime import EntryGatingResult
 
 
 @pytest.fixture(autouse=True)
-def cleanup():
+def cleanup(tmp_path):
+    """운영 data/upbit/ 텔레메트리·쿨다운 파일을 오염시키지 않도록 임시 디렉터리로 완전 격리한다."""
+    orig_ai_path = AIProviderTelemetry._storage_path
+    orig_ai_configured = AIProviderTelemetry._configured
+    orig_gem_path = GeminiTelemetry._storage_path
+    orig_gem_configured = GeminiTelemetry._configured
+    orig_cd_override = BaseGeminiProvider._COOLDOWN_STORE_PATH_OVERRIDE
+
+    AIProviderTelemetry.configure(data_dir=str(tmp_path), storage_filename="gemini_entry_safety_test.json")
+    AIProviderTelemetry.reset(persist=True)
+    GeminiTelemetry.configure(data_dir=str(tmp_path))
+    GeminiTelemetry.reset(persist=True)
+    BaseGeminiProvider.configure_cooldown_store(str(tmp_path / "gemini_model_cooldowns.json"))
     GeminiAnalyzer.clear_caches()
     BaseGeminiProvider.clear_cooldowns()
-    yield
-    GeminiAnalyzer.clear_caches()
-    BaseGeminiProvider.clear_cooldowns()
+    try:
+        yield
+    finally:
+        GeminiAnalyzer.clear_caches()
+        BaseGeminiProvider.clear_cooldowns()
+        BaseGeminiProvider.configure_cooldown_store(orig_cd_override or None)
+        AIProviderTelemetry._storage_path = orig_ai_path
+        AIProviderTelemetry._configured = orig_ai_configured
+        GeminiTelemetry._storage_path = orig_gem_path
+        GeminiTelemetry._configured = orig_gem_configured
 
 
 def test_negative_caching_on_api_failure():
