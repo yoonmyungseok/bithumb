@@ -23,6 +23,7 @@ from gemini_telemetry import (
 )
 
 logger = logging.getLogger(__name__)
+ENTRY_RECOVERY_CONTEXT = "entry_recovery"
 
 # 신규 BUY 전역 게이트(entry_safety)와 분리하는 Gemini 컨텍스트 — 로컬 퀀트·캐시 폴백이 있는 보조 분석
 ENTRY_SAFETY_AUXILIARY_CONTEXTS = frozenset({"macro_regime", "market_briefing", "screener_rank"})
@@ -252,21 +253,28 @@ class AIProviderTelemetry:
             cls._stats = {}
 
     @classmethod
-    def _save_state_locked(cls) -> None:
+    def _save_state_locked(cls, *, recovery_check: tuple[str, float] | None = None) -> bool:
         """프로세스 간 누적값을 병합해 재시작·동시 실행에도 호출량을 보존한다."""
         if not cls._storage_path:
-            return
+            return False
         try:
             os.makedirs(os.path.dirname(cls._storage_path), exist_ok=True)
             with cls._storage_file_lock_locked():
-                disk_stats, disk_payload = ({}, {}) if cls._force_new_window else cls._read_disk_stats_locked()
-                merged = cls._merge_new_stats_locked(disk_stats)
+                disk_stats, disk_payload = (
+                    ({}, {}) if cls._force_new_window and recovery_check is None else cls._read_disk_stats_locked()
+                )
+                merged = cls._merge_new_stats_locked({} if cls._force_new_window else disk_stats)
                 disk_entry_safety = disk_payload.get("entry_safety", {}) if isinstance(disk_payload, dict) else {}
                 merged_entry_safety = {
                     str(exchange): cls._normalize_entry_safety(state)
                     for exchange, state in disk_entry_safety.items()
                     if str(exchange).strip()
                 }
+                if recovery_check is not None:
+                    exchange, expected_timestamp = recovery_check
+                    current = merged_entry_safety.get(exchange, {})
+                    if not current.get("entry_blocked") or current.get("updated_at") != expected_timestamp:
+                        return False
                 for exchange, state in cls._entry_safety.items():
                     current = merged_entry_safety.get(exchange, {})
                     if float(state.get("updated_at", 0.0)) >= float(current.get("updated_at", 0.0)):
@@ -310,9 +318,11 @@ class AIProviderTelemetry:
                 cls._reset_header_at = reset_header_at
                 cls._entry_safety = merged_entry_safety
                 cls._force_new_window = False
+                return True
         except OSError:
             # 사용량 관측 저장 실패는 AI 호출이나 거래 주문을 막지 않는다.
             logger.debug("AI Provider 텔레메트리 저장 실패: %s", cls._storage_path, exc_info=True)
+            return False
 
     @classmethod
     @contextmanager
@@ -581,14 +591,20 @@ class AIProviderTelemetry:
     def record_entry_safety(
         cls, exchange: str, *, blocked: bool, reason: str = "", context: str = "",
         model: str = "", status_code: int | None = None, error_code: str = "",
-    ) -> None:
+        expected_block_updated_at: float | None = None,
+    ) -> bool:
         """FAST 분석 결과를 신규 BUY 공통 차단 상태로 원자 저장한다."""
         if blocked and _is_auxiliary_entry_safety_context(context):
-            return
+            return False
         with cls._lock:
             cls._ensure_configured_locked()
             cls._check_kst_daily_rollover_locked()
             previous = cls._entry_safety.get(exchange, {})
+            # 복구 요청이 진행되는 동안 새로 기록된 매수 차단은 이전 점검 결과로 해제할 수 없다.
+            if expected_block_updated_at is not None and (
+                not previous.get("entry_blocked") or previous.get("updated_at") != expected_block_updated_at
+            ):
+                return False
             cls._entry_safety[exchange] = cls._normalize_entry_safety({
                 "entry_blocked": blocked,
                 "status": "BLOCKED" if blocked else "NORMAL",
@@ -611,7 +627,21 @@ class AIProviderTelemetry:
                     status_code=status_code,
                     error_code=error_code,
                 )
-            cls._save_state_locked()
+            if expected_block_updated_at is None:
+                cls._save_state_locked()
+                return True
+            if cls._save_state_locked(recovery_check=(exchange, expected_block_updated_at)):
+                return True
+            # 디스크 차단이 변경됐거나 저장에 실패하면 메모리에서도 차단을 유지한다.
+            cls._entry_safety[exchange] = previous
+            return False
+
+    @classmethod
+    def get_entry_safety_state(cls, exchange: str) -> dict[str, Any]:
+        """복구 점검에 필요한 현재 Gemini 차단 상태만 읽는다."""
+        with cls._lock:
+            cls._ensure_configured_locked()
+            return cls._effective_entry_safety_state(cls._entry_safety.get(exchange, {}))
 
     @classmethod
     def get_entry_block_reason(cls, exchange: str, max_age_sec: float | None = None) -> str:
@@ -1211,10 +1241,10 @@ class BaseGeminiProvider:
             return session.post(url, headers=headers, json=json, timeout=timeout)
         return requests.post(url, headers=headers, json=json, timeout=timeout)
 
-    def _discover_models(self) -> list[str]:
+    def _discover_models(self, *, safety_context: str = "list_models") -> list[str]:
         """신규 BUY용 구체 Flash-Lite 모델이 있을 때만 분석을 허용한다."""
         if not self.is_configured:
-            self._record_entry_safety(ProviderResult(None, "", "configuration"), "list_models")
+            self._record_entry_safety(ProviderResult(None, "", "configuration"), safety_context)
             return []
         started = time.monotonic()
         status_code: int | None = None
@@ -1228,7 +1258,7 @@ class BaseGeminiProvider:
             if status_code != 200:
                 error_kind = "rate_limited" if status_code == 429 else "http_error"
                 error_code = self._safe_error_code(response)
-                self._record_entry_safety(ProviderResult(None, "", error_kind, status_code, error_code), "list_models")
+                self._record_entry_safety(ProviderResult(None, "", error_kind, status_code, error_code), safety_context)
                 return []
             payload = response.json()
             models = [
@@ -1238,13 +1268,13 @@ class BaseGeminiProvider:
                 and "flash-lite" in str(item.get("name", "")).lower()
             ]
             if not models:
-                self._record_entry_safety(ProviderResult(None, "", "no_flash_lite", status_code), "list_models")
+                self._record_entry_safety(ProviderResult(None, "", "no_flash_lite", status_code), safety_context)
                 return []
             has_concrete_trading = any(m in models for m in self.CONCRETE_TRADING_MODELS)
             if not has_concrete_trading:
                 # 허용된 구체 Flash-Lite 모델(3.5/3.1)이 없으면 latest 별칭만 있어도 신규 BUY를 차단한다.
                 self._record_entry_safety(
-                    ProviderResult(None, "", "required_model_unavailable", status_code), "list_models"
+                    ProviderResult(None, "", "required_model_unavailable", status_code), safety_context
                 )
                 return []
             available_trading = [m for m in self.TRADING_MODELS if m in models]
@@ -1256,7 +1286,7 @@ class BaseGeminiProvider:
         finally:
             self._record_http_attempt("list_models", "list_models", "list_models", status_code,
                                       (time.monotonic() - started) * 1000.0, error_kind)
-        self._record_entry_safety(ProviderResult(None, "", error_kind or "exception", status_code, error_code), "list_models")
+        self._record_entry_safety(ProviderResult(None, "", error_kind or "exception", status_code, error_code), safety_context)
         return []
 
     def _discover_macro_models(self) -> list[str]:
@@ -1327,7 +1357,10 @@ class BaseGeminiProvider:
             return available if available else [m for m in base_list if not self.is_model_cooling_down(m)]
 
         if purpose == "trading":
-            if self._models is None:
+            if self._models is None or (
+                self._models == [] and not AIProviderTelemetry.get_entry_block_reason(self.exchange)
+            ):
+                # 독립 점검이 차단을 해제하면 기존 분석기도 실패한 모델 탐색을 다시 수행한다.
                 self._models = self._discover_models()
             base_list = list(self._models) if self._models is not None else []
             # 쿨다운 및 쿼터 안전선을 통과한 가용 모델만 선별
@@ -1626,6 +1659,22 @@ ACK는 체결이 아닙니다. REST 또는 Private WebSocket의 확정 체결 �
 API 키, 시크릿, 토큰, 계좌 또는 주문 식별자를 요구·출력·재현하지 마세요.
 요청된 시황 브리핑 지침에 따라 JSON이 아닌 자연스러운 한국어 텍스트로 명확하고 전문적인 3줄 시황 브리핑을 작성하세요."""
 
+    def probe_entry_recovery(self) -> ProviderResult:
+        """실거래 데이터 없이 매수용 Flash-Lite 탐색과 JSON 생성 경로를 검증한다."""
+        models = self._discover_models(safety_context=ENTRY_RECOVERY_CONTEXT)
+        if not models:
+            return ProviderResult(None, "", "model_discovery")
+        schema = {
+            "type": "object",
+            "required": ["status"],
+            "properties": {"status": {"type": "string", "enum": ["ok"]}},
+            "additionalProperties": False,
+        }
+        return self.complete_json(
+            '연결 복구 점검입니다. 다른 내용 없이 {"status":"ok"} JSON 객체만 반환하세요.',
+            models, schema, context=ENTRY_RECOVERY_CONTEXT, timeout=8.0, max_tokens=128,
+        )
+
     def _record_http_attempt(
         self, model: str, context: str, endpoint: str, status_code: int | None,
         duration_ms: float = 0.0, error_kind: str = "",
@@ -1636,6 +1685,8 @@ API 키, 시크릿, 토큰, 계좌 또는 주문 식별자를 요구·출력·�
 
     def _record_entry_safety(self, result: ProviderResult, context: str) -> ProviderResult:
         """업비트 fail-closed 안전 상태를 갱신한다."""
+        if context == ENTRY_RECOVERY_CONTEXT:
+            return result
         is_entry_context = not _is_auxiliary_entry_safety_context(context)
         if is_entry_context:
             is_success = isinstance(result.value, (dict, list))

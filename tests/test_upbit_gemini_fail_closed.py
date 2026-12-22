@@ -12,7 +12,12 @@ import shutil
 
 from ai_provider import AIProviderTelemetry, BaseGeminiProvider, GeminiProvider
 from gemini_telemetry import GeminiTelemetry
-from upbit_ai import build_upbit_analyzer, get_upbit_ai_config_block_reason, get_upbit_ai_entry_block_reason
+from upbit_ai import (
+    build_upbit_analyzer,
+    get_upbit_ai_config_block_reason,
+    get_upbit_ai_entry_block_reason,
+    retry_upbit_gemini_entry_safety,
+)
 
 
 class UpbitGeminiFailClosedTests(unittest.TestCase):
@@ -81,6 +86,56 @@ class UpbitGeminiFailClosedTests(unittest.TestCase):
         self.assertIsNotNone(analyzer)
         self.assertEqual(analyzer.provider.exchange, "upbit")
         self.assertEqual(analyzer.provider.api_key, "upbit-dedicated-key")
+
+    @patch.object(GeminiProvider, "_http_post")
+    @patch.object(GeminiProvider, "_http_get")
+    def test_recovery_requires_valid_json_for_same_block(self, mock_get, mock_post):
+        os.environ["UPBIT_GEMINI_API_KEY"] = "test-key"
+        provider = GeminiProvider("test-key")
+        AIProviderTelemetry.record_entry_safety("bithumb", blocked=True, reason="timeout", context="trading")
+
+        mock_get.return_value = MagicMock(status_code=400)
+        self.assertEqual(provider.models_for("trading"), [])
+        before = AIProviderTelemetry.snapshot("upbit")["entry_safety"]
+        retry_upbit_gemini_entry_safety()
+        mock_post.assert_not_called()
+        self.assertEqual(AIProviderTelemetry.snapshot("upbit")["entry_safety"], before)
+
+        mock_get.return_value = MagicMock(status_code=200)
+        mock_get.return_value.json.return_value = {"models": [
+            {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+        ]}
+        mock_post.return_value = MagicMock(status_code=200, headers={})
+        part = {"text": '{"status":"invalid"}'}
+        mock_post.return_value.json.return_value = {"candidates": [{"content": {"parts": [part]}}]}
+        retry_upbit_gemini_entry_safety()
+        self.assertEqual(AIProviderTelemetry.snapshot("upbit")["entry_safety"], before)
+
+        part["text"] = '{"status":"ok"}'
+        retry_upbit_gemini_entry_safety()
+        recovered = AIProviderTelemetry.snapshot("upbit")["entry_safety"]
+        self.assertFalse(recovered["entry_blocked"])
+        self.assertEqual(recovered["context"], "entry_recovery")
+        self.assertTrue(AIProviderTelemetry.snapshot("bithumb")["entry_safety"]["entry_blocked"])
+        self.assertEqual(provider.models_for("trading"), ["gemini-3.5-flash-lite"])
+        calls = mock_post.call_count
+        retry_upbit_gemini_entry_safety()
+        self.assertEqual(mock_post.call_count, calls)
+
+    def test_recovery_cannot_clear_newer_block_or_unsaved_state(self):
+        AIProviderTelemetry.record_entry_safety("upbit", blocked=True, reason="timeout")
+        initial = AIProviderTelemetry.snapshot("upbit")["entry_safety"]
+        AIProviderTelemetry.record_entry_safety("upbit", blocked=True, reason="http_error")
+        current = AIProviderTelemetry.snapshot("upbit")["entry_safety"]
+
+        self.assertFalse(AIProviderTelemetry.record_entry_safety(
+            "upbit", blocked=False, expected_block_updated_at=initial["updated_at"],
+        ))
+        with patch("ai_provider.os.replace", side_effect=OSError):
+            self.assertFalse(AIProviderTelemetry.record_entry_safety(
+                "upbit", blocked=False, expected_block_updated_at=current["updated_at"],
+            ))
+        self.assertEqual(AIProviderTelemetry.snapshot("upbit")["entry_safety"], current)
 
     @patch("ai_provider.requests.get")
     def test_upbit_requires_concrete_flash_lite_models(self, mock_get):

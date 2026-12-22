@@ -345,6 +345,7 @@ class TradingBotBootstrapTests(unittest.TestCase):
         cache_mgr.get_valid_strategies.return_value = ({}, 0.0, False)
         daily_quant_runner = MagicMock(return_value=(True, False, 0))
         market_context_runner = MagicMock(return_value=(True, True, 30))
+        ai_recovery = MagicMock()
 
         bootstrap = TradingBotBootstrap(
             _make_profile(
@@ -356,9 +357,17 @@ class TradingBotBootstrapTests(unittest.TestCase):
                 strategy_cache_manager=cache_mgr,
                 run_daily_quant_report=daily_quant_runner,
                 run_market_context_report=market_context_runner,
+                retry_ai_entry_safety=ai_recovery,
             ),
         )
         bootstrap.run()
+        recovery_job, = [
+            call for call in scheduler.add_job.call_args_list
+            if call.kwargs.get("id") == "upbit_retry_ai_entry_safety"
+        ]
+        self.assertEqual(recovery_job.args, (ai_recovery, "interval"))
+        self.assertEqual(recovery_job.kwargs["minutes"], 5)
+        self.assertEqual(recovery_job.kwargs["max_instances"], 1)
 
         cron_jobs = {
             call.kwargs.get("id"): call

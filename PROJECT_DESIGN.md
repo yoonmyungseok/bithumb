@@ -23,6 +23,7 @@
 - 대시보드의 회계 연결 차단 거래 보완 기준은 [운영 및 관측성](docs/project-design/operations-and-observability.md)을 따른다.
 
 - macOS 개별 재시작 스크립트의 백그라운드 실행·워치독 감시·상태 확인과 업비트 Gemini 진입 안전 상태 표시는 [운영 및 관측성](docs/project-design/operations-and-observability.md)을 따른다.
+- 업비트의 [Gemini 진입 차단 복구](docs/project-design/operations-and-observability.md#gemini-진입-차단-복구)는 별도의 스케줄 작업으로 실행한다.
 - DB 연결 수명과 요청 스레드 종료 후 자원 회수는 [운영 및 관측성](docs/project-design/operations-and-observability.md)의 SQLite 연결 관리 절차를 따른다.
 - 스윙 손절 경로 일관성 및 계획 진입가 상한은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
 - 4시간 확정봉 장애 시간과 AI 동적 손절의 공통 보호 기준은 [전략 및 리스크의 진입·청산·리스크](docs/project-design/strategy-and-risk.md#진입청산리스크)를 따른다.

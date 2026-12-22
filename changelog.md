@@ -2,6 +2,8 @@
 
 ## 2026-12-22
 
+- 업비트 Gemini 진입 차단을 별도 스케줄에서 재검증한다. 매수용 Flash-Lite의 모델 탐색과 점검 JSON 검증이 성공하고 동일 차단의 해제가 저장된 경우에만 Gemini 상태를 정상으로 전환한다.
+
 - **Phase 3 AI 레드팀 피처 보강·보유 평가/러너 실연동·자가학습 폐루프**:
   - `src/base_websocket.py`, `src/upbit_websocket.py`: 1분 링버퍼(`maxlen=15`) 기반 WebSocket 실제 5m/15m CVD·체결강도(`record_trade_flow`, `get_real_trade_flow`)를 추가했다.
   - `src/gemini_analyzer.py`, `src/ai_provider.py`: `ENTRY_JSON_SCHEMA`에 선택 필드 `CONFIDENCE`(0.5~1.0)·`RED_FLAGS`를 추가하고 `analyze_orderbook()` 근접(1~3)/원거리(10~15) 깊이·허매수벽 경고(`spoofing_warning`), 압축 4H 캔들 시퀀스, 포트폴리오·김프/거시 이벤트 컨텍스트, 레드팀 반증 지침을 반영했다. `evaluate_holding_position()`에 `candles_1h` 실제 분석과 `candles_4h`·전략 모드·낙폭·분할익절 단계·실시간 체결강도를 연결했다.

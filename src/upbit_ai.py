@@ -2,10 +2,33 @@
 
 from __future__ import annotations
 
+import logging
 import os
 
-from ai_provider import AIProviderTelemetry, GeminiProvider
+from ai_provider import ENTRY_RECOVERY_CONTEXT, AIProviderTelemetry, GeminiProvider
 from gemini_analyzer import GeminiAnalyzer
+
+logger = logging.getLogger(__name__)
+
+
+def retry_upbit_gemini_entry_safety() -> None:
+    """주문 경로와 별도로 차단 중인 업비트 Gemini의 연결과 JSON 생성을 점검한다."""
+    blocked = AIProviderTelemetry.get_entry_safety_state("upbit")
+    if not blocked["entry_blocked"]:
+        return
+    key = os.getenv("UPBIT_GEMINI_API_KEY", "").strip()
+    if not key:
+        return
+
+    result = GeminiProvider(api_key=key).probe_entry_recovery()
+    if result.status_code != 200 or result.value != {"status": "ok"}:
+        logger.info("[업비트 Gemini 복구 점검] 확인 실패 (%s). 기존 차단 유지", result.error_kind or "invalid_response")
+        return
+    if AIProviderTelemetry.record_entry_safety(
+        "upbit", blocked=False, context=ENTRY_RECOVERY_CONTEXT, model=result.model,
+        status_code=result.status_code, expected_block_updated_at=blocked["updated_at"],
+    ):
+        logger.info("[업비트 Gemini 복구 점검] JSON 응답 확인, Gemini 신규 매수 차단 해제 (%s)", result.model)
 
 
 def get_upbit_ai_config_block_reason() -> str:

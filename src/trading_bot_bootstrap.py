@@ -68,6 +68,7 @@ class TradingBootstrapContext:
     run_24h_analysis_report: Callable[..., Any] | None = None
     run_daily_quant_report: Callable[..., Any] | None = None
     run_market_context_report: Callable[..., Any] | None = None
+    retry_ai_entry_safety: Callable[[], None] | None = None
 
 
 class TradingBotBootstrap:
@@ -212,6 +213,18 @@ class TradingBotBootstrap:
             coalesce=True,
             misfire_grace_time=cycle_grace_time,
         )
+        if self.ctx.retry_ai_entry_safety is not None:
+            # 후보 심사 및 주문 스케줄과 별개로 제때 Provider 상태를 재검증한다.
+            self._scheduler.add_job(
+                self.ctx.retry_ai_entry_safety,
+                "interval",
+                minutes=5,
+                next_run_time=datetime.now() + timedelta(seconds=15),
+                id=f"{self.profile.exchange_key}_retry_ai_entry_safety",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=60,
+            )
         self._scheduler.add_job(
             self.ctx.send_daily_morning_report,
             "cron",

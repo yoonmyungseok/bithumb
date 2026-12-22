@@ -59,6 +59,7 @@ from trading_runtime import (
 from upbit_ai import (
     build_upbit_analyzer,
     get_upbit_ai_entry_block_reason,
+    retry_upbit_gemini_entry_safety,
 )
 from upbit_api import UpbitAPI, get_upbit_excluded_markets
 from upbit_private_websocket import UpbitPrivateWebSocketClient
@@ -702,6 +703,7 @@ def main():
             run_24h_analysis_report=run_upbit_24h_analysis_report,
             run_daily_quant_report=run_upbit_daily_quant_report,
             run_market_context_report=run_upbit_market_context_report,
+            retry_ai_entry_safety=retry_upbit_gemini_entry_safety,
         ),
     )
     bootstrap.run()

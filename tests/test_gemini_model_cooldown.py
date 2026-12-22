@@ -153,21 +153,22 @@ class TestGeminiModelCooldown(unittest.TestCase):
         self.assertTrue("가용 모델 없음" in res["reason"] or "쿼터" in res["reason"])
         self.assertIn("차단", res["reason"])
 
-    def test_exchange_isolation_between_upbit_and_bithumb(self):
-        """
-        업비트의 3.5 쿨다운이 빗썸 Provider의 3.5 쿨다운에 영향을 주지 않는지 검증
-        """
-        upbit_provider = GeminiProvider(api_key="upbit-key")
-        bithumb_provider = GeminiProvider(api_key="bithumb-key")
+    def test_upbit_providers_share_cooldown_per_model(self):
+        """업비트 Provider 인스턴스는 같은 모델의 쿨다운을 공유한다."""
+        primary_provider = GeminiProvider(api_key="test-key")
+        recovery_provider = GeminiProvider(api_key="test-key")
+        model = "gemini-3.5-flash-lite"
 
-        # 업비트에 쿨다운 설정
-        upbit_provider.set_model_cooldown("gemini-3.5-flash-lite", duration_sec=300.0, reason="Upbit 429")
+        self.assertTrue(recovery_provider.can_call_model_safety(model))
+        primary_provider.set_model_cooldown(model, duration_sec=300.0, reason="429 Rate Limit")
 
-        # 업비트는 쿨다운 상태여야 함
-        self.assertTrue(upbit_provider.is_model_cooling_down("gemini-3.5-flash-lite"))
+        self.assertTrue(primary_provider.is_model_cooling_down(model))
+        self.assertTrue(recovery_provider.is_model_cooling_down(model))
+        self.assertFalse(recovery_provider.can_call_model_safety(model))
+        self.assertTrue(recovery_provider.can_call_model_safety("gemini-3.1-flash-lite"))
 
-        # 빗썸은 쿨다운 상태가 아니어야 함 (완벽 격리)
-        self.assertFalse(bithumb_provider.is_model_cooling_down("gemini-3.5-flash-lite"))
+        recovery_provider.clear_model_cooldown(model)
+        self.assertTrue(primary_provider.can_call_model_safety(model))
 
     def test_cooldown_expiration(self):
         """쿨다운 시간이 지나면 자동으로 해제되어 정상 복귀하는지 검증"""
@@ -183,53 +184,29 @@ class TestGeminiModelCooldown(unittest.TestCase):
 
     @patch("ai_provider.logger.warning")
     def test_duplicate_cooldown_registration_suppresses_redundant_logging(self, mock_warning):
-        """이미 쿨다운 중인 모델에 대해 반복적인 쿨다운 등록 및 can_call_model_safety 호출 시 중복 로깅 억제 검증"""
+        """업비트 Provider가 같은 모델을 재확인해도 원인별 최초 경고만 기록한다."""
         provider = GeminiProvider(api_key="test-key")
+        recovery_provider = GeminiProvider(api_key="test-key")
+        model = "gemini-3.5-flash-lite"
 
-        # 1. set_model_cooldown 자체의 중복 억제 검증 (일반 429 사유)
-        provider.set_model_cooldown("gemini-3.5-flash-lite", duration_sec=300.0, reason="429 Rate Limit")
-        self.assertEqual(mock_warning.call_count, 1)
+        provider.set_model_cooldown(model, duration_sec=300.0, reason="429 Rate Limit")
+        mock_warning.assert_called_once()
+        recovery_provider.set_model_cooldown(model, duration_sec=300.0, reason="429 Rate Limit")
+        mock_warning.assert_called_once()
 
-        # 동일 사유 및 유효한 만료시간으로 재호출: 로깅 억제 (call_count 증가 안 함)
-        provider.set_model_cooldown("gemini-3.5-flash-lite", duration_sec=300.0, reason="429 Rate Limit")
-        self.assertEqual(mock_warning.call_count, 1)
-
-        # 쿨다운 초기화 후 업비트 쿼터 소진 시나리오 검증
+        # 첫 쿼터 차단은 경고하고, 두 인스턴스의 이후 호출은 같은 차단을 재사용한다.
         BaseGeminiProvider.clear_cooldowns()
         mock_warning.reset_mock()
-
-        # 업비트 쿼터 소진(475회) 설정
         for _ in range(475):
-            GeminiTelemetry.record_api_success("gemini-3.5-flash-lite", "trading")
+            GeminiTelemetry.record_api_success(model, "trading")
 
-        # 첫 번째 can_call_model_safety -> 최초 1회 쿨다운 등록 및 경고 로깅
-        res_upbit_first = provider.can_call_model_safety("gemini-3.5-flash-lite")
-        self.assertFalse(res_upbit_first)
-        self.assertEqual(mock_warning.call_count, 1)
-
-        # can_call_model_safety를 반복 호출해도 추가 로깅 없이 안전하게 False 반환
+        self.assertFalse(provider.can_call_model_safety(model))
+        self.assertTrue(recovery_provider.is_model_cooling_down(model))
+        mock_warning.assert_called_once()
         for _ in range(5):
-            res = provider.can_call_model_safety("gemini-3.5-flash-lite")
-            self.assertFalse(res)
-        self.assertEqual(mock_warning.call_count, 1)
-
-        # 2. 빗썸 Provider에서도 동일하게 중복 로깅 억제 검증
-        bithumb_provider = GeminiProvider(api_key="test-bithumb-key")
-        AIProviderTelemetry.record("gemini", "bithumb", "gemini-3.5-flash-lite", "trading", 200, 100.0)
-        # 빗썸 호출 횟수를 임계치(500 * 0.95 = 475) 이상으로 설정
-        with AIProviderTelemetry._lock:
-            AIProviderTelemetry._stats[("gemini", "bithumb", "gemini-3.5-flash-lite")]["calls"] = 480
-
-        # 첫 번째 can_call_model_safety -> 최초 1회 쿨다운 등록 및 경고 로깅
-        res_bithumb_first = bithumb_provider.can_call_model_safety("gemini-3.5-flash-lite")
-        self.assertFalse(res_bithumb_first)
-        self.assertEqual(mock_warning.call_count, 2)
-
-        # 이후 연속 호출 시 추가 로깅 없이 즉시 False 반환
-        for _ in range(10):
-            res_repeat = bithumb_provider.can_call_model_safety("gemini-3.5-flash-lite")
-            self.assertFalse(res_repeat)
-        self.assertEqual(mock_warning.call_count, 2)
+            self.assertFalse(provider.can_call_model_safety(model))
+            self.assertFalse(recovery_provider.can_call_model_safety(model))
+        mock_warning.assert_called_once()
 
 
 if __name__ == "__main__":

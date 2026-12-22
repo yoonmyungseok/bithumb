@@ -1,5 +1,9 @@
 # 변경 이력
 
+## 2026-12-22 업비트 Gemini 진입 차단 복구
+
+- 운영 봇에서 매수용 Flash-Lite 목록과 점검 JSON을 주문 루프 밖에서 재검증한다. 실패, 응답 스키마 불일치, 새 차단 추가, 저장 실패에는 차단을 유지한다.
+
 ## 2026-12-22 업비트 신규 BUY gemini-flash-lite-latest 최후(3순위) 폴백 정책 통일
 
 - `src/ai_provider.py`: `CONCRETE_TRADING_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")`를 명시하고, `_discover_models()`에서 구체 모델이 1개 이상 존재할 때만 `gemini-flash-lite-latest`를 최후(3순위) 폴백으로 허용하도록 통일했다(구체 모델 부재·`latest` 단독 시 기존 `required_model_unavailable` fail-closed 차단 유지). `3.5`/`3.1` 503 동시 발생 시 동일 사이클 내 즉시 `latest`로 폴백해 불필요한 BUY 차단을 방지한다.
