@@ -963,9 +963,8 @@ class QuantBacktester:
                 macro_defense = prior_btc_regime == "CRASH"
                 if is_swing_mode and macro_defense:
                     swing_start, swing_drop = 0.008, 0.004
-                be_trigger = 0.018 if major else StrategyPolicy.AUTO_BREAKEVEN_TRIGGER_PCT
-                buffer = (StrategyPolicy.SWING_MAJOR_BREAKEVEN_STOP_PCT if major
-                          else StrategyPolicy.SWING_BREAKEVEN_STOP_PCT)
+                be_trigger = StrategyPolicy.get_auto_breakeven_trigger_pct(is_swing_mode, major)
+                buffer = StrategyPolicy.get_breakeven_stop_pct(is_swing_mode, major, tp_stage=pos["tp_stage"])
                 if is_swing_mode and previous_peak >= pos["entry_price"] * (1.0 + be_trigger):
                     pos["active_stop"] = max(pos["active_stop"], pos["entry_price"] * (1.0 + buffer))
                 swing_trail = 0.0
@@ -1039,14 +1038,18 @@ class QuantBacktester:
                         cooldown_until[m] = i + int(StrategyPolicy.COOLDOWN_TP_SEC / 300.0)
                         positions.pop(m)
                         continue
+                    if is_swing_mode:
+                        be_after_tp = StrategyPolicy.get_breakeven_stop_pct(True, is_major_market(m), tp_stage=stage)
+                        pos["active_stop"] = max(
+                            pos["active_stop"],
+                            pos["entry_price"] * (1.0 + be_after_tp),
+                        )
+                        # 이번 봉의 익절 이후 새 보호선을 같은 봉의 저가에 소급하지 않는다.
+                        continue
                     pos["active_stop"] = max(
                         pos["active_stop"],
                         pos["entry_price"] * (1.0 + (2.0 * self.fee_rate) + StrategyPolicy.MIN_PROFIT_BUFFER_PCT),
                     )
-
-                    # 이번 봉의 익절 이후 새 보호선을 같은 봉의 저가에 소급하지 않는다.
-                    if is_swing_mode:
-                        continue
 
                 if not is_swing_mode and (
                     pos["partial_tp_done"] or cur_price >= pos["entry_price"] * (1.0 + StrategyPolicy.TRAILING_START_PCT)
@@ -1100,7 +1103,10 @@ class QuantBacktester:
                     if bars[i] is not None:
                         history = [c for c in bars[:i + 1] if c is not None]
                         trend_exit, _ = evaluate_swing_trend_exit(
-                            synthesize_4h_candles(history), last_marks[market],
+                            synthesize_4h_candles(history),
+                            last_marks[market],
+                            candles_1h=synthesize_4h_candles(history, hours=1),
+                            confirm_with_1h=True,
                         )
                         position["trend_exit_pending"] = trend_exit
             if btc_data_ready:
@@ -1139,7 +1145,7 @@ class QuantBacktester:
                             "market": m,
                             "atr": sig.get("atr", 0.0),
                             "btc_regime": curr_btc_regime,
-                            "score": float(sig.get("score", 0.0) or 0.0),
+                            "score": float(sig.get("alpha_score", sig.get("score", 0.0)) or 0.0),
                             "alloc_multiplier": sig.get("alloc_multiplier", 1.0),
                         })
                 pending_entries = next_candidates

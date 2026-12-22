@@ -139,14 +139,24 @@ class TestSwingMajorAndBreakeven(unittest.TestCase):
 
         entry_price = 5000.0
 
-        # +3.0% 상승: 메이저라면 익절이 나갔겠지만, 알트 스윙은 +8% 목표이므로 익절 안 나감 (대신 본전 스탑은 켜짐)
+        # +3.0% 상승: 알트 스윙은 +8% 목표이며 자동 본전 발동 기준도 +5.0%이므로 아직 익절·본전 스탑 모두 미발동
         action, peak, trigger, peak_pct, cur_pct = tracker.check_position(
             market=market,
             current_price=5150.0,
             avg_buy_price=entry_price,
         )
         self.assertEqual(action, "NONE")
+        self.assertFalse(tracker.is_breakeven_active(market))
+
+        # +5.0% 도달 시 자동 본전 스탑(+0.5% 락인) 활성화
+        action, peak, trigger, peak_pct, cur_pct = tracker.check_position(
+            market=market,
+            current_price=5250.0,
+            avg_buy_price=entry_price,
+        )
+        self.assertEqual(action, "NONE")
         self.assertTrue(tracker.is_breakeven_active(market))
+        self.assertEqual(StrategyPolicy.get_breakeven_stop_pct(True, False, tp_stage=0), 0.005)
 
         # +8.5% 도달 시에만 1차 익절
         action, peak, trigger, peak_pct, cur_pct = tracker.check_position(
@@ -155,6 +165,7 @@ class TestSwingMajorAndBreakeven(unittest.TestCase):
             avg_buy_price=entry_price,
         )
         self.assertEqual(action, "PARTIAL_TP_1")
+        self.assertEqual(StrategyPolicy.get_breakeven_stop_pct(True, False, tp_stage=1), 0.015)
 
 
 if __name__ == "__main__":

@@ -4,8 +4,36 @@ from __future__ import annotations
 
 import logging
 import hashlib
+import math
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
+
+_KST = timezone(timedelta(hours=9))
+
+
+def _parse_entry_timestamp(value: Any) -> float:
+    """epoch(초) 또는 ISO/KST 문자열을 안전하게 epoch(초)로 변환한다."""
+    if value is None or isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float)):
+        ts = float(value)
+        return ts if math.isfinite(ts) and ts > 0 else 0.0
+    text = str(value).strip()
+    if not text:
+        return 0.0
+    try:
+        numeric = float(text)
+        return numeric if math.isfinite(numeric) and numeric > 0 else 0.0
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_KST)
+        return float(dt.timestamp())
+    except ValueError:
+        return 0.0
 
 from order_safety.cooldown import CooldownManager
 from order_safety.fee_allocation import apply_confirmed_fill, confirmed_fill_delta
@@ -242,9 +270,21 @@ class OrderFillProcessor:
                         else:
                             self.trailing_tracker.set_entry_time(market)
                         # 주문 ACK/거절에는 전략 슬롯 상태를 남기지 않는다. 실제 첫 매수
-                        # 체결만 해당 포지션의 스윙/신규상장/단타 모드를 확정한다.
-                        entry_mode = str((order.get("entry_strategy_snapshot") or {}).get("strategy_mode") or "SCALP")
+                        # 체결만 해당 포지션의 스윙/신규상장/평균회귀/단타 모드를 확정한다.
+                        buy_snap = order.get("entry_strategy_snapshot") or {}
+                        entry_mode = str(buy_snap.get("strategy_mode") or "SCALP")
                         self.trailing_tracker.set_strategy_mode(market, entry_mode, **({"strict": True} if managed else {}))
+                        if entry_mode.upper() == "MEAN_REVERSION":
+                            update_dyn = getattr(self.trailing_tracker, "update_dynamic_exit", None)
+                            if callable(update_dyn):
+                                mr_sl = float(buy_snap.get("stop_loss") or 0.0)
+                                mr_tp = float(buy_snap.get("target_price") or 0.0)
+                                update_dyn(
+                                    market,
+                                    target_price=mr_tp if mr_tp > 0 else None,
+                                    stop_loss=mr_sl if mr_sl > 0 else None,
+                                    runner_mode=False,
+                                )
                     logger.info(
                     "🛒 [%s] 실제 매수 체결 확인: 증가분=%.6f, 체결단가=%.8f, 수수료=%.2f, 슬리피지=%+.1fbps",
                         market, fill_delta, effective_price, fee_delta, slippage_bps,
@@ -357,6 +397,12 @@ class OrderFillProcessor:
                             refined_exit_reason = "본전 방어"
                         else:
                             refined_exit_reason = "손절 방어"
+                    elif "MR_TP" in stored_upper:
+                        refined_exit_reason = "평균회귀 익절"
+                    elif "MR_TIME_STOP" in stored_upper:
+                        refined_exit_reason = "평균회귀 타임스탑익절" if pnl_krw > 0 else "평균회귀 타임스탑"
+                    elif "MR_STOP_LOSS" in stored_upper:
+                        refined_exit_reason = "평균회귀 본전방어" if pnl_krw >= 0 else "평균회귀 손절"
                     elif "SWING_TREND" in stored_upper or "스윙" in str(stored_exit_reason):
                         if pnl_krw > 0:
                             refined_exit_reason = "스윙 추세 익절"
@@ -411,6 +457,10 @@ class OrderFillProcessor:
                                 cooldown_exit_reason = "BREAKEVEN_PROFIT_STOP"
                             elif "AI_TIGHTENED" in stored_upper or "TIGHTENED_STOP" in stored_upper:
                                 cooldown_exit_reason = "AI_TIGHTENED_PROFIT"
+                            elif "MR_TP" in stored_upper or ("MR_TIME_STOP" in stored_upper):
+                                cooldown_exit_reason = "MR_PROFIT_EXIT"
+                            elif "MR_STOP_LOSS" in stored_upper:
+                                cooldown_exit_reason = "MR_BREAKEVEN_STOP"
                             elif "SWING_TREND" in stored_upper:
                                 cooldown_exit_reason = "SWING_TREND_PROFIT"
                             elif "TIME_STOP" in stored_upper or "타임스탑" in str(stored_exit_reason):
@@ -453,6 +503,46 @@ class OrderFillProcessor:
                             str(entry_snapshot.get("policy_mode") or "").strip(),
                         ]
                         strategy_tags = list(dict.fromkeys(t for t in raw_tags if t))
+                        # trailing_tracker.clear(market) 호출 전에 진입 시각과 청산 시점 BTC 레짐을 확보한다.
+                        entry_ts_val = 0.0
+                        if self.trailing_tracker:
+                            get_entry_time = getattr(self.trailing_tracker, "get_entry_time", None)
+                            if callable(get_entry_time):
+                                entry_ts_val = _parse_entry_timestamp(get_entry_time(market))
+                            if entry_ts_val <= 0:
+                                entry_times_map = getattr(self.trailing_tracker, "entry_times", None)
+                                if isinstance(entry_times_map, dict):
+                                    entry_ts_val = _parse_entry_timestamp(
+                                        entry_times_map.get(market) or entry_times_map.get(market.upper())
+                                    )
+                        if entry_ts_val <= 0 and entry_order:
+                            entry_ts_val = _parse_entry_timestamp(entry_order.get("filled_at"))
+                        if entry_ts_val <= 0 and entry_order:
+                            entry_ts_val = _parse_entry_timestamp(entry_order.get("created_at"))
+                        if entry_ts_val <= 0:
+                            entry_ts_val = _parse_entry_timestamp(entry_snapshot.get("entry_decision_at"))
+
+                        trade_memory_extras: dict[str, Any] = {}
+                        bars_held_val: int | None = None
+                        if 0 < entry_ts_val <= event_ts:
+                            elapsed_sec = event_ts - entry_ts_val
+                            trade_memory_extras["hold_duration_min"] = round(elapsed_sec / 60.0, 2)
+                            trade_memory_extras["entry_time"] = datetime.fromtimestamp(
+                                entry_ts_val, tz=_KST
+                            ).strftime("%Y-%m-%d %H:%M:%S")
+                            bars_held_val = max(0, int(elapsed_sec // 300))
+
+                        tracker_btc_regime = (
+                            str(getattr(self.trailing_tracker, "current_btc_regime", "") or "").strip()
+                            if self.trailing_tracker
+                            else ""
+                        )
+                        resolved_exit_btc_regime = (
+                            tracker_btc_regime
+                            if tracker_btc_regime and tracker_btc_regime.upper() != "UNKNOWN"
+                            else str(entry_snapshot.get("exit_btc_regime") or "UNKNOWN")
+                        )
+
                         self.trade_memory.record_completed_trade(
                             market=market,
                             side=refined_exit_reason,
@@ -478,8 +568,9 @@ class OrderFillProcessor:
                             btc_regime=entry_snapshot.get("entry_btc_regime", "UNKNOWN"),
                             alpha_score=entry_snapshot.get("alpha_score"),
                             indicators=entry_snapshot.get("indicators", {}),
+                            bars_held=bars_held_val,
                             entry_btc_regime=entry_snapshot.get("entry_btc_regime", "UNKNOWN"),
-                            exit_btc_regime=entry_snapshot.get("exit_btc_regime", "UNKNOWN"),
+                            exit_btc_regime=resolved_exit_btc_regime,
                             entry_reason=entry_snapshot.get("entry_reason", ""),
                             entry_decision_at=entry_snapshot.get("entry_decision_at", ""),
                             target_price=entry_snapshot.get("target_price"),
@@ -488,6 +579,7 @@ class OrderFillProcessor:
                             candidate_type=entry_snapshot.get("candidate_type", ""),
                             policy_mode=entry_snapshot.get("policy_mode", ""),
                             strategy_tags=strategy_tags,
+                            **trade_memory_extras,
                         )
                     logger.info(
                         "🎉 [%s] 실제 매도 체결 확인 (%s): 증가분=%.6f, 체결단가=%.2f, 손익=%+.0f원(%.2f%%), 슬리피지=%+.1fbps",

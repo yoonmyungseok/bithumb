@@ -34,6 +34,35 @@ class FakeExchangeAPI:
             {"market": "KRW-DOGE", "trade_price": 200.0, "signed_change_rate": 0.01, "acc_trade_price_24h": 10_000_000_000.0},
         ]
 
+    def get_candles(self, unit=240, count=25, market=""):
+        prices = {
+            "KRW-BTC": 100_000_000.0,
+            "KRW-ETH": 5_000_000.0,
+            "KRW-SOL": 200_000.0,
+            "KRW-DOGE": 200.0,
+        }
+        base = prices.get(market, 100.0)
+        return [{"trade_price": base * 0.99} for _ in range(count)]
+
+    def get_orderbooks(self, markets):
+        prices = {
+            "KRW-BTC": 100_000_000.0,
+            "KRW-ETH": 5_000_000.0,
+            "KRW-SOL": 200_000.0,
+            "KRW-DOGE": 200.0,
+        }
+        obs = []
+        for m in markets:
+            p = prices.get(m, 100.0)
+            size = 50_000_000.0 / p
+            obs.append({
+                "market": m,
+                "orderbook_units": [
+                    {"ask_price": p * 1.0005, "bid_price": p, "ask_size": size, "bid_size": size}
+                ],
+            })
+        return obs
+
 
 class TestSwingStrategy(unittest.TestCase):
     def setUp(self):

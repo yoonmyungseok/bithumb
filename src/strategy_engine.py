@@ -113,10 +113,85 @@ class StrategyPolicy:
     SWING_MAJOR_TRAILING_START_PCT: float = 0.025        # +2.5% 도달 시 트레일링 스탑 활성화
     SWING_MAJOR_TRAILING_DROP_PCT: float = 0.012         # 최고점 대비 1.2% 하락 시 시장가 청산
     SWING_MAJOR_BREAKEVEN_STOP_PCT: float = 0.005        # 메이저 본전 보장 스탑 (+0.5% 안전 마진)
+    SWING_MAJOR_AUTO_BREAKEVEN_TRIGGER_PCT: float = 0.018  # 메이저 스윙 자동 본전 발동 고점 (+1.8%)
 
-    # 1-3-2. 전 전략 공통 자동 본전 보장(Auto Break-Even) 파라미터
-    AUTO_BREAKEVEN_TRIGGER_PCT: float = 0.030            # 고점 수익률 +3.0% 도달 시 즉시 본전 보장 스탑 활성화
-    AUTO_BREAKEVEN_STOP_PCT: float = 0.003               # 자동 본전 스탑 시 최소 보장 마진 (+0.3%, 수수료 커버)
+    # 1-3-2. 전 전략 공통 및 알트 스윙 자동 본전 보장(Auto Break-Even)·실시간 급락 기준
+    AUTO_BREAKEVEN_TRIGGER_PCT: float = 0.030            # 단타 고점 수익률 +3.0% 도달 시 자동 본전 보장 스탑 활성화
+    AUTO_BREAKEVEN_STOP_PCT: float = 0.003               # 자동 본전 스탑 최소 보장 마진 (+0.3%, 수수료 커버)
+    SWING_ALT_AUTO_BREAKEVEN_TRIGGER_PCT: float = 0.050  # 알트 스윙 자동 본전 발동 고점 (+5.0%, +3.0% 조기 털림 방지)
+    SWING_ALT_AUTO_BREAKEVEN_STOP_PCT: float = 0.005     # 알트 스윙 1차 익절 전 자동 본전 마진 (+0.5%, 1차 익절 후 +1.5% 상향)
+    SWING_SEVERE_DROP_PCT: float = 0.070                 # 스윙 실시간 휩소 완충 우회 급락 임계치 (-7.0%, 기본 손절 -5.5%와 하드스탑 -8.0% 사이)
+    # 1-3-3. 지정가 미체결 재정정 허용 계획가 버퍼 (상한 불변식 유지, 최초 제출가는 entry_price 유지)
+    LIMIT_ORDER_CHASE_BUFFER_PCT: float = 0.0015         # 스윙/고확신 미체결 재정정 상한 버퍼 (최대 +0.15%)
+
+    # 1-3-4. BTC 1D EMA100 거시 레짐 스위치 및 1H 과매도 평균회귀(MEAN_REVERSION) 정책
+    MACRO_REGIME_SWITCH_ENABLED: bool = True             # BTC 1D EMA100 거시 레짐 스위치 (하락장 추세 스윙 차단)
+    MACRO_BTC_EMA_PERIOD: int = 100                      # 거시 추세 판정 일봉 확정 EMA 기간
+    MACRO_BTC_BULL_BUFFER_RATIO: float = 1.000           # 상승/회복장 판정 EMA 대비 버퍼 비율
+    MACRO_REGIME_BEAR_BLOCK_SWING: bool = True           # MACRO_BEAR/UNKNOWN 시 신규 추세 스윙 진입 차단
+    MR_ENABLED: bool = True                              # 하락장 1H 과매도 평균회귀 신호 평가·감사 기록 활성
+    MR_ENFORCEMENT_ENABLED: bool = False                 # 기본 관찰/Shadow 모드 (실주문은 거래소별 env로 명시 승인)
+    MR_RSI_MAX: float = 25.0                             # 1H 확정봉 Wilder RSI(14) 과매도 상한
+    MR_BB_Z_MAX: float = -2.0                            # 1H 확정봉 20봉 볼린저 z-score 상한 (상위 30개·200일 검증 반영)
+    MR_BTC_7D_MAX_ABS_CHANGE_PCT: float = 0.08           # 평균회귀 횡보장 필터 (|BTC 7일 변동률| <= 8.0%)
+    MR_REQUIRE_BULL_CANDLE: bool = True                  # 직전 1H 확정봉 양봉 반등 확인 필수
+    MR_ATR_SL_MULTIPLIER: float = 2.0                    # 1H Wilder ATR 손절 배수
+    MR_MIN_SL_PCT: float = 0.015                         # 평균회귀 최소 손절폭 (-1.5%)
+    MR_MAX_SL_PCT: float = 0.060                         # 평균회귀 최대 손절폭 (-6.0%)
+    MR_HARD_STOP_PCT: float = 0.065                      # 평균회귀 비상 하드스탑 (-6.5%)
+    MR_TP_R_MULTIPLE: float = 1.5                        # 목표 수익 R-배수 (OOS PF 안정 기준 1.5R)
+    MR_MAX_HOLD_SECONDS: int = 108000                    # 최대 보유 타임스탑 (30시간)
+    MR_MAX_ALLOC_PCT: float = 0.10                       # 소액 실주문 시 단일 종목 최대 비중 (10%)
+    MR_MAX_OPEN_POSITIONS: int = 2                       # 평균회귀 동시 보유 최대 종목 수
+    MR_COOLDOWN_SL_SEC: float = 43200.0                  # 평균회귀 손절 후 쿨다운 (12시간)
+    MR_COOLDOWN_TP_SEC: float = 21600.0                  # 평균회귀 익절 후 쿨다운 (6시간)
+    MR_ALLOW_MAJORS: bool = True                         # 메이저(BTC/ETH/SOL) 포함 허용
+
+    @classmethod
+    def _get_bool_env_flag(cls, setting: str, default: bool, exchange: str | None = None) -> bool:
+        """거래소별 우선 환경변수 불리언 플래그를 공통 해석한다."""
+        env_val = cls._get_new_listing_env_value(setting, exchange)
+        if env_val in ("true", "1", "yes", "y", "on", "enable", "enabled"):
+            return True
+        if env_val in ("false", "0", "no", "n", "off", "disable", "disabled"):
+            return False
+        return default
+
+    @classmethod
+    def is_macro_regime_switch_enabled(cls, exchange: str | None = None) -> bool:
+        """BTC 1D EMA100 거시 레짐 스위치 활성화 여부."""
+        return cls._get_bool_env_flag("MACRO_REGIME_SWITCH_ENABLED", cls.MACRO_REGIME_SWITCH_ENABLED, exchange)
+
+    @classmethod
+    def is_mr_enabled(cls, exchange: str | None = None) -> bool:
+        """1H 과매도 평균회귀 신호 평가 및 감사 기록 활성화 여부."""
+        return cls._get_bool_env_flag("MR_ENABLED", cls.MR_ENABLED, exchange)
+
+    @classmethod
+    def is_mr_enforcement_enabled(cls, exchange: str | None = None) -> bool:
+        """1H 과매도 평균회귀 소액 실주문 허용 여부(기본 False: 관찰/Shadow)."""
+        return cls._get_bool_env_flag("MR_ENFORCEMENT_ENABLED", cls.MR_ENFORCEMENT_ENABLED, exchange)
+
+    @classmethod
+    def get_auto_breakeven_trigger_pct(cls, is_swing: bool, is_major: bool) -> float:
+        """전략·종목군별 자동 본전 보장(Auto Break-Even) 발동 고점 수익률을 반환한다."""
+        if is_swing:
+            return (
+                cls.SWING_MAJOR_AUTO_BREAKEVEN_TRIGGER_PCT
+                if is_major
+                else cls.SWING_ALT_AUTO_BREAKEVEN_TRIGGER_PCT
+            )
+        return cls.AUTO_BREAKEVEN_TRIGGER_PCT
+
+    @classmethod
+    def get_breakeven_stop_pct(cls, is_swing: bool, is_major: bool, tp_stage: int = 0) -> float:
+        """전략·종목군·분할익절 단계별 본전 보장 스탑 마진을 반환한다."""
+        if is_swing:
+            if is_major:
+                return cls.SWING_MAJOR_BREAKEVEN_STOP_PCT
+            # 알트 스윙은 1차 분할익절(+8.0%) 체결 후에만 +1.5% 수익 보존선으로 상향한다.
+            return cls.SWING_BREAKEVEN_STOP_PCT if tp_stage >= 1 else cls.SWING_ALT_AUTO_BREAKEVEN_STOP_PCT
+        return cls.BREAKEVEN_STOP_PCT
 
     # 1-4. 신규 상장 단타(NEW_LISTING) 전용 파라미터 — 4H/1H 이력 부족 시 소액 단타 경로
     # 기본값은 후보 분석·감사만 수행하는 관찰 모드다. 실주문은 거래소별 명시 설정이 있어야 한다.
@@ -805,6 +880,268 @@ def calculate_position_stop(avg_price: float, is_swing: bool, is_new_listing: bo
     return avg_price * (1.0 - pct)
 
 
+def _round_indicator_value(value: float, reference_price: float | None = None) -> float:
+    """저가 알트코인의 MACD·ATR·VWAP·BB 값이 소수 둘째 자리 반올림으로 0.0으로 소실되지 않도록 적응형 반올림한다."""
+    ref = abs(reference_price) if (reference_price is not None and reference_price != 0) else abs(value)
+    if ref >= 100.0:
+        return round(value, 2)
+    if ref >= 1.0:
+        return round(value, 4)
+    if ref >= 0.01:
+        return round(value, 6)
+    return round(value, 8)
+
+
+def calculate_planned_entry_price_cap(
+    entry_price: float,
+    current_price: float,
+    orderbook: dict[str, Any] | None = None,
+    *,
+    is_swing: bool = False,
+    is_high_conviction: bool = False,
+    buffer_pct: float | None = None,
+) -> float:
+    """
+    지정가 주문 제출 및 재정정에 공통 적용할 계획 진입가 상한(planned_entry_price)을 계산한다.
+    - 최초 지정가 제출가(order_price)는 눌림목 entry_price를 유지한다.
+    - 스윙 또는 고확신(alpha >= 65, MOMENTUM_BREAKOUT, NEW_LISTING)이고 호가 스프레드가 0.50% 이내일 때만
+      최대 LIMIT_ORDER_CHASE_BUFFER_PCT(+0.15%) 이내의 재정정 허용 상한을 부여한다.
+    """
+    if entry_price <= 0:
+        return entry_price
+    if not (is_swing or is_high_conviction) or current_price <= 0:
+        return entry_price
+    if orderbook:
+        units = orderbook.get("orderbook_units") or []
+        if units:
+            best_ask = float(units[0].get("ask_price", 0.0) or 0.0)
+            best_bid = float(units[0].get("bid_price", 0.0) or 0.0)
+            if best_ask <= 0 or best_bid <= 0 or ((best_ask - best_bid) / best_bid) > 0.0050:
+                return entry_price
+    eff_buffer = (
+        float(buffer_pct)
+        if buffer_pct is not None
+        else float(getattr(StrategyPolicy, "LIMIT_ORDER_CHASE_BUFFER_PCT", 0.0015))
+    )
+    if eff_buffer <= 0:
+        return entry_price
+    capped = min(entry_price * (1.0 + eff_buffer), current_price * (1.0 + eff_buffer))
+    return max(entry_price, capped)
+
+
+def calculate_rsi_wilder(prices: list[float], period: int = 14) -> float:
+    """Wilder RMA 기반 표준 RSI를 계산한다 (prices는 최신순 index 0 = 최신)."""
+    if not prices or len(prices) < period + 1:
+        return 50.0
+    chrono = [float(p) for p in reversed(prices)]
+    gains = [max(0.0, chrono[i] - chrono[i - 1]) for i in range(1, len(chrono))]
+    losses = [max(0.0, chrono[i - 1] - chrono[i]) for i in range(1, len(chrono))]
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for g, loss_v in zip(gains[period:], losses[period:]):
+        avg_gain = (avg_gain * (period - 1) + g) / period
+        avg_loss = (avg_loss * (period - 1) + loss_v) / period
+    if avg_loss <= 0:
+        return 100.0 if avg_gain > 0 else 50.0
+    rs = avg_gain / avg_loss
+    return round(100.0 - (100.0 / (1.0 + rs)), 2)
+
+
+def classify_btc_macro_regime(
+    candles_1d: list[dict[str, Any]],
+    period: int | None = None,
+    buffer_ratio: float | None = None,
+) -> dict[str, Any]:
+    """
+    BTC 일봉 확정봉 EMA100 기반 거시 레짐 판정 (SSOT).
+    - 진행 중인 당일 일봉을 제외(`select_completed_candles`)해 재페인트·위상차 휩소를 차단한다.
+    - 확정봉이 period 미만이면 Fail-Closed(`MACRO_UNKNOWN`, `allow_trend_swing=False`)를 반환한다.
+    """
+    ema_period = int(period if period is not None else StrategyPolicy.MACRO_BTC_EMA_PERIOD)
+    buf = float(buffer_ratio if buffer_ratio is not None else StrategyPolicy.MACRO_BTC_BULL_BUFFER_RATIO)
+    completed = select_completed_candles(candles_1d or [], minimum_count=ema_period)
+    if not completed:
+        return {
+            "macro_regime": "MACRO_UNKNOWN",
+            "btc_close": 0.0,
+            "ema100": 0.0,
+            "gap_pct": 0.0,
+            "allow_trend_swing": False,
+            "reason": f"BTC 일봉 확정봉 부족(<{ema_period}일, Fail-Closed 추세 스윙 차단)",
+        }
+    closes = [float(c.get("trade_price", 0.0) or 0.0) for c in completed]
+    btc_close = closes[0]
+    ema_val = calculate_ema(closes, ema_period)
+    if btc_close <= 0 or ema_val <= 0:
+        return {
+            "macro_regime": "MACRO_UNKNOWN",
+            "btc_close": 0.0,
+            "ema100": 0.0,
+            "gap_pct": 0.0,
+            "allow_trend_swing": False,
+            "reason": "BTC 일봉 가격 이상(Fail-Closed 추세 스윙 차단)",
+        }
+    gap_pct = (btc_close - ema_val) / ema_val * 100.0
+    btc_7d_change_pct: float | None = None
+    if len(closes) >= 8 and closes[7] > 0:
+        btc_7d_change_pct = round((closes[0] / closes[7]) - 1.0, 6)
+    is_bull = btc_close >= ema_val * buf
+    macro_regime = "MACRO_BULL" if is_bull else "MACRO_BEAR"
+    return {
+        "macro_regime": macro_regime,
+        "btc_close": _round_indicator_value(btc_close, btc_close),
+        "ema100": _round_indicator_value(ema_val, ema_val),
+        "gap_pct": round(gap_pct, 2),
+        "btc_7d_change_pct": btc_7d_change_pct,
+        "allow_trend_swing": is_bull,
+        "reason": (
+            f"BTC 일봉 확정 종가 {btc_close:,.0f}원 "
+            f"{'>=' if is_bull else '<'} 1D EMA{ema_period} {ema_val:,.0f}원 ({gap_pct:+.2f}%)"
+        ),
+    }
+
+
+def _calculate_wilder_atr_1h(completed_1h: list[dict[str, Any]], period: int = 14) -> float:
+    """최신순 1H 확정봉 기준 Wilder RMA ATR을 계산한다."""
+    if not completed_1h or len(completed_1h) < period + 1:
+        return 0.0
+    chrono = list(reversed(completed_1h))
+    trs = [float(chrono[0].get("high_price", 0.0) or 0.0) - float(chrono[0].get("low_price", 0.0) or 0.0)]
+    for i in range(1, len(chrono)):
+        h = float(chrono[i].get("high_price", 0.0) or 0.0)
+        lo = float(chrono[i].get("low_price", 0.0) or 0.0)
+        pc = float(chrono[i - 1].get("trade_price", 0.0) or 0.0)
+        trs.append(max(h - lo, abs(h - pc), abs(lo - pc)))
+    atr_val = sum(trs[1 : period + 1]) / period
+    for tr in trs[period + 1 :]:
+        atr_val = (atr_val * (period - 1) + tr) / period
+    return atr_val
+
+
+def mean_reversion_signal_1h(
+    candles_1h: list[dict[str, Any]],
+    orderbook: dict[str, Any] | None = None,
+    market: str = "",
+    *,
+    current_price: float = 0.0,
+    is_btc_crashing: bool = False,
+    is_macro_shock: bool = False,
+    btc_7d_change_pct: float | None = None,
+) -> dict[str, Any]:
+    """
+    하락장(MACRO_BEAR) 관찰용 1H 과매도 평균회귀(MEAN_REVERSION) 진입 신호 판정.
+    - 확정 1H 봉만 사용: Wilder RSI(14) <= 25, BB(20) z-score <= -2.0, 확정 양봉 반등
+    - 횡보장 필터: btc_7d_change_pct 제공 시 |BTC 7d| <= 8.0% 충족 필수
+    - 동적 손절: clamp(2.0 * ATR_1H, 1.5%, 6.0%), 목표가: entry + 1.5R
+    - BTC CRASH / 매크로 쇼크 / 호가 매도벽 / 0 이하 가격은 Fail-Closed 차단
+    """
+    base_fail = {
+        "allow_buy": False,
+        "entry_type": "MEAN_REVERSION",
+        "entry_price": 0.0,
+        "stop_loss": 0.0,
+        "target_price": 0.0,
+        "rsi_wilder": 50.0,
+        "bb_z": 0.0,
+        "atr_1h": 0.0,
+        "sl_pct": 0.0,
+        "btc_7d_change_pct": btc_7d_change_pct,
+        "reason": "",
+    }
+    if is_btc_crashing or is_macro_shock:
+        base_fail["reason"] = "BTC 급락/매크로 쇼크 중 평균회귀 진입 차단"
+        return base_fail
+    if btc_7d_change_pct is not None and abs(float(btc_7d_change_pct)) > StrategyPolicy.MR_BTC_7D_MAX_ABS_CHANGE_PCT:
+        base_fail["reason"] = (
+            f"평균회귀 비횡보 추세장 차단 (|BTC 7d| {abs(float(btc_7d_change_pct))*100:.2f}% "
+            f"> {StrategyPolicy.MR_BTC_7D_MAX_ABS_CHANGE_PCT*100:.1f}%)"
+        )
+        return base_fail
+    if market and (not StrategyPolicy.MR_ALLOW_MAJORS) and is_major_market(market):
+        base_fail["reason"] = "메이저 평균회귀 비활성화"
+        return base_fail
+
+    completed = select_completed_candles(candles_1h or [], minimum_count=25)
+    if not completed:
+        base_fail["reason"] = "1H 확정봉 부족(<25개) 평균회귀 보류"
+        return base_fail
+
+    closes = [float(c.get("trade_price", 0.0) or 0.0) for c in completed]
+    last_bar = completed[0]
+    last_close = closes[0]
+    last_open = float(last_bar.get("opening_price", last_close) or last_close)
+    entry_p = float(current_price) if current_price > 0 else last_close
+    if entry_p <= 0 or last_close <= 0:
+        base_fail["reason"] = "가격 오류 평균회귀 차단"
+        return base_fail
+
+    # 호가 매도벽 검증 (약세장 기준 적용)
+    if orderbook:
+        total_ask = float(orderbook.get("total_ask_size", 0.0) or 0.0)
+        total_bid = float(orderbook.get("total_bid_size", 0.0) or 0.0)
+        if total_ask > 0:
+            ob_ratio = total_bid / total_ask
+            min_ob = StrategyPolicy.get_min_orderbook_ratio("RISK_OFF")
+            if ob_ratio < min_ob:
+                base_fail["reason"] = f"평균회귀 호가 매도벽 우세 차단 ({ob_ratio:.2f} < {min_ob:.2f})"
+                return base_fail
+
+    rsi_w = calculate_rsi_wilder(closes, 14)
+    subset20 = closes[:20]
+    mean20 = sum(subset20) / 20.0
+    var20 = sum((x - mean20) ** 2 for x in subset20) / 20.0
+    std20 = math.sqrt(var20)
+    bb_z = ((last_close - mean20) / std20) if std20 > 0 else 0.0
+    is_bull_bar = last_close > last_open
+    atr_1h = _calculate_wilder_atr_1h(completed, 14)
+
+    base_fail["rsi_wilder"] = rsi_w
+    base_fail["bb_z"] = round(bb_z, 3)
+    base_fail["atr_1h"] = _round_indicator_value(atr_1h, entry_p)
+
+    if rsi_w > StrategyPolicy.MR_RSI_MAX:
+        base_fail["reason"] = f"1H Wilder RSI 과매도 미달 ({rsi_w:.1f} > {StrategyPolicy.MR_RSI_MAX:.1f})"
+        return base_fail
+    if bb_z > StrategyPolicy.MR_BB_Z_MAX:
+        base_fail["reason"] = f"1H BB z-score 과매도 미달 ({bb_z:.2f} > {StrategyPolicy.MR_BB_Z_MAX:.2f})"
+        return base_fail
+    if StrategyPolicy.MR_REQUIRE_BULL_CANDLE and not is_bull_bar:
+        base_fail["reason"] = "직전 1H 확정봉 양봉 반등 미확인"
+        return base_fail
+    if atr_1h <= 0:
+        base_fail["reason"] = "1H ATR 산출 불가 평균회귀 차단"
+        return base_fail
+
+    raw_sl_pct = (StrategyPolicy.MR_ATR_SL_MULTIPLIER * atr_1h) / entry_p
+    sl_pct = max(StrategyPolicy.MR_MIN_SL_PCT, min(StrategyPolicy.MR_MAX_SL_PCT, raw_sl_pct))
+    sl_dist = entry_p * sl_pct
+    stop_loss = _round_indicator_value(entry_p - sl_dist, entry_p)
+    target_price = _round_indicator_value(entry_p + (StrategyPolicy.MR_TP_R_MULTIPLE * sl_dist), entry_p)
+    return {
+        "allow_buy": True,
+        "entry_type": "MEAN_REVERSION",
+        "entry_price": _round_indicator_value(entry_p, entry_p),
+        "stop_loss": stop_loss,
+        "target_price": target_price,
+        "rsi_wilder": rsi_w,
+        "bb_z": round(bb_z, 3),
+        "atr_1h": _round_indicator_value(atr_1h, entry_p),
+        "sl_pct": round(sl_pct, 4),
+        "reason": (
+            f"1H 과매도 평균회귀 통과 (RSI={rsi_w:.1f}, BB_Z={bb_z:.2f}, 양봉확정, "
+            f"SL=-{sl_pct*100:.2f}%, TP={StrategyPolicy.MR_TP_R_MULTIPLE:.1f}R)"
+        ),
+    }
+
+
+def calculate_realtime_severe_drop_threshold(is_swing: bool, is_bull_regime: bool) -> float:
+    """실시간 틱 휩소 완충(3초/5틱)을 즉시 우회하는 급락 임계 비율을 반환한다."""
+    if is_swing:
+        # 스윙 기본 손절(-5.5%) 구간에서 3초/5틱 휩소 검증이 작동하도록 기본 손절선보다 깊게 설정한다.
+        return 1.0 - StrategyPolicy.SWING_SEVERE_DROP_PCT
+    return 0.950 if is_bull_regime else 0.975
+
+
 def get_alpha_buy_threshold(btc_regime: str = "NORMAL", is_night: bool | None = None) -> int:
     """BTC 레짐과 심야 여부에 따른 신규 진입 알파 기준을 단일 기준으로 반환한다."""
     regime_upper = str(btc_regime or "NORMAL").upper()
@@ -1190,10 +1527,11 @@ def calculate_bollinger_bands(prices: list[float], period: int = 20, num_std: fl
     width_pct = ((upper - lower) / middle) * 100.0 if middle > 0 else 0.0
     pct_b = (prices[0] - lower) / (upper - lower) if (upper - lower) > 0 else 0.5
 
+    ref_p = prices[0] if prices else middle
     return {
-        "upper": round(upper, 2),
-        "middle": round(middle, 2),
-        "lower": round(lower, 2),
+        "upper": _round_indicator_value(upper, ref_p),
+        "middle": _round_indicator_value(middle, ref_p),
+        "lower": _round_indicator_value(lower, ref_p),
         "width_pct": round(width_pct, 2),
         "pct_b": round(pct_b, 2),
     }
@@ -1259,10 +1597,11 @@ def calculate_macd(prices: list[float], fast: int = 12, slow: int = 26, signal: 
 
     trend = "BULLISH" if macd_line > signal_line and macd_line > 0 else ("BEARISH" if macd_line < signal_line and macd_line < 0 else "NEUTRAL")
 
+    ref_p = prices[0] if prices else 0.0
     return {
-        "macd": round(macd_line, 2),
-        "signal": round(signal_line, 2),
-        "hist": round(hist, 2),
+        "macd": _round_indicator_value(macd_line, ref_p),
+        "signal": _round_indicator_value(signal_line, ref_p),
+        "hist": _round_indicator_value(hist, ref_p),
         "trend": trend,
     }
 
@@ -1284,7 +1623,10 @@ def calculate_atr(candles: list[dict[str, Any]], period: int = 14) -> dict[str, 
     current_price = float(candles[0].get("trade_price", 1.0))
     atr_pct = (atr_val / current_price * 100.0) if current_price > 0 else 2.0
 
-    return {"atr": round(atr_val, 2), "atr_pct": round(atr_pct, 2)}
+    return {
+        "atr": _round_indicator_value(atr_val, current_price),
+        "atr_pct": round(atr_pct, 4),
+    }
 
 
 def atr(candles: list[dict[str, Any]], period: int = 14) -> float:
@@ -1299,7 +1641,7 @@ def calculate_chandelier_exit(candles: list[dict[str, Any]], period: int = 14, m
     subset = candles[:min(len(candles), period)]
     highest_high = max(float(c.get("high_price", 0.0)) for c in subset)
     atr_val = atr(candles, period=period)
-    return round(highest_high - (multiplier * atr_val), 2)
+    return _round_indicator_value(highest_high - (multiplier * atr_val), highest_high)
 
 
 def classify_btc_regime(
@@ -1470,7 +1812,7 @@ def calculate_vwap(candles: list[dict[str, Any]]) -> dict[str, Any]:
     is_above = current_price >= (vwap_val * 0.998)
 
     return {
-        "vwap": round(vwap_val, 2),
+        "vwap": _round_indicator_value(vwap_val, current_price),
         "disparity_pct": round(disparity_pct, 2),
         "is_above": is_above,
     }
@@ -1515,10 +1857,11 @@ def calculate_macd_acceleration(
     else:
         state = "BEARISH"
 
+    ref_p = prices[0] if prices else 0.0
     return {
-        "macd": round(macd_series[-1], 2),
-        "signal": round(signal_series[-1], 2),
-        "hist": round(hist_now, 2),
+        "macd": _round_indicator_value(macd_series[-1], ref_p),
+        "signal": _round_indicator_value(signal_series[-1], ref_p),
+        "hist": _round_indicator_value(hist_now, ref_p),
         "slope": round(slope, 8),
         "is_accelerating": is_accelerating,
         "momentum_state": state,
@@ -1660,6 +2003,9 @@ def calculate_composite_alpha_score(
 
     allow_buy = (total_score >= buy_threshold) and (regime_upper not in ("CRASH", "BEAR_VOLATILE")) and risk_off_macd_gate
 
+    # 8. 비메이저 알트 극저변동성(hard_gate_atr) 판정을 위해 ATR/ATR%를 breakdown에 함께 기록한다.
+    atr_data = calculate_atr(candles, 14)
+
     breakdown = {
         "mtf_score": score_mtf,
         "mtf_reason": mtf_reason,
@@ -1676,6 +2022,8 @@ def calculate_composite_alpha_score(
         "orderbook_raw_ratio": round(raw_ratio, 6),
         "orderbook_smoothed_ratio": round(smoothed_ratio, 6),
         "orderbook_sample_count": orderbook_sample_count,
+        "atr": atr_data["atr"],
+        "atr_pct": atr_data["atr_pct"],
         "is_night": night_active,
     }
 
@@ -2719,13 +3067,16 @@ def evaluate_swing_trend_exit(
     candles_4h: list[dict[str, Any]],
     current_price: float,
     buffer_ratio: float = StrategyPolicy.SWING_TREND_EXIT_BUFFER_RATIO,
+    candles_1h: list[dict[str, Any]] | None = None,
+    confirm_with_1h: bool = False,
 ) -> tuple[bool, str]:
     """
     스윙 포지션의 추세 지지선 이탈 기반 청산 (Trend-Stop) 판정
-    - 4시간봉 확정 캔들의 EMA20 대비 buffer_ratio(기본 0.985, -1.5% 하회) 이탈 시 청산
-    - 업비트 4시간봉(240분봉) 마감 주기:
-      * 01:00, 05:00, 09:00, 13:00, 17:00, 21:00 KST
-      * 확정봉 기준(`select_completed_candles`)으로만 연산하므로 안정적으로 보호됨
+    - 1순위: 직전 4H 확정봉 종가가 4H EMA20 * buffer_ratio(기본 0.985) 미만이면 즉시 청산
+    - 2순위: 4H 확정봉 종가는 지지 중이나 실시간 가격이 이탈한 경우, confirm_with_1h=True이고
+      1H 확정봉 20개 이상이 확보되면 직전 1H 확정봉 종가 < 1H EMA20 동시 확인 시에만 청산
+    - confirm_with_1h=False 또는 1H 확정봉 미제공 시 기존 실시간 이탈 판정을 유지해 하위 호환 보장
+    - 업비트 4시간봉(240분봉) 마감 주기: 01:00, 05:00, 09:00, 13:00, 17:00, 21:00 KST
     - 캔들 부족 시 관망 (Fail-Safe)
     """
     if current_price <= 0:
@@ -2738,9 +3089,35 @@ def evaluate_swing_trend_exit(
     prices = [float(c.get("trade_price", 0.0)) for c in completed]
     ema20 = calculate_ema(prices, 20)
     threshold = ema20 * buffer_ratio
+    last_4h_close = prices[0]
+
+    if 0 < last_4h_close < threshold:
+        drop_pct = (last_4h_close - ema20) / ema20 * 100.0
+        return (
+            True,
+            f"스윙 추세 이탈 청산(4H 확정 종가): 직전 4H 종가 {last_4h_close:,.2f}원 < 4H EMA20 {ema20:,.2f}원의 {buffer_ratio*100:.1f}% ({drop_pct:+.2f}%)",
+        )
 
     if current_price < threshold:
         drop_pct = (current_price - ema20) / ema20 * 100.0
+        if confirm_with_1h and candles_1h:
+            completed_1h = select_completed_candles(candles_1h, 20)
+            if completed_1h:
+                prices_1h = [float(c.get("trade_price", 0.0)) for c in completed_1h]
+                ema20_1h = calculate_ema(prices_1h, 20)
+                last_1h_close = prices_1h[0]
+                if 0 < last_1h_close < ema20_1h:
+                    gap_1h_pct = (last_1h_close - ema20_1h) / ema20_1h * 100.0
+                    return (
+                        True,
+                        f"스윙 추세 이탈 청산(4H 장중+1H 확정 이탈): 현재가 {current_price:,.2f}원 < 4H EMA20 {ema20:,.2f}원의 {buffer_ratio*100:.1f}% ({drop_pct:+.2f}%), "
+                        f"1H 종가 {last_1h_close:,.2f}원 < 1H EMA20 {ema20_1h:,.2f}원 ({gap_1h_pct:+.2f}%)",
+                    )
+                return (
+                    False,
+                    f"스윙 추세 장중 이탈 보류(1H 확정 지지 유지): 현재가 {current_price:,.2f}원 < 4H EMA20 {ema20:,.2f}원의 {buffer_ratio*100:.1f}% ({drop_pct:+.2f}%), "
+                    f"1H 종가 {last_1h_close:,.2f}원 >= 1H EMA20 {ema20_1h:,.2f}원",
+                )
         return True, f"스윙 추세 이탈 청산: 현재가 {current_price:,.2f}원 < 4H EMA20 {ema20:,.2f}원의 {buffer_ratio*100:.1f}% ({drop_pct:+.2f}%)"
 
     return False, f"스윙 추세 양호: 현재가 {current_price:,.2f}원 >= 4H EMA20 {ema20:,.2f}원 지지"

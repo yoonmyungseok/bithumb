@@ -30,6 +30,7 @@ from runtime_config import get_exchange_env_setting, load_runtime_risk_settings
 from strategy_engine import (
     StrategyPolicy,
     calculate_ema,
+    calculate_planned_entry_price_cap,
     calculate_relative_strength,
     calculate_vwap,
     classify_listing_maturity,
@@ -43,6 +44,7 @@ from strategy_engine import (
     is_new_listing_eligible,
     is_night_session,
     is_rs_leader,
+    mean_reversion_signal_1h,
     recovery_rebound_signal,
     select_completed_candles,
     should_block_for_minimum_candles,
@@ -247,6 +249,8 @@ class MarketEntryInputs:
     btc_candles_5m: list[dict[str, Any]] | None = None
     # 병행 평가 연구용 감사 기록에서 AI 예산 소진을 명시적으로 판별하기 위한 선택적 잔여 예산.
     ai_budget_remaining: int | None = None
+    # BTC 1D EMA100 거시 추세 레짐 판정 결과(하락장 추세 스윙 차단 및 1H 평균회귀 스위치용).
+    macro_regime_state: dict[str, Any] | None = None
 
 
 @dataclass
@@ -362,6 +366,8 @@ class CyclePrefixResult:
     bot_state_badge: str = field(default="")
     is_extreme_fear: bool = False
     btc_candles_5m: list[dict[str, Any]] = field(default_factory=list)
+    # 사이클 prefix에서 판정한 BTC 1D EMA100 거시 레짐 상태를 시장 루프로 전달한다.
+    macro_regime_state: dict[str, Any] | None = None
 
 
 def validate_emergency_exit_safety(
@@ -679,6 +685,22 @@ class TradingCycleEngine:
         if hasattr(ctx.risk_guard, "set_current_regime"):
             ctx.risk_guard.set_current_regime(btc_regime)
         ctx.trailing_tracker.set_macro_defensive_mode(is_btc_crashing)
+        # BTC 1D EMA100 거시 추세 레짐 판정 (사이클당 1회, 1H 일봉 캐시 활용)
+        macro_state: dict[str, Any] | None = None
+        if hasattr(ctx.orchestrator, "classify_macro_trend_regime"):
+            macro_state = ctx.orchestrator.classify_macro_trend_regime(exchange)
+            prev_macro = getattr(self, "_macro_regime_state", None)
+            self._macro_regime_state = macro_state
+            if (
+                not isinstance(prev_macro, dict)
+                or prev_macro.get("macro_regime") != macro_state.get("macro_regime")
+            ):
+                logger.info(
+                    "🌐 [거시 레짐 스위치] %s | 추세 스윙 허용=%s | %s",
+                    macro_state.get("macro_regime"),
+                    macro_state.get("allow_trend_swing"),
+                    macro_state.get("reason"),
+                )
         if is_btc_crashing:
             logger.warning(
                 f"⚠️ [{profile.btc_crash_label}] 레짐: {btc_regime} ({btc_status_msg}) "
@@ -740,6 +762,7 @@ class TradingCycleEngine:
             analyzer=screener_analyzer,
             on_screened_candidates=capture_screened_candidates,
             metrics=market_selection_metrics,
+            macro_regime_state=macro_state,
         )
         selection_total = time.monotonic() - selection_started_at
         timings["마켓선정"] = selection_total
@@ -887,6 +910,7 @@ class TradingCycleEngine:
             audit_decision=audit_decision,
             bot_state_badge=bot_state_badge,
             is_extreme_fear=is_extreme_fear,
+            macro_regime_state=macro_state,
         )
 
     def _is_bot_managed_position(self, market: str) -> bool:
@@ -967,6 +991,55 @@ class TradingCycleEngine:
         action_type, peak_p, _trigger_p, peak_profit_pct, realized_profit_pct = (
             ctx.trailing_tracker.check_position(market, current_price, avg_buy_price)
         )
+
+        # MEAN_REVERSION 전용 전량 익절(1.5R 목표가 도달)
+        if action_type == "MR_TP" and ctx.trailing_tracker.acquire_exit_lock(market):
+            try:
+                logger.info(
+                    f"🎯 [{korean_name} / {market} 평균회귀 목표 익절(MR_TP)] "
+                    f"현재가 {current_price:,.2f}원(+{realized_profit_pct:.2f}%). 전량 시장가 익절!"
+                )
+                ctx.cancel_bot_open_orders(exchange, market)
+                ctx.order_executor.submit(
+                    exchange,
+                    market=market,
+                    side="ask",
+                    volume=coin_available,
+                    ord_type="market",
+                    position_id=market,
+                    exit_reason="MR_TP",
+                    avg_buy_price=avg_buy_price,
+                )
+                return True
+            finally:
+                ctx.trailing_tracker.release_exit_lock(market)
+
+        # MEAN_REVERSION 전용 30시간 타임스탑 (4H 추세 이탈·단타 타임스탑과 분리, Mock truthy 오판 방지 `is True`)
+        is_mr_pos = getattr(ctx.trailing_tracker, "is_mean_reversion_position", lambda m: False)(market) is True
+        if is_mr_pos:
+            if coin_value >= min_order_krw and avg_buy_price > 0 and not has_active_exit:
+                mr_hold_sec = time.time() - entry_ts
+                if mr_hold_sec >= StrategyPolicy.MR_MAX_HOLD_SECONDS and ctx.trailing_tracker.acquire_exit_lock(market):
+                    try:
+                        logger.info(
+                            f"⏱️ [{korean_name} / {market} 평균회귀 타임스탑(MR_TIME_STOP)] "
+                            f"보유 {mr_hold_sec / 3600.0:.1f}h >= {StrategyPolicy.MR_MAX_HOLD_SECONDS / 3600.0:.1f}h. 전량 청산!"
+                        )
+                        ctx.cancel_bot_open_orders(exchange, market)
+                        ctx.order_executor.submit(
+                            exchange,
+                            market=market,
+                            side="ask",
+                            volume=coin_available,
+                            ord_type="market",
+                            position_id=market,
+                            exit_reason="MR_TIME_STOP",
+                            avg_buy_price=avg_buy_price,
+                        )
+                        return True
+                    finally:
+                        ctx.trailing_tracker.release_exit_lock(market)
+            return False
 
         if action_type in ("PARTIAL_TP", "PARTIAL_TP_1", "PARTIAL_TP_2"):
             is_stage2 = action_type == "PARTIAL_TP_2"
@@ -1229,7 +1302,12 @@ class TradingCycleEngine:
                 is_trend_exit = True
                 trend_reason = "4H 데이터 불능이 12시간 지속되어 무기한 보유 방지 보호 청산"
             else:
-                is_trend_exit, trend_reason = evaluate_swing_trend_exit(candles_4h or [], current_price)
+                is_trend_exit, trend_reason = evaluate_swing_trend_exit(
+                    candles_4h or [],
+                    current_price,
+                    candles_1h=market_inputs.candles_1h,
+                    confirm_with_1h=True,
+                )
             if not is_trend_exit:
                 return False  # 스윙 추세 지지 중이므로 홀딩 유지
 
@@ -1506,6 +1584,104 @@ class TradingCycleEngine:
                 )
                 return EntryGatingResult(should_continue=True)
 
+        # BTC 1D EMA100 거시 레짐 스위치 (하락장 신규 추세 스윙 차단 + 1H 과매도 평균회귀 관찰/소액 모드)
+        is_holding_for_macro = coin_value >= min_order_krw and avg_buy_price > 0
+        macro_state = market_inputs.macro_regime_state
+        if macro_state is None:
+            macro_state = getattr(self, "_macro_regime_state", None)
+        macro_switch_on = StrategyPolicy.is_macro_regime_switch_enabled(entry_profile.signal_exchange)
+        if (
+            macro_switch_on
+            and isinstance(macro_state, dict)
+            and not bool(macro_state.get("allow_trend_swing", True))
+            and not is_holding_for_macro
+        ):
+            macro_reason = str(macro_state.get("reason") or "BTC 일봉 하락 레짐")
+            mr_enabled = StrategyPolicy.is_mr_enabled(entry_profile.signal_exchange)
+            if mr_enabled and candles_1h:
+                is_shock_now, _, _ = StrategyPolicy.is_macro_shock_active(self.exchange_scope)
+                mr_sig = mean_reversion_signal_1h(
+                    candles_1h=candles_1h,
+                    orderbook=orderbook,
+                    market=market,
+                    current_price=current_price,
+                    is_btc_crashing=is_btc_crashing,
+                    is_macro_shock=is_shock_now,
+                    btc_7d_change_pct=macro_state.get("btc_7d_change_pct"),
+                )
+                if mr_sig.get("allow_buy"):
+                    mr_payload = {
+                        "btc_regime": btc_regime,
+                        "macro_regime": macro_state.get("macro_regime"),
+                        "btc_1d_close": macro_state.get("btc_close"),
+                        "btc_1d_ema100": macro_state.get("ema100"),
+                        "current_price": current_price,
+                        "mr_signal": mr_sig,
+                    }
+                    mr_enforce = StrategyPolicy.is_mr_enforcement_enabled(entry_profile.signal_exchange)
+                    get_mr_mkts = getattr(ctx.trailing_tracker, "get_mean_reversion_markets", None)
+                    open_mr_count = len(get_mr_mkts()) if callable(get_mr_mkts) else 0
+                    if not mr_enforce:
+                        logger.info("🧪 [%s] [MEAN_REVERSION 관찰] %s (실주문 비활성화)", market, mr_sig["reason"])
+                        audit_decision(market, "SHADOW_MR_BUY", "MEAN_REVERSION_OBSERVE", [], mr_payload)
+                        return EntryGatingResult(should_continue=True)
+                    if (
+                        not market_inputs.is_bot_paused
+                        and not market_inputs.is_kill_switch
+                        and market_inputs.is_entry_ready
+                        and not is_btc_crashing
+                        and not market_inputs.is_cooldown
+                        and open_mr_count < StrategyPolicy.MR_MAX_OPEN_POSITIONS
+                    ):
+                        mr_alloc = min(dyn_max_pos_pct, StrategyPolicy.MR_MAX_ALLOC_PCT)
+                        mr_record = {
+                            "market": market,
+                            "korean_name": korean_name,
+                            "status": "ACTIVE",
+                            "action": "BUY",
+                            "current_price": current_price,
+                            "entry_price": mr_sig["entry_price"],
+                            "target_price": mr_sig["target_price"],
+                            "stop_loss": mr_sig["stop_loss"],
+                            "alloc_pct": mr_alloc,
+                            "reason": mr_sig["reason"],
+                            "policy_mode": "MEAN_REVERSION",
+                            "candidate_type": "MEAN_REVERSION",
+                            "allow_buy": True,
+                            "updated_at": now_str,
+                        }
+                        if hasattr(ctx, "latest_strategies") and isinstance(ctx.latest_strategies, dict):
+                            ctx.latest_strategies[market] = mr_record
+                        audit_decision(market, "BUY_APPROVED", "MEAN_REVERSION", [], mr_payload)
+                        return EntryGatingResult(
+                            should_continue=False,
+                            status="ACTIVE",
+                            action="BUY",
+                            entry_price=mr_sig["entry_price"],
+                            target_price=mr_sig["target_price"],
+                            stop_loss=mr_sig["stop_loss"],
+                            alloc_pct=mr_alloc,
+                            reason=mr_sig["reason"],
+                            effective_candidate_type="MEAN_REVERSION",
+                            selected_entry=mr_sig,
+                            latest_strategy_record=mr_record,
+                        )
+
+            if StrategyPolicy.MACRO_REGIME_BEAR_BLOCK_SWING:
+                audit_decision(
+                    market,
+                    "BLOCKED",
+                    "MACRO_BEAR_SWING_BLOCK",
+                    [f"거시 하락 레짐 추세 스윙 차단: {macro_reason}"],
+                    {
+                        "btc_regime": btc_regime,
+                        "macro_regime": macro_state.get("macro_regime"),
+                        "btc_1d_close": macro_state.get("btc_close"),
+                        "btc_1d_ema100": macro_state.get("ema100"),
+                    },
+                )
+                return EntryGatingResult(should_continue=True)
+
         listing_maturity = classify_listing_maturity(
             candles_4h, candles_1h, candles_5m, market_inputs.four_hour_history_status,
         )
@@ -1641,20 +1817,32 @@ class TradingCycleEngine:
         )
         ws_healthy = ws_health.get("is_healthy", True)
 
-        recovery_entry = recovery_rebound_signal(
-            candles=completed_candles_5m,
-            candles_1h=completed_candles_1h,
-            btc_regime=btc_regime,
-            orderbook=orderbook,
-            market=market,
-            exchange=entry_profile.signal_exchange,
-            relative_strength=float(candidate_metadata.get("relative_strength", 0.0) or 0.0),
-            candidate_trade_value=float(candidate_metadata.get("acc_trade_price_24h", 0.0) or 0.0),
-            is_night=night_session_active,
+        is_swing_only_active = StrategyPolicy.is_swing_only_mode(entry_profile.signal_exchange)
+        is_swing_candidate_pre = (
+            effective_candidate_type == "SWING"
+            or str(candidate_metadata.get("strategy_mode", "")).upper() == "SWING"
         )
+        # 스윙 전용 모드 또는 스윙 후보는 단타 역매수(SHAKEOUT_SWEEP/RECOVERY_REBOUND)로 우회 진입하지 않는다.
+        disable_scalp_bypass = is_swing_only_active or is_swing_candidate_pre
+
+        if disable_scalp_bypass:
+            recovery_entry = {"allow_buy": False, "reason": "스윙 전용/후보 경로에서 단타 반등 우회 비활성화"}
+        else:
+            recovery_entry = recovery_rebound_signal(
+                candles=completed_candles_5m,
+                candles_1h=completed_candles_1h,
+                btc_regime=btc_regime,
+                orderbook=orderbook,
+                market=market,
+                exchange=entry_profile.signal_exchange,
+                relative_strength=float(candidate_metadata.get("relative_strength", 0.0) or 0.0),
+                candidate_trade_value=float(candidate_metadata.get("acc_trade_price_24h", 0.0) or 0.0),
+                is_night=night_session_active,
+            )
         recovery_slot_available = True
         should_check_recovery_slot = (
-            getattr(StrategyPolicy, "RECOVERY_REBOUND_LIVE_ENABLED", False)
+            not disable_scalp_bypass
+            and getattr(StrategyPolicy, "RECOVERY_REBOUND_LIVE_ENABLED", False)
             and is_cooldown
             and not is_btc_crashing
             and ws_healthy
@@ -1672,9 +1860,12 @@ class TradingCycleEngine:
             )
         # 개미털기 역매수(SHAKEOUT_SWEEP) 경로 평가
         is_sweep_enabled = (
-            StrategyPolicy.is_shakeout_sweep_enabled(entry_profile.signal_exchange)
-            if hasattr(StrategyPolicy, "is_shakeout_sweep_enabled")
-            else True
+            not disable_scalp_bypass
+            and (
+                StrategyPolicy.is_shakeout_sweep_enabled(entry_profile.signal_exchange)
+                if hasattr(StrategyPolicy, "is_shakeout_sweep_enabled")
+                else True
+            )
         )
         shakeout_entry: dict[str, Any] = {}
         should_eval_shakeout = (
@@ -1722,7 +1913,8 @@ class TradingCycleEngine:
         )
 
         use_recovery_rebound = (
-            StrategyPolicy.RECOVERY_REBOUND_LIVE_ENABLED
+            not disable_scalp_bypass
+            and StrategyPolicy.RECOVERY_REBOUND_LIVE_ENABLED
             and is_cooldown and not is_btc_crashing and ws_healthy
             and effective_candidate_type != "MOMENTUM_BREAKOUT"
             and not use_new_listing_path
@@ -2007,7 +2199,11 @@ class TradingCycleEngine:
         ai_alpha = int(strategy.get("alpha_score", 0) or selected_entry.get("alpha_score", 0) or 0)
         is_ai_direct_adopted = False
 
-        # 상투/과열 차단 (%B 상한 검증: 모멘텀 돌파 및 RS 주도주는 0.90까지 허용, 일반장 0.80)
+        is_swing_candidate = (
+            effective_candidate_type == "SWING"
+            or str(candidate_metadata.get("strategy_mode", "")).upper() == "SWING"
+        )
+        # 상투/과열 차단 (%B 상한: 스윙은 SWING_MAX_PCT_B, 돌파/RS 주도주는 0.90, 일반 단타는 레짐별 상한)
         sel_pct_b = float(selected_entry.get("pct_b", 0.5))
         cand_rs = float(candidate_metadata.get("relative_strength", 0.0) or getattr(market_inputs, "relative_strength", 0.0) or 0.0)
         is_breakout_mode = (
@@ -2015,7 +2211,9 @@ class TradingCycleEngine:
             or str(candidate_metadata.get("candidate_type", "")).upper() == "MOMENTUM_BREAKOUT"
         )
         is_rs_lead_coin = is_rs_leader(cand_rs, btc_regime) or bool(selected_entry.get("is_rs_leader", False))
-        if is_breakout_mode or is_rs_lead_coin:
+        if is_swing_candidate:
+            pct_b_cap = StrategyPolicy.SWING_MAX_PCT_B
+        elif is_breakout_mode or is_rs_lead_coin:
             pct_b_cap = 0.90
         elif btc_regime == "RISK_OFF":
             pct_b_cap = StrategyPolicy.PCT_B_MAX_RISK_OFF
@@ -2023,7 +2221,7 @@ class TradingCycleEngine:
             pct_b_cap = StrategyPolicy.PCT_B_MAX
         is_dip_support = sel_pct_b <= pct_b_cap
 
-        # 전 레짐 공통 호가 잔량비 하드 가드 (매도벽 우위 추격 진입 차단) + RISK_OFF 추가 가드
+        # 전 레짐 공통 호가 잔량비 하드 가드 (매도벽 우위 추격 진입 차단) + 레짐별 추가 가드
         entry_indicators = selected_entry.get("strategy_snapshot", {}).get("indicators", {})
         rebound_ok = True
         orderbook_ok = True
@@ -2041,30 +2239,38 @@ class TradingCycleEngine:
             risk_off_guard_reason = f"{btc_regime} 호가 잔량비 미달({ob_ratio:.2f} < {min_ob_ratio:.2f}) 매수 차단"
 
         if btc_regime == "RISK_OFF":
-            rebound_val = entry_indicators.get("rebound_confirmed", selected_entry.get("rebound_confirmed", True))
-            if not rebound_val:
-                rebound_ok = False
-                risk_off_guard_reason = "RISK_OFF 약세장 반등 미확정(rebound_confirmed=False) 매수 차단"
-
-            # 1. 최소 알파 점수 80점 허들 검증 (MET 78점형 진입 차단)
             cand_alpha = max(ai_alpha, local_alpha_score, int(selected_entry.get("alpha_score", 0) or 0))
-            min_risk_off_alpha = getattr(StrategyPolicy, "ALPHA_BUY_THRESHOLD_RISK_OFF", 72)
-            if cand_alpha < min_risk_off_alpha:
-                risk_off_alpha_ok = False
-                risk_off_guard_reason = f"RISK_OFF 알파 점수 미달({cand_alpha}점 < {min_risk_off_alpha}점) 매수 차단"
+            if is_swing_candidate:
+                # 스윙 후보는 단타용 5m 반등·MACD·72점 허들 대신 스윙 전용 RISK_OFF 기준(60점, RS +1.5%)을 적용한다.
+                min_swing_ro_alpha = StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+                min_swing_ro_rs_ratio = StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT / 100.0
+                if cand_alpha < min_swing_ro_alpha:
+                    risk_off_alpha_ok = False
+                    risk_off_guard_reason = f"RISK_OFF 스윙 알파 점수 미달({cand_alpha}점 < {min_swing_ro_alpha}점) 매수 차단"
+                elif cand_rs < min_swing_ro_rs_ratio:
+                    risk_off_alpha_ok = False
+                    risk_off_guard_reason = (
+                        f"RISK_OFF 스윙 상대강도 미달(RS {cand_rs * 100.0:+.2f}% < +{StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT:.1f}%) 매수 차단"
+                    )
+            else:
+                rebound_val = entry_indicators.get("rebound_confirmed", selected_entry.get("rebound_confirmed", True))
+                if not rebound_val:
+                    rebound_ok = False
+                    risk_off_guard_reason = "RISK_OFF 약세장 반등 미확정(rebound_confirmed=False) 매수 차단"
 
-            # 2. MACD 가속도 양수(POSITIVE: slope > 0) 필수 검증 (NEUTRAL / NEGATIVE 차단)
-            macd_slope = float(entry_indicators.get("macd_slope", 0.0) or 0.0)
-            macd_is_acc = bool(entry_indicators.get("macd_is_accelerating", False))
-            if not (macd_slope > 0 or macd_is_acc):
-                risk_off_macd_ok = False
-                macd_state = str(entry_indicators.get("macd_momentum_state", "") or entry_indicators.get("macd_state", "NEUTRAL"))
-                risk_off_guard_reason = f"RISK_OFF MACD 가속도 비양수({macd_state}, slope={macd_slope:+.4f}) 매수 차단"
+                min_risk_off_alpha = getattr(StrategyPolicy, "ALPHA_BUY_THRESHOLD_RISK_OFF", 72)
+                if cand_alpha < min_risk_off_alpha:
+                    risk_off_alpha_ok = False
+                    risk_off_guard_reason = f"RISK_OFF 알파 점수 미달({cand_alpha}점 < {min_risk_off_alpha}점) 매수 차단"
 
-        is_swing_candidate = (
-            effective_candidate_type == "SWING"
-            or str(candidate_metadata.get("strategy_mode", "")).upper() == "SWING"
-        )
+                # MACD 가속도 양수(POSITIVE: slope > 0) 필수 검증 (NEUTRAL / NEGATIVE 차단)
+                macd_slope = float(entry_indicators.get("macd_slope", 0.0) or 0.0)
+                macd_is_acc = bool(entry_indicators.get("macd_is_accelerating", False))
+                if not (macd_slope > 0 or macd_is_acc):
+                    risk_off_macd_ok = False
+                    macd_state = str(entry_indicators.get("macd_momentum_state", "") or entry_indicators.get("macd_state", "NEUTRAL"))
+                    risk_off_guard_reason = f"RISK_OFF MACD 가속도 비양수({macd_state}, slope={macd_slope:+.4f}) 매수 차단"
+
         swing_entry_passed = True
         swing_fail_reason = ""
         if is_swing_candidate:
@@ -2074,6 +2280,7 @@ class TradingCycleEngine:
                 candles_4h,
                 current_price,
                 evaluate_swing_trend_entry,
+                candles_1h=completed_candles_1h,
             )
 
         if action == "BUY" and not selected_entry.get("allow_buy", False):
@@ -2159,8 +2366,8 @@ class TradingCycleEngine:
                 else:
                     reason = f"정량 공통 진입 게이트 차단: {selected_entry.get('reason', '')} | {reason}"
         elif action == "BUY" and selected_entry.get("allow_buy", False):
-            # 로컬 룰 승인 종목도 박스권/횡보 레짐에서는 손절폭을 -1.5%로 타이트하게 제한
-            if btc_regime in ("NORMAL", "SIDEWAYS"):
+            # 단타 로컬 승인 종목만 박스권/횡보 레짐에서 손절폭을 -1.5%로 제한 (스윙 -5.5% 보존)
+            if (not is_swing_candidate) and btc_regime in ("NORMAL", "SIDEWAYS"):
                 sideways_sl = round(current_price * (1.0 - StrategyPolicy.STOP_LOSS_PCT_SIDEWAYS), 4 if current_price < 1.0 else 2)
                 if stop_loss < sideways_sl:
                     stop_loss = sideways_sl
@@ -2228,17 +2435,19 @@ class TradingCycleEngine:
             stop_loss = calculate_position_stop(avg_buy_price, is_swing, is_listing, btc_regime == "BULL_TREND")
             if ctx.trailing_tracker.is_breakeven_active(market, avg_buy_price=avg_buy_price):
                 is_swing_m = getattr(ctx.trailing_tracker, "is_swing_position", lambda m: False)(market)
-                if is_swing_m:
-                    if is_major_market(market):
-                        be_pct = getattr(StrategyPolicy, "SWING_MAJOR_BREAKEVEN_STOP_PCT", 0.005)
-                    else:
-                        be_pct = StrategyPolicy.SWING_BREAKEVEN_STOP_PCT
-                else:
-                    be_pct = StrategyPolicy.BREAKEVEN_STOP_PCT
+                get_tp_stage = getattr(ctx.trailing_tracker, "get_tp_stage", None)
+                tp_stage = int(get_tp_stage(market) or 0) if callable(get_tp_stage) else 0
+                be_pct = StrategyPolicy.get_breakeven_stop_pct(is_swing_m, is_major_market(market), tp_stage=tp_stage)
                 stop_loss = max(stop_loss, avg_buy_price * (1.0 + be_pct))
-            target_price = avg_buy_price * (
-                1.0 + getattr(StrategyPolicy, "PROFIT_TARGET_PCT", StrategyPolicy.PARTIAL_TP_1_PCT)
-            )
+            if is_swing:
+                tp1_pct = (
+                    StrategyPolicy.SWING_MAJOR_PARTIAL_TP_1_PCT
+                    if is_major_market(market)
+                    else StrategyPolicy.SWING_PARTIAL_TP_1_PCT
+                )
+            else:
+                tp1_pct = getattr(StrategyPolicy, "PROFIT_TARGET_PCT", StrategyPolicy.PARTIAL_TP_1_PCT)
+            target_price = avg_buy_price * (1.0 + tp1_pct)
 
         alpha_val = selected_entry.get("alpha_score", 70)
         if alpha_val >= 85 and action == "BUY":
@@ -3139,6 +3348,14 @@ class TradingCycleEngine:
 
         selected_entry = market_inputs.selected_entry
         entry_snapshot = dict(selected_entry.get("strategy_snapshot", {}))
+        planned_entry_cap = calculate_planned_entry_price_cap(
+            entry_price=entry_price,
+            current_price=current_price,
+            orderbook=market_inputs.orderbook,
+            is_swing=is_swing,
+            is_high_conviction=is_high_conviction,
+        )
+        # 스마트 호가·재정정은 계획 진입가 상한(planned_entry_cap) 이하 불변식을 항상 유지한다.
         entry_snapshot.update({
             "exchange": buy_profile.exchange_name,
             "market": market,
@@ -3146,7 +3363,8 @@ class TradingCycleEngine:
             "entry_reason": market_inputs.reason,
             "target_price": market_inputs.target_price,
             "stop_loss": stop_loss,
-            "planned_entry_price": entry_price,
+            "planned_entry_price": planned_entry_cap,
+            "base_entry_price": entry_price,
             # 체결 이후에도 이 포지션이 초입 모멘텀 경로였음을 보존한다.
             "momentum_phase": market_inputs.momentum_phase,
             "strategy_mode": strategy_mode,
@@ -3283,6 +3501,9 @@ class TradingCycleEngine:
         snapshot_cache: dict[str, Any] = {}
         candle_prefetch_cache = prefix.candle_prefetch_cache or {}
         btc_candles_5m = list(getattr(prefix, "btc_candles_5m", None) or [])
+        macro_state = getattr(prefix, "macro_regime_state", None)
+        if macro_state is None:
+            macro_state = getattr(self, "_macro_regime_state", None)
         snapshot_cache_hits = 0
         snapshot_cache_misses = 0
         priority_load_4h = True
@@ -3456,6 +3677,7 @@ class TradingCycleEngine:
                     momentum_entry_slot_available=momentum_entry_slot_available,
                     btc_candles_5m=btc_candles_5m,
                     ai_budget_remaining=ai_budget_remaining,
+                    macro_regime_state=macro_state,
                 ))
                 if getattr(entry, "called_ai", False):
                     ai_budget_remaining = max(0, ai_budget_remaining - 1)
@@ -3492,13 +3714,14 @@ class TradingCycleEngine:
 
                 buy_candidate_type = entry.effective_candidate_type or candidate_type
                 # 매수 실행 경계가 후보 메타데이터를 재참조하지 않도록 전략 모드를 여기서 확정한다.
-                strategy_mode = (
-                    "SWING"
-                    if (buy_candidate_type == "SWING" or candidate_metadata.get("strategy_mode") == "SWING")
-                    else "NEW_LISTING"
-                    if buy_candidate_type == "NEW_LISTING"
-                    else "SCALP"
-                )
+                if buy_candidate_type == "MEAN_REVERSION":
+                    strategy_mode = "MEAN_REVERSION"
+                elif buy_candidate_type == "SWING" or candidate_metadata.get("strategy_mode") == "SWING":
+                    strategy_mode = "SWING"
+                elif buy_candidate_type == "NEW_LISTING":
+                    strategy_mode = "NEW_LISTING"
+                else:
+                    strategy_mode = "SCALP"
                 order_phase_started_at = time.monotonic()
                 if entry.action == "BUY" and self.process_buy_execution(MarketBuyInputs(
                     exchange=exchange,

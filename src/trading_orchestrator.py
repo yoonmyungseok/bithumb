@@ -19,7 +19,12 @@ from typing import Any, Callable
 
 from exchange_adapter import ExchangeAdapter
 from market_intelligence import MarketIntelligenceService
-from strategy_engine import StrategyPolicy, classify_btc_regime, classify_listing_maturity
+from strategy_engine import (
+    StrategyPolicy,
+    classify_btc_macro_regime,
+    classify_btc_regime,
+    classify_listing_maturity,
+)
 
 # 단일 사이클 내 전략 입력 prefetch 유효 시간(초). 주문 직전 검증에는 사용하지 않는다.
 DEFAULT_STRATEGY_INPUT_PREFETCH_TTL_SEC = 45.0
@@ -402,6 +407,7 @@ class TradingOrchestrator:
         analyzer: Any | None = None,
         on_screened_candidates: Callable[[list[dict[str, Any]]], None] | None = None,
         metrics: dict[str, float] | None = None,
+        macro_regime_state: dict[str, Any] | None = None,
     ) -> list[str]:
         """Select markets through one policy while retaining exchange exclusions."""
         held = [market for market in held_markets if exchange.is_tradeable_market(market)]
@@ -444,9 +450,35 @@ class TradingOrchestrator:
                     if isinstance(ticker, dict) and isinstance(ticker.get("market"), str):
                         self._last_screener_ticker_seed[ticker["market"]] = ticker
 
-            # [Dual-Track / Swing-Only] 스윙 전용 유망 후보군 스캔 (레짐 연동 동적 수량)
+            # [Dual-Track / Swing-Only / MACRO_BEAR 평균회귀]
+            ex_key = str(ex_scope).lower()
+            is_macro_bear_mr = (
+                StrategyPolicy.is_macro_regime_switch_enabled(ex_key)
+                and StrategyPolicy.is_mr_enabled(ex_key)
+                and isinstance(macro_regime_state, dict)
+                and not bool(macro_regime_state.get("allow_trend_swing", True))
+                and hasattr(screener, "scan_mean_reversion_markets")
+            )
             swing_scan_sec = 0.0
-            if hasattr(screener, "scan_swing_markets"):
+            if is_macro_bear_mr:
+                swing_started_at = time.monotonic()
+                try:
+                    mr_top_count = max(4, StrategyPolicy.MR_MAX_OPEN_POSITIONS * 2)
+                    mr_kwargs: dict[str, Any] = {
+                        "top_count": mr_top_count,
+                        "held_markets": held,
+                        "btc_regime": btc_regime,
+                    }
+                    if ticker_seed:
+                        mr_kwargs["ticker_seed"] = ticker_seed
+                    mr_candidates = screener.scan_mean_reversion_markets(**mr_kwargs)
+                    if mr_candidates:
+                        screened.extend(mr_candidates)
+                except Exception as exc:
+                    self.logger.debug("평균회귀 후보 스크리닝 예외: %s", exc)
+                finally:
+                    swing_scan_sec = max(0.0, time.monotonic() - swing_started_at)
+            elif hasattr(screener, "scan_swing_markets"):
                 swing_started_at = time.monotonic()
                 try:
                     if StrategyPolicy.is_dynamic_slots_enabled(str(ex_scope).lower()):
@@ -842,6 +874,27 @@ class TradingOrchestrator:
             return FourHourHistoryResult(candles, "AVAILABLE")
         except Exception:
             return FourHourHistoryResult([], "UNAVAILABLE")
+
+    def classify_macro_trend_regime(self, exchange: ExchangeAdapter) -> dict[str, Any]:
+        """BTC 일봉 확정봉 EMA100 기반 거시 추세 레짐을 판정한다(기존 3원소 classify_market_regime 계약 보존)."""
+        period = StrategyPolicy.MACRO_BTC_EMA_PERIOD
+        buf = StrategyPolicy.MACRO_BTC_BULL_BUFFER_RATIO
+        try:
+            get_daily = getattr(exchange, "get_daily_candles", None)
+            if not callable(get_daily):
+                return classify_btc_macro_regime([], period=period, buffer_ratio=buf)
+            candles_1d = get_daily(count=max(120, period + 20), market="KRW-BTC")
+            return classify_btc_macro_regime(candles_1d, period=period, buffer_ratio=buf)
+        except Exception as exc:
+            self.logger.warning("BTC 일봉 거시 레짐 조회 실패(Fail-Closed): %s", exc)
+            return {
+                "macro_regime": "MACRO_UNKNOWN",
+                "btc_close": 0.0,
+                "ema100": 0.0,
+                "gap_pct": 0.0,
+                "allow_trend_swing": False,
+                "reason": f"BTC 일봉 조회 실패(Fail-Closed): {exc}",
+            }
 
     def classify_market_regime(
         self,

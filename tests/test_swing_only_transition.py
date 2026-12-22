@@ -130,7 +130,16 @@ class TestSwingOnlyTransition(unittest.TestCase):
             {"market": "KRW-ALTB", "trade_price": 105.0, "signed_change_rate": 0.002, "acc_trade_price_24h": 15_000_000_000.0},  # RS +0.7%
         ]
         mock_api.get_tickers.return_value = tickers
-        mock_api.get_candles_4h.return_value = _make_candles([105.0] + [100.0] * 24)
+        mock_api.get_candles.return_value = _make_candles([105.0] + [100.0] * 24)
+        mock_api.get_orderbooks.return_value = [
+            {
+                "market": m,
+                "orderbook_units": [
+                    {"ask_price": 105.1, "bid_price": 105.0, "ask_size": 300_000.0, "bid_size": 300_000.0}
+                ],
+            }
+            for m in ("KRW-BTC", "KRW-ALTA", "KRW-ALTB")
+        ]
 
         screener = MarketScreener(mock_api)
         with patch.object(StrategyPolicy, "is_macro_shock_active", return_value=False):
@@ -239,7 +248,16 @@ class TestSwingOnlyTransition(unittest.TestCase):
             {"market": "KRW-BTC", "trade_price": 100_000_000.0, "signed_change_rate": -0.005, "acc_trade_price_24h": 200_000_000_000.0},
             {"market": "KRW-ALTA", "trade_price": 104.2, "signed_change_rate": 0.020, "acc_trade_price_24h": 15_000_000_000.0},
         ]
-        mock_api.get_candles_4h.return_value = _make_candles([105.0] + [100.0] * 24)
+        mock_api.get_candles.return_value = _make_candles([105.0] + [100.0] * 24)
+        mock_api.get_orderbooks.return_value = [
+            {
+                "market": m,
+                "orderbook_units": [
+                    {"ask_price": 104.3, "bid_price": 104.2, "ask_size": 300_000.0, "bid_size": 300_000.0}
+                ],
+            }
+            for m in ("KRW-BTC", "KRW-ALTA")
+        ]
 
         StrategyPolicy.clear_macro_shock("upbit")
         screener = MarketScreener(mock_api)

@@ -1265,8 +1265,10 @@ class GeminiAnalyzer:
                 f"%B <= {StrategyPolicy.SWING_MAX_PCT_B:.2f}, 직전 12봉 고점 대비 최소 "
                 f"{StrategyPolicy.SWING_MIN_DISTANCE_BELOW_HIGH * 100:.1f}% 눌림 이격을 필수로 확인합니다. "
                 f"목표 수익률은 +{StrategyPolicy.SWING_TARGET_PCT * 100:.1f}%(메이저 +{StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT * 100:.1f}%), "
-                f"손절선은 -{StrategyPolicy.SWING_STOP_LOSS_PCT * 100:.1f}% 기준이며, 시간 기반 타임스탑을 면제하고 4H 추세 이탈 시에만 청산합니다. "
-                f"기본 배분 비중은 최대 {StrategyPolicy.SWING_ALLOC_RATIO * 100:.0f}%입니다."
+                f"손절선은 -{StrategyPolicy.SWING_STOP_LOSS_PCT * 100:.1f}% 기준이며, 시간 기반 타임스탑을 면제하고 4H 확정 종가 이탈 또는 4H 장중 이탈+1H 확정 EMA20 이탈 동시 확인 시에만 추세 청산합니다. "
+                f"(알트 스윙 자동 본전 스탑은 고점 +{StrategyPolicy.SWING_ALT_AUTO_BREAKEVEN_TRIGGER_PCT * 100:.1f}% 도달 시 +{StrategyPolicy.SWING_ALT_AUTO_BREAKEVEN_STOP_PCT * 100:.1f}% 락인, 1차 익절 후 +{StrategyPolicy.SWING_BREAKEVEN_STOP_PCT * 100:.1f}% 상향; 메이저 스윙은 +{StrategyPolicy.SWING_MAJOR_AUTO_BREAKEVEN_TRIGGER_PCT * 100:.1f}% 도달 시 +{StrategyPolicy.SWING_MAJOR_BREAKEVEN_STOP_PCT * 100:.1f}% 락인.) "
+                f"기본 배분 비중은 최대 {StrategyPolicy.SWING_ALLOC_RATIO * 100:.0f}%입니다. "
+                f"거시 레짐 스위치(BTC 일봉 확정 EMA{StrategyPolicy.MACRO_BTC_EMA_PERIOD})가 MACRO_BEAR/MACRO_UNKNOWN이면 신규 추세 스윙은 차단됩니다."
             )
         elif normalized_candidate_type == "MOMENTUM_BREAKOUT":
             current_alpha_threshold = get_momentum_breakout_alpha_threshold(regime_upper, night_active)

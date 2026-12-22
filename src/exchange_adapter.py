@@ -62,6 +62,16 @@ class ExchangeAdapter:
     def get_candles(self, unit: int = 5, count: int = 30, market: str = "KRW-BTC", to: str | None = None) -> list[dict[str, Any]]:
         return self.client.get_candles(unit=unit, count=count, market=market, to=to)
 
+    def get_daily_candles(self, count: int = 120, market: str = "KRW-BTC", to: str | None = None) -> list[dict[str, Any]]:
+        """일봉 조회(선택적 지원). 미구현 클라이언트는 빈 리스트를 반환해 호출부가 Fail-Closed 처리한다."""
+        fn = getattr(self.client, "get_daily_candles", None)
+        if not callable(fn):
+            return []
+        try:
+            return fn(count=count, market=market, to=to)
+        except TypeError:
+            return fn(count=count, market=market)
+
     def get_orderbook(self, market: str = "KRW-BTC") -> dict[str, Any]:
         return self.client.get_orderbook(market=market)
 

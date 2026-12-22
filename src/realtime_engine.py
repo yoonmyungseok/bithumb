@@ -17,7 +17,12 @@ from order_safety.orderbook import evaluate_buy_orderbook_impact
 from order_safety.pre_buy_gate import evaluate_pre_buy_submit_gate
 from position_guard import is_exit_allowed
 from risk_manager import DailyRiskManager, TrailingStopTracker, get_kst_now_str
-from strategy_engine import StrategyPolicy, calculate_position_stop, is_major_market
+from strategy_engine import (
+    StrategyPolicy,
+    calculate_position_stop,
+    calculate_realtime_severe_drop_threshold,
+    is_major_market,
+)
 from telegram_alert import TelegramAlert
 from trade_memory import TradeMemoryManager
 
@@ -531,29 +536,37 @@ class RealtimeRiskEngine:
             is_bull_regime = (curr_regime == "BULL_TREND")
             is_swing = getattr(self.trailing_tracker, "is_swing_position", lambda m: False)(market)
             is_new_listing = getattr(self.trailing_tracker, "is_new_listing_position", lambda m: False)(market)
+            is_mr = getattr(self.trailing_tracker, "is_mean_reversion_position", lambda m: False)(market) is True
             is_major = is_major_market(market)
 
             # 진입 직후 털림 방지: 손절선은 평단가 대비 레짐/전략별 기본 손절 이하로 안전 마진 보장
-            base_stop_loss = calculate_position_stop(avg_buy_price, is_swing, is_new_listing, is_bull_regime)
-            # 신규 진입 분석의 임시 가격을 기존 포지션 손절선으로 재사용하지 않는다.
-            effective_stop_loss = base_stop_loss
+            if is_mr:
+                get_dyn_sl = getattr(self.trailing_tracker, "get_dynamic_stop_loss", None)
+                mr_sl = float(get_dyn_sl(market) or 0.0) if callable(get_dyn_sl) else 0.0
+                if mr_sl <= 0:
+                    mr_sl = float(strat_snapshot.get("stop_loss") or 0.0)
+                base_stop_loss = mr_sl if (0 < mr_sl < avg_buy_price) else (avg_buy_price * (1.0 - StrategyPolicy.MR_MAX_SL_PCT))
+                effective_stop_loss = base_stop_loss
+            else:
+                base_stop_loss = calculate_position_stop(avg_buy_price, is_swing, is_new_listing, is_bull_regime)
+                # 신규 진입 분석의 임시 가격을 기존 포지션 손절선으로 재사용하지 않는다.
+                effective_stop_loss = base_stop_loss
 
-            # 🛡️ [수익 보존 브레이크이븐]: 1차 분할 익절 완료 또는 고점 +1.8% 도달 시 손절선 락인 (스윙알트 +1.5%, 스윙메이저 +0.5%, 단타 +0.3%)
-            if self.trailing_tracker.is_breakeven_active(market, avg_buy_price=avg_buy_price):
-                if is_swing:
-                    if is_major:
-                        be_pct = getattr(StrategyPolicy, "SWING_MAJOR_BREAKEVEN_STOP_PCT", 0.005)
-                    else:
-                        be_pct = StrategyPolicy.SWING_BREAKEVEN_STOP_PCT
-                else:
-                    be_pct = StrategyPolicy.BREAKEVEN_STOP_PCT
+            # 🛡️ [수익 보존 브레이크이븐]: MEAN_REVERSION은 전용 목표/손절을 유지하므로 건너뛴다.
+            # (알트 스윙: 1차 익절 전 +0.5% / 1차 익절 후 +1.5%, 메이저 스윙: +0.5%, 단타: +0.5%)
+            if (not is_mr) and self.trailing_tracker.is_breakeven_active(market, avg_buy_price=avg_buy_price):
+                get_tp_stage = getattr(self.trailing_tracker, "get_tp_stage", None)
+                tp_stage = int(get_tp_stage(market) or 0) if callable(get_tp_stage) else 0
+                be_pct = StrategyPolicy.get_breakeven_stop_pct(is_swing, is_major, tp_stage=tp_stage)
                 breakeven_sl = avg_buy_price * (1.0 + be_pct)
                 effective_stop_loss = max(effective_stop_loss, breakeven_sl)
             now_str = get_kst_now_str()
 
-            # 0. 단일 종목 절대 손실 하드 스탑 (스윙 -8.0%, 신규상장 -4.0%, 단타 -4.5% 도달 시 즉각 청산)
+            # 0. 단일 종목 절대 손실 하드 스탑 (스윙 -8.0%, 평균회귀 -6.5%, 신규상장 -4.0%, 단타 -4.5% 도달 시 즉각 청산)
             if is_swing:
                 hard_stop_pct = StrategyPolicy.SWING_HARD_STOP_PCT
+            elif is_mr:
+                hard_stop_pct = StrategyPolicy.MR_HARD_STOP_PCT
             elif is_new_listing:
                 hard_stop_pct = StrategyPolicy.NEW_LISTING_HARD_STOP_PCT
             else:
@@ -572,7 +585,7 @@ class RealtimeRiskEngine:
                 with self._lock:
                     first_hit = self._sl_first_hit_time.setdefault(market, now_ts)
                     self._sl_hit_count[market] = self._sl_hit_count.get(market, 0) + 1
-                    severe_drop_threshold = 0.950 if is_bull_regime else 0.975
+                    severe_drop_threshold = calculate_realtime_severe_drop_threshold(is_swing, is_bull_regime)
                     is_severe_drop = current_price <= (avg_buy_price * severe_drop_threshold)
                     hit_duration = now_ts - first_hit
 

@@ -694,7 +694,7 @@ class MarketScreener:
         if regime_upper in ("CRASH", "BEAR_VOLATILE"):
             logger.info("⚠️ BTC CRASH 레짐으로 인해 스윙 신규 스캔 중단")
             return []
-        ex_scope = str(getattr(self, "exchange_name", "upbit") or "upbit").lower()
+        ex_scope = str(self._exchange_name() or "upbit").lower()
         shock_raw = StrategyPolicy.is_macro_shock_active(ex_scope)
         is_macro_shock = bool(shock_raw[0]) if isinstance(shock_raw, (tuple, list)) else bool(shock_raw)
         if regime_upper == "RISK_OFF" and is_macro_shock:
@@ -777,12 +777,14 @@ class MarketScreener:
                 elif not is_major and acc_price_24h < min_swing_trade_val:
                     continue
 
-                # 4시간봉 확정봉 지지선 사전 검증 (청산 룰 충돌 및 즉시 손절 방지)
+                # 4시간봉 확정봉 지지선 사전 검증 (미확보·조회 실패 시 Fail-Closed로 상위 슬롯 점유 방지)
                 candles_4h, four_hour_status = self._load_four_hour_history(market)
-                if four_hour_status == "AVAILABLE" and candles_4h:
-                    is_swing_ok, _ = evaluate_swing_trend_entry(candles_4h, trade_price)
-                    if not is_swing_ok:
-                        continue
+                if four_hour_status != "AVAILABLE" or not candles_4h:
+                    logger.debug("[%s] 스윙 4H 확정봉 미확보(%s)로 후보 제외", market, four_hour_status)
+                    continue
+                is_swing_ok, _ = evaluate_swing_trend_entry(candles_4h, trade_price)
+                if not is_swing_ok:
+                    continue
 
                 # 스윙 점수 산출: 메이저 소폭 가산점(15점) + 거래대금 로그 점수 + 상대강도 보너스
                 major_bonus = StrategyPolicy.SWING_MAJOR_SCORE_BONUS if is_major else 0.0
@@ -805,9 +807,207 @@ class MarketScreener:
             swing_candidates = self._filter_new_listing_ineligible_candidates(
                 swing_candidates, btc_regime,
             )
-            return swing_candidates[:top_count]
+
+            # 호가 스프레드·틱 비율·상위 5호가 유동성 필터 (일반 스크리너와 동일 품질 기준 적용)
+            markets_to_check = [c["market"] for c in swing_candidates[: max(top_count * 3, 10)] if "market" in c]
+            ob_map: dict[str, dict[str, Any]] = {}
+            if hasattr(self.api, "get_orderbooks") and markets_to_check:
+                try:
+                    raw_obs = self.api.get_orderbooks(markets_to_check)
+                    for ob in (raw_obs or []):
+                        if isinstance(ob, dict) and "market" in ob:
+                            ob_map[ob["market"]] = ob
+                except Exception as exc:
+                    logger.debug("스윙 호가창 일괄 조회 폴백: %s", exc)
+
+            screened_swing: list[dict[str, Any]] = []
+            for cand in swing_candidates[: max(top_count * 3, 10)]:
+                m = cand["market"]
+                try:
+                    ob = ob_map.get(m)
+                    if not ob:
+                        time.sleep(0.05)
+                        ob = self.api.get_orderbook(m)
+                    units = ob.get("orderbook_units", []) if isinstance(ob, dict) else []
+                    if not units:
+                        continue
+                    top_ask = float(units[0].get("ask_price", 0.0) or 0.0)
+                    top_bid = float(units[0].get("bid_price", 0.0) or 0.0)
+                    if top_bid <= 0 or top_ask <= 0:
+                        continue
+                    spread = (top_ask - top_bid) / top_bid
+                    if spread > self.max_spread_pct:
+                        continue
+                    tick_ratio = calculate_tick_ratio(top_bid, ob)
+                    if self.max_tick_ratio > 0 and tick_ratio > self.max_tick_ratio:
+                        continue
+                    top5_bid_krw = sum(
+                        float(u.get("bid_price", 0.0) or 0.0) * float(u.get("bid_size", 0.0) or 0.0)
+                        for u in units[:5]
+                    )
+                    if top5_bid_krw < 20_000_000.0:
+                        continue
+                    screened_swing.append(cand)
+                    if len(screened_swing) >= top_count:
+                        break
+                except Exception:
+                    continue
+            return screened_swing[:top_count]
 
         except Exception as e:
             logger.error(f"스윙 마켓 스크리닝 중 오류: {e}")
+            return []
+
+    def scan_mean_reversion_markets(
+        self,
+        top_count: int = 4,
+        held_markets: list[str] | None = None,
+        btc_regime: str = "RISK_OFF",
+        ticker_seed: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        거시 하락장(MACRO_BEAR/MACRO_UNKNOWN) 전용 1H 과매도 평균회귀(MEAN_REVERSION) 후보 스크리닝.
+        - BTC CRASH 또는 매크로 쇼크 중에는 신규 후보를 반환하지 않는다 (Fail-Closed).
+        - 스윙 스크리너와 달리 하락/과매도 종목을 우선 정렬하되, -25% 초과 상폐급 폭락 칼날과
+          유의/경고/스테이블/수동 보호/호가·유동성 미달 종목은 제외한다.
+        """
+        held_set: set[str] = {m.upper() for m in (held_markets or [])}
+        regime_upper = (btc_regime or "RISK_OFF").upper()
+        if regime_upper in ("CRASH", "BEAR_VOLATILE"):
+            logger.info("⚠️ BTC CRASH 레짐으로 인해 평균회귀 신규 스캔 중단")
+            return []
+        ex_scope = str(self._exchange_name() or "upbit").lower()
+        shock_raw = StrategyPolicy.is_macro_shock_active(ex_scope)
+        is_macro_shock = bool(shock_raw[0]) if isinstance(shock_raw, (tuple, list)) else bool(shock_raw)
+        if is_macro_shock:
+            logger.info("⚠️ BTC 매크로 쇼크 쿨다운 중으로 인해 평균회귀 신규 스캔 중단")
+            return []
+
+        try:
+            try:
+                all_markets_data = self.api.get_all_markets(is_details=True)
+            except TypeError:
+                all_markets_data = self.api.get_all_markets()
+
+            krw_markets = [
+                m for m in all_markets_data
+                if isinstance(m, dict)
+                and m.get("market", "").startswith("KRW-")
+                and not (isinstance(m.get("market_event"), dict) and m.get("market_event", {}).get("warning") is True)
+                and m.get("market_warning") not in ("CAUTION", "WARNING")
+            ]
+            krw_market_codes = [m["market"] for m in krw_markets if "market" in m]
+            if not krw_market_codes:
+                return []
+
+            if ticker_seed:
+                all_tickers = list(ticker_seed)
+            else:
+                chunk_size = 50
+                all_tickers: list[dict[str, Any]] = []
+                get_tickers_fn = getattr(self.api, "get_tickers", None)
+                if callable(get_tickers_fn):
+                    for i in range(0, len(krw_market_codes), chunk_size):
+                        chunk = krw_market_codes[i : i + chunk_size]
+                        all_tickers.extend(get_tickers_fn(chunk))
+                elif callable(getattr(self.api, "get_ticker", None)):
+                    ticker_res = self.api.get_ticker(krw_market_codes)
+                    if isinstance(ticker_res, list):
+                        all_tickers.extend(ticker_res)
+                    elif isinstance(ticker_res, dict):
+                        all_tickers.append(ticker_res)
+            if not all_tickers:
+                return []
+
+            btc_ticker = next((t for t in all_tickers if t.get("market") == "KRW-BTC"), None)
+            btc_change_rate = _safe_float(btc_ticker.get("signed_change_rate", btc_ticker.get("change_rate", 0.0))) if btc_ticker else 0.0
+            excluded_manual = get_excluded_manual_holdings()
+            min_alt_val = StrategyPolicy.SWING_MIN_TRADE_VALUE_KRW
+
+            mr_candidates: list[dict[str, Any]] = []
+            for t in all_tickers:
+                market = t.get("market", "")
+                trade_price = _safe_float(t.get("trade_price"))
+                change_rate = _safe_float(t.get("signed_change_rate", t.get("change_rate")))
+                acc_price_24h = _safe_float(t.get("acc_trade_price_24h", t.get("acc_trade_value_24h", 0.0)))
+                if not market or trade_price <= 0:
+                    continue
+                if market in EXCLUDED_STABLE_MARKETS or market in excluded_manual or market.replace("KRW-", "") in excluded_manual:
+                    continue
+                if market in held_set:
+                    continue
+                is_major = market in EXCLUDED_MAJOR_SCALPING_MARKETS
+                if (not StrategyPolicy.MR_ALLOW_MAJORS) and is_major:
+                    continue
+                # 급락 칼날(-25% 미만)과 상승 과열(+2% 초과) 종목 제외
+                if change_rate < -0.25 or change_rate > 0.02:
+                    continue
+                if is_major and acc_price_24h < 5_000_000_000.0:
+                    continue
+                if (not is_major) and acc_price_24h < min_alt_val:
+                    continue
+
+                # 하락폭(과매도 가능성) + 메이저 가산점 + 거래대금 로그 가중
+                major_bonus = 10.0 if is_major else 0.0
+                dip_score = max(0.0, (-change_rate) * 100.0)
+                score = major_bonus + dip_score + (math.log10(max(1.0, acc_price_24h)) * 2.0)
+                mr_candidates.append({
+                    "market": market,
+                    "trade_price": trade_price,
+                    "change_rate": change_rate,
+                    "acc_trade_price_24h": acc_price_24h,
+                    "relative_strength": change_rate - btc_change_rate,
+                    "score": score,
+                    "candidate_type": "MEAN_REVERSION",
+                    "strategy_mode": "MEAN_REVERSION",
+                    "is_held": False,
+                })
+
+            mr_candidates.sort(key=lambda x: x.get("score", 0.0), reverse=True)
+            markets_to_check = [c["market"] for c in mr_candidates[: max(top_count * 3, 12)] if "market" in c]
+            ob_map: dict[str, dict[str, Any]] = {}
+            if hasattr(self.api, "get_orderbooks") and markets_to_check:
+                try:
+                    raw_obs = self.api.get_orderbooks(markets_to_check)
+                    for ob in (raw_obs or []):
+                        if isinstance(ob, dict) and "market" in ob:
+                            ob_map[ob["market"]] = ob
+                except Exception as exc:
+                    logger.debug("평균회귀 호가창 일괄 조회 폴백: %s", exc)
+
+            screened_mr: list[dict[str, Any]] = []
+            for cand in mr_candidates[: max(top_count * 3, 12)]:
+                m = cand["market"]
+                try:
+                    ob = ob_map.get(m)
+                    if not ob:
+                        time.sleep(0.05)
+                        ob = self.api.get_orderbook(m)
+                    units = ob.get("orderbook_units", []) if isinstance(ob, dict) else []
+                    if not units:
+                        continue
+                    top_ask = float(units[0].get("ask_price", 0.0) or 0.0)
+                    top_bid = float(units[0].get("bid_price", 0.0) or 0.0)
+                    if top_bid <= 0 or top_ask <= 0:
+                        continue
+                    if (top_ask - top_bid) / top_bid > self.max_spread_pct:
+                        continue
+                    tick_ratio = calculate_tick_ratio(top_bid, ob)
+                    if self.max_tick_ratio > 0 and tick_ratio > self.max_tick_ratio:
+                        continue
+                    top5_bid_krw = sum(
+                        float(u.get("bid_price", 0.0) or 0.0) * float(u.get("bid_size", 0.0) or 0.0)
+                        for u in units[:5]
+                    )
+                    if top5_bid_krw < 20_000_000.0:
+                        continue
+                    screened_mr.append(cand)
+                    if len(screened_mr) >= top_count:
+                        break
+                except Exception:
+                    continue
+            return screened_mr[:top_count]
+        except Exception as exc:
+            logger.error("평균회귀 마켓 스크리닝 중 오류: %s", exc)
             return []
 

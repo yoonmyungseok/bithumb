@@ -586,6 +586,74 @@ class UpbitAPI:
                     self._shared_candle_inflight.pop(cache_key, None)
                     wait_event.set()
 
+    def get_daily_candles(
+        self,
+        count: int = 120,
+        market: str = "KRW-BTC",
+        to: str | None = None,
+        force_refresh: bool = False,
+    ) -> list[dict[str, Any]]:
+        """
+        일봉(/v1/candles/days) 데이터 조회 (최신순 정렬 반환, BTC 1D EMA100 거시 레짐 판정용).
+        - 캐시 키를 분봉과 분리((market, "1d", count))하고 TTL 3,600초를 적용해 공개 API 호출을 최소화한다.
+        - 조회 실패 시 빈 리스트를 반환해 호출부가 Fail-Closed로 처리하도록 보장한다.
+        """
+        valid_set = self._get_valid_markets_set()
+        if valid_set and market not in valid_set:
+            return []
+
+        cache_key = (market, "1d", count)
+        ttl = 3600.0
+        cache_owner = False
+        wait_event: threading.Event | None = None
+        if not to and not force_refresh:
+            with self._shared_candle_cache_lock:
+                cached = self._candle_cache.get(cache_key)
+                if cached:
+                    ts, data = cached
+                    if (time.time() - ts) < ttl and data:
+                        self._shared_runtime_metrics["candle_cache_hits"] += 1
+                        return list(data)
+                self._shared_runtime_metrics["candle_cache_misses"] += 1
+                wait_event = self._shared_candle_inflight.get(cache_key)
+                if wait_event is None:
+                    wait_event = threading.Event()
+                    self._shared_candle_inflight[cache_key] = wait_event
+                    cache_owner = True
+                else:
+                    self._shared_runtime_metrics["candle_coalesced_waits"] += 1
+
+            if not cache_owner:
+                wait_event.wait(timeout=12.0)
+                with self._shared_candle_cache_lock:
+                    cached = self._candle_cache.get(cache_key)
+                    if cached:
+                        ts, data = cached
+                        if (time.time() - ts) < ttl and data:
+                            self._shared_runtime_metrics["candle_cache_hits"] += 1
+                            return list(data)
+                return []
+
+        params: dict[str, Any] = {"market": market, "count": min(200, max(1, int(count)))}
+        if to:
+            params["to"] = to
+        try:
+            data = self._request("GET", "/candles/days", params=params)
+            if isinstance(data, list) and data:
+                if not to:
+                    with self._shared_candle_cache_lock:
+                        self._candle_cache[cache_key] = (time.time(), list(data))
+                return data
+            return []
+        except Exception as exc:
+            logger.debug("일봉 조회 실패(%s): %s", market, exc)
+            return []
+        finally:
+            if cache_owner and wait_event is not None:
+                with self._shared_candle_cache_lock:
+                    self._shared_candle_inflight.pop(cache_key, None)
+                    wait_event.set()
+
     def get_orderbooks(self, markets: list[str]) -> list[dict[str, Any]]:
         """
         여러 마켓의 실시간 호가창 정보 일괄 조회 (Upbit batch query /orderbook?markets=...)
