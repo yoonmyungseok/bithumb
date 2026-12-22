@@ -196,20 +196,18 @@ class GeminiDynamicModelsTests(unittest.TestCase):
 
         sorted_models = sorted(raw_models, key=GeminiAnalyzer._briefing_model_priority_key, reverse=True)
 
-        # 1. 최우선 1위는 반드시 gemini-3.8-flash
-        self.assertEqual(sorted_models[0], "gemini-3.8-flash")
+        # 1. 최우선은 Flash-Lite 계열 (3.5-flash-lite > 3.1-flash-lite)
+        self.assertEqual(sorted_models[0], "gemini-3.5-flash-lite")
+        self.assertEqual(sorted_models[1], "gemini-3.1-flash-lite")
 
-        # 2. 상위권은 사용 가능한 최신 Flash 모델 순서여야 함 (3.8 > 3.7 > 3.6 > 3.5 > 3)
-        self.assertEqual(sorted_models[1], "gemini-3.7-flash")
-        self.assertEqual(sorted_models[2], "gemini-3.6-flash")
-        self.assertEqual(sorted_models[3], "gemini-3.5-flash")
-        self.assertEqual(sorted_models[4], "gemini-3-flash")
+        # 2. 차순위는 사용 가능한 최신 Flash 모델 순서 (3.8 > 3.7 > 3.6 > 3.5 > 3)
+        self.assertEqual(sorted_models[2], "gemini-3.8-flash")
+        self.assertEqual(sorted_models[3], "gemini-3.7-flash")
+        self.assertEqual(sorted_models[4], "gemini-3.6-flash")
+        self.assertEqual(sorted_models[5], "gemini-3.5-flash")
+        self.assertEqual(sorted_models[6], "gemini-3-flash")
 
-        # 3. 그 다음은 Lite 계열 순서
-        self.assertEqual(sorted_models[5], "gemini-3.5-flash-lite")
-        self.assertEqual(sorted_models[6], "gemini-3.1-flash-lite")
-
-        # 4. Pro 모델은 tier -1로 맨 뒤에 배치됨
+        # 3. Pro 모델은 tier -1로 맨 뒤에 배치됨
         self.assertIn(sorted_models[7], ["gemini-2.5-pro", "gemini-pro"])
         self.assertIn(sorted_models[8], ["gemini-2.5-pro", "gemini-pro"])
 
@@ -240,11 +238,11 @@ class GeminiDynamicModelsTests(unittest.TestCase):
         self.assertNotIn("gemini-pro", models)
         self.assertNotIn("gemini-3.1-flash-lite-image", models)
 
-        # 1위는 3.8-flash
-        self.assertEqual(models[0], "gemini-3.8-flash")
-        # Flash 모델 순서 유지 확인
+        # 1위는 3.5-flash-lite
+        self.assertEqual(models[0], "gemini-3.5-flash-lite")
+        # 다음은 일반 Flash 모델 순서 유지 확인
         self.assertEqual(
-            models[:5],
+            models[1:6],
             [
                 "gemini-3.8-flash",
                 "gemini-3.7-flash",

@@ -49,7 +49,7 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         func = "async " + self._extract_function("fetchStrategyAnalytics")
         script = f"""
         const assert = require('node:assert/strict');
-        const state = {{ activeExchange: 'upbit', defaultExchange: 'upbit', isAnalyticsLoading: false }};
+        const state = {{ activeExchange: 'upbit', defaultExchange: 'upbit', isAnalyticsLoading: false, analyticsCache: {{}}, analyticsRenderedKey: null }};
         const exchangeNames = {{ upbit: '업비트', bithumb: '빗썸' }};
         const status = {{ textContent: '' }};
         const makeSection = () => {{ const section = {{ hidden: false }}; section.classList = {{ add() {{ section.hidden = true; }}, toggle(_, value) {{ section.hidden = value; }} }}; return section; }};
@@ -71,17 +71,20 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
           assert.equal(kpiSection.hidden, false);
           assert.match(status.textContent, /업비트.*최근 14일/);
           failKpi = true;
+          delete state.analyticsCache['upbit:14'];
           await fetchStrategyAnalytics(14);
           assert.equal(funnelSection.hidden, false);
           assert.equal(kpiSection.hidden, true);
           assert.match(status.textContent, /KPI 조회 실패/);
           failKpi = false;
           exchange = 'bithumb';
+          delete state.analyticsCache['upbit:14'];
           await fetchStrategyAnalytics(14);
           assert.equal(funnelSection.hidden, true);
           assert.equal(kpiSection.hidden, true);
           assert.match(status.textContent, /확인 불가/);
           ok = false;
+          delete state.analyticsCache['upbit:14'];
           await fetchStrategyAnalytics(14);
           assert.equal(funnelSection.hidden, true);
           assert.deepEqual(renders.at(-1), [{{}}, {{}}]);

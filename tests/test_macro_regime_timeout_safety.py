@@ -145,8 +145,8 @@ class MacroRegimeTimeoutSafetyTests(unittest.TestCase):
         candidates = analyzer.get_macro_candidate_models(limit=3)
 
         self.assertLessEqual(len(candidates), 3)
-        # 상위 1, 2순위는 일반 Flash (3.8, 3.7 등)
-        self.assertTrue(any("3.8-flash" in m or "3.7-flash" in m for m in candidates[:2]))
+        # 상위 1, 2순위는 안정 Flash-Lite (3.5, 3.1)
+        self.assertEqual(candidates[:2], ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
         # 순차 폴백 목록에 flash-lite가 포함되어 타임아웃 연쇄 발생을 방지
         self.assertTrue(any("flash-lite" in m for m in candidates))
 

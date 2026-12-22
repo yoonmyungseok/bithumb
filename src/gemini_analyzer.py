@@ -142,21 +142,21 @@ class GeminiAnalyzer:
     # 하위 호환성을 위한 참조
     STABLE_MODELS = FALLBACK_MODELS
 
-    # 브리핑 전용 Fallback 모델 (하루 1회 발송용 최신 Hydrogen/Flash 모델 순차 구성, Pro 모델 완전 배제)
+    # 브리핑 전용 Fallback 모델 (503·타임아웃 빈발 모델을 후순위로 내리고 Flash-Lite 3.5 우선 중심으로 통일, Pro 모델 배제)
     BRIEFING_FALLBACK_MODELS: ClassVar[list[str]] = [
-        "gemini-4-hydrogen",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-4-hydrogen",
     ]
 
-    # 거시 레짐(Macro Regime) 정밀 진단 전용 Fallback 모델 (안정 응답 Flash 우선 ➜ Flash-Lite 순차 폴백, 503·타임아웃 빈발 모델 후순위)
+    # 거시 레짐(Macro Regime) 정밀 진단 전용 Fallback 모델 (안정 응답 Flash-Lite 3.5 우선 ➜ Flash ➜ Hydrogen 후순위)
     MACRO_FALLBACK_MODELS: ClassVar[list[str]] = [
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
         "gemini-4-hydrogen",
     ]
 
@@ -326,22 +326,22 @@ class GeminiAnalyzer:
     def _briefing_model_priority_key(cls, name: str) -> tuple[int, float, int, int, str]:
         """
         일일 브리핑용 Gemini 모델 우선순위 점수 산출 함수 (내림차순 정렬)
-        1순위(Tier 2): 일반 flash 계열 (분석력/문장력 최우선, gemini-3.8-flash 우선)
-        2순위(Tier 1): pro 계열
-        3순위(Tier 0): flash-lite 계열 (폴백용)
+        1순위(Tier 2): flash-lite 계열 (3.5-flash-lite 등 안정 응답 최우선)
+        2순위(Tier 1): 일반 flash 계열 (폴백용)
+        3순위(Tier 0): hydrogen 계열 (503·타임아웃 빈발로 후순위)
+        Pro 및 기타 모델: 완전 배제 (-1)
         세부 정렬: 최신 버전 번호(예: 3.8 > 3.7 > 3.5 > 3.1 > 2.5), latest 별칭, 정식 릴리스 우선
         """
         lower_name = name.lower()
 
-        # 1. Tier 판별: hydrogen = 2, 일반 flash = 1, flash-lite = 0, pro 및 기타 = -1 (Pro 모델 완전 배제)
         if "pro" in lower_name:
             tier = -1
-        elif "hydrogen" in lower_name:
-            tier = 2
         elif "flash-lite" in lower_name:
-            tier = 0
+            tier = 2
         elif "flash" in lower_name:
             tier = 1
+        elif "hydrogen" in lower_name:
+            tier = 0
         else:
             tier = -1
 
@@ -364,10 +364,10 @@ class GeminiAnalyzer:
     def _macro_model_priority_key(cls, name: str) -> tuple[int, float, int, int, str]:
         """
         거시 레짐 진단용 Gemini 모델 우선순위 점수 산출 함수 (내림차순 정렬)
-        1순위(Tier 1): 일반 flash 계열 (추론력/거시판단 최우선, gemini-3.8-flash 우선)
-        2순위(Tier 0): flash-lite 계열 (폴백용)
+        1순위(Tier 2): flash-lite 계열 (3.5-flash-lite 등 안정 응답 최우선)
+        2순위(Tier 1): 일반 flash 계열 (폴백용)
+        3순위(Tier 0): hydrogen 계열 (503·타임아웃 빈발로 후순위)
         Pro 및 기타 모델: 완전 배제 (-1)
-        세부 정렬: 최신 버전 번호(3.8 > 3.7 > 3.5 > 3.1 > 2.5), latest 별칭, 정식 릴리스 우선
         """
         return cls._briefing_model_priority_key(name)
 
@@ -641,10 +641,6 @@ class GeminiAnalyzer:
                 and GeminiTelemetry.can_call_model(m, for_emergency_exit=False)
             ]
             if usable:
-                flash_models = [m for m in usable if "flash-lite" not in m.lower()]
-                lite_models = [m for m in usable if "flash-lite" in m.lower()]
-                if flash_models and lite_models and limit >= 3:
-                    return flash_models[:limit - 1] + lite_models[:1]
                 return usable[:limit]
             fallback_usable = [
                 m for m in self.MACRO_FALLBACK_MODELS
@@ -652,11 +648,6 @@ class GeminiAnalyzer:
                 and "pro" not in m.lower()
                 and GeminiTelemetry.can_call_model(m, for_emergency_exit=False)
             ]
-            if fallback_usable:
-                flash_models = [m for m in fallback_usable if "flash-lite" not in m.lower()]
-                lite_models = [m for m in fallback_usable if "flash-lite" in m.lower()]
-                if flash_models and lite_models and limit >= 3:
-                    return flash_models[:limit - 1] + lite_models[:1]
             return fallback_usable[:limit]
 
     @property

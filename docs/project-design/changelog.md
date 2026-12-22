@@ -1,5 +1,11 @@
 # 변경 이력
 
+## 2026-12-22 Gemini 모델 우선순위 통일 및 쿨다운 영속화·지수 백오프
+
+- `src/ai_provider.py`, `src/gemini_analyzer.py`: `TRADING_MODELS`, `MACRO_FALLBACK_MODELS`, `BRIEFING_FALLBACK_MODELS` 및 동적 정렬(`_briefing_model_priority_key`, `_macro_model_priority_key`)을 모두 `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-4-hydrogen` 순으로 통일해 503·타임아웃 빈발 모델의 선행 호출과 불필요한 폴백을 줄였다.
+- `src/ai_provider.py`: `BaseGeminiProvider`에 거래소별 격리 쿨다운 영속화(`gemini_model_cooldowns.json`, 원자적 저장·재시작 복원, 서브클래스 속성 분리 방지를 위해 `BaseGeminiProvider` 클래스 상태 직접 참조)와 5xx(300초 기준)·타임아웃(600초 기준) 연속 실패 지수 백오프(상한 1800초, HTTP 200 성공 시 연속 실패 카운터 초기화)를 추가했다.
+- `tests/test_gemini_cooldown_backoff.py`, `tests/test_gemini_macro_flash.py`, `tests/test_gemini_dynamic_models.py`, `tests/test_upbit_gemini_fail_closed.py`, `tests/test_macro_regime_timeout_safety.py`: 새 우선순위 기준 반영 및 영속화·지수 백오프·성공 시 리셋 단위 테스트(53건 통과)를 추가/갱신했다.
+
 ## 2026-12-21 업비트 단독 운영 시 대시보드 통합 탭 숨김
 
 - `dashboard/src/app.js`: `canSelectExchange()`에서 활성 거래소가 2개 이상(`state.enabledExchanges.length > 1`)일 때만 `combined` 탭을 허용하도록 변경하고, 초기 진입 탭을 `state.defaultExchange || 'upbit'`로 맞췄다.

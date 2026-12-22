@@ -33,15 +33,14 @@ class GeminiMacroFlashTests(unittest.TestCase):
 
         sorted_models = sorted(raw_models, key=GeminiAnalyzer._macro_model_priority_key, reverse=True)
 
-        # 1. 1위는 가장 최신 일반 flash인 3.8-flash
-        self.assertEqual(sorted_models[0], "gemini-3.8-flash")
-        # 2. 일반 Flash 순위: 3.8 > 3.7 > 3.5
-        self.assertEqual(sorted_models[1], "gemini-3.7-flash")
-        self.assertEqual(sorted_models[2], "gemini-3.5-flash")
-        # 3. 그 다음 순위는 Flash-Lite 순차
-        self.assertEqual(sorted_models[3], "gemini-3.5-flash-lite")
-        self.assertEqual(sorted_models[4], "gemini-3.1-flash-lite")
-        # 4. Pro 모델은 최하위 (배제 대상)
+        # 1. 1위는 안정 응답 우선인 flash-lite 계열 최신(3.5-flash-lite > 3.1-flash-lite)
+        self.assertEqual(sorted_models[0], "gemini-3.5-flash-lite")
+        self.assertEqual(sorted_models[1], "gemini-3.1-flash-lite")
+        # 2. 다음 순위는 일반 Flash(3.8 > 3.7 > 3.5)
+        self.assertEqual(sorted_models[2], "gemini-3.8-flash")
+        self.assertEqual(sorted_models[3], "gemini-3.7-flash")
+        self.assertEqual(sorted_models[4], "gemini-3.5-flash")
+        # 3. Pro 모델은 최하위 (배제 대상)
         self.assertEqual(sorted_models[5], "gemini-pro")
 
     @patch("requests.get")
@@ -64,9 +63,9 @@ class GeminiMacroFlashTests(unittest.TestCase):
 
         self.assertNotIn("text-embedding-004", models)
         self.assertNotIn("gemini-2.5-pro", models)
-        self.assertEqual(models[0], "gemini-3.8-flash")
-        self.assertEqual(models[1], "gemini-3.7-flash")
-        self.assertIn("gemini-3.5-flash-lite", models)
+        self.assertEqual(models[0], "gemini-3.5-flash-lite")
+        self.assertEqual(models[1], "gemini-3.8-flash")
+        self.assertEqual(models[2], "gemini-3.7-flash")
 
     @patch("ai_provider.requests.post")
     def test_diagnose_macro_regime_prompt_includes_4h_and_uses_flash(self, mock_post):
@@ -98,7 +97,7 @@ class GeminiMacroFlashTests(unittest.TestCase):
 
         # post 호출 인자 검증
         called_url = mock_post.call_args.args[0]
-        self.assertIn("gemini-3.8-flash", called_url)  # 최우선 모델인 3.8-flash로 호출되었는지 확인
+        self.assertIn("gemini-3.5-flash-lite", called_url)  # 최우선 모델인 3.5-flash-lite로 호출되었는지 확인
 
         # 프롬프트 내용에 4시간봉 지표(EMA, 4H, 고점 대비)가 주입되었는지 확인
         post_json = mock_post.call_args.kwargs.get("json", {})
@@ -134,11 +133,11 @@ class GeminiMacroFlashTests(unittest.TestCase):
 
         self.assertEqual(result["regime"], "NORMAL")
         self.assertEqual(mock_post.call_count, 2)
-        # 첫 호출은 3.8-flash, 두 번째 폴백 호출은 차순위 모델
+        # 첫 호출은 3.5-flash-lite, 두 번째 폴백 호출은 차순위 모델(3.1-flash-lite)
         first_url = mock_post.call_args_list[0].args[0]
         second_url = mock_post.call_args_list[1].args[0]
-        self.assertIn("gemini-3.8-flash", first_url)
-        self.assertIn("gemini-3.6-flash", second_url)
+        self.assertIn("gemini-3.5-flash-lite", first_url)
+        self.assertIn("gemini-3.1-flash-lite", second_url)
 
     @patch("ai_provider.requests.get")
     def test_bithumb_gemini_provider_models_for_purpose(self, mock_get):
@@ -158,10 +157,10 @@ class GeminiMacroFlashTests(unittest.TestCase):
         trading_models = provider.models_for("trading")
         self.assertEqual(trading_models, ["gemini-3.5-flash-lite"])
 
-        # macro 목적: 거시 진단은 Flash 우선 후보군 반환
+        # macro 목적: 거시 진단은 Flash-Lite(3.5) 우선 후보군 반환
         macro_models = provider.models_for("macro")
-        self.assertEqual(macro_models[0], "gemini-3.8-flash")
-        self.assertIn("gemini-3.5-flash-lite", macro_models)
+        self.assertEqual(macro_models[0], "gemini-3.5-flash-lite")
+        self.assertIn("gemini-3.8-flash", macro_models)
 
     @patch("ai_provider.requests.post")
     def test_diagnose_macro_regime_background_non_blocking_and_updates_cache(self, mock_post):

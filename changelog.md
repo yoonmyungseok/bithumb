@@ -1,5 +1,10 @@
 # 변경 이력
 
+## 2026-12-22
+
+- Gemini `TRADING`/`MACRO`/`BRIEFING` 기본 모델 우선순위와 동적 정렬을 `gemini-3.5-flash-lite` 중심으로 통일하고 `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-4-hydrogen`을 후순위로 배치했다.
+- Gemini 모델 쿨다운과 연속 실패 횟수를 거래소별 `gemini_model_cooldowns.json`에 원자적으로 영속화해 재시작 시 만료 전 쿨다운이 초기화되지 않도록 개선하고, 5xx(300초~1800초)·타임아웃(600초~1800초) 지수 백오프 및 HTTP 200 성공 시 리셋을 적용했다.
+
 ## 2026-12-21
 
 - 스윙 4시간봉 보호 청산은 확정봉 장애의 관측 지속 시간이 12시간에 도달하면 허용한다. AI `RUNNER_HOLD`와 `TIGHTEN_STOP`에 공통 손절 보호 기준을 적용한다.

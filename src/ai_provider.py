@@ -825,52 +825,195 @@ class BaseGeminiProvider:
     exchange = "base"
     is_entry_fail_closed = True
 
-    # 신규 BUY 진입은 Flash-Lite 계열(3.5 우선 후 3.1 순차 폴백)을 우선하며, Hydrogen 모델을 폴백으로 허용한다.
+    # 신규 BUY 진입·거시 레짐·브리핑 모두 503·타임아웃 빈발 모델을 후순위로 내리고 Flash-Lite(3.5 우선 후 3.1) 중심으로 통일한다.
     TRADING_MODELS = [
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
         "gemini-4-hydrogen",
     ]
     TRADING_MODEL = TRADING_MODELS[0]
-    # 거시 레짐은 503·타임아웃 빈발 모델(gemini-4-hydrogen)을 후순위로 내려 3.8-flash 계열과 Flash-Lite 폴백 도달률을 높인다.
     MACRO_FALLBACK_MODELS = [
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
         "gemini-4-hydrogen",
     ]
     BRIEFING_FALLBACK_MODELS = [
-        "gemini-4-hydrogen",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-4-hydrogen",
     ]
+
+    # 5xx / 타임아웃 지수 백오프 설정 (5분 매매 사이클과 맞물린 반복 재시도 완화)
+    SERVER_ERROR_BASE_COOLDOWN_SEC: ClassVar[float] = 300.0
+    TIMEOUT_BASE_COOLDOWN_SEC: ClassVar[float] = 600.0
+    MAX_TRANSIENT_COOLDOWN_SEC: ClassVar[float] = 1800.0
 
     SYSTEM_INSTRUCTION: str = ""
     BRIEFING_SYSTEM_INSTRUCTION: str = ""
 
-    # 모델별 쿨다운(429/할당량 초과) 만료 시점 캐시 (거래소별 격리)
+    # 모델별 쿨다운(429/할당량 초과/5xx/타임아웃) 및 연속 실패 횟수 캐시 (거래소별 격리 + 디스크 영속화)
     _COOLDOWNS_BY_EXCHANGE: ClassVar[dict[str, dict[str, float]]] = {}
     _COOLDOWN_REASONS_BY_EXCHANGE: ClassVar[dict[str, dict[str, str]]] = {}
+    _CONSECUTIVE_FAILURES_BY_EXCHANGE: ClassVar[dict[str, dict[str, int]]] = {}
+    _COOLDOWN_LOADED_PATH: ClassVar[str] = ""
+    _COOLDOWN_STORE_PATH_OVERRIDE: ClassVar[str] = ""
     _COOLDOWN_LOCK: ClassVar[threading.RLock] = threading.RLock()
 
     @classmethod
-    def clear_cooldowns(cls, exchange: str | None = None) -> None:
+    def _cooldown_storage_path(cls) -> str:
+        """거래소별 Gemini 모델 쿨다운 영속 파일 경로를 반환합니다."""
+        if BaseGeminiProvider._COOLDOWN_STORE_PATH_OVERRIDE:
+            return BaseGeminiProvider._COOLDOWN_STORE_PATH_OVERRIDE
+        telemetry_path = str(getattr(AIProviderTelemetry, "_storage_path", "") or "").strip()
+        if not telemetry_path:
+            return ""
+        base_dir = os.path.dirname(telemetry_path)
+        return os.path.join(base_dir, "gemini_model_cooldowns.json") if base_dir else ""
+
+    @classmethod
+    def configure_cooldown_store(cls, path: str | None = None) -> None:
+        """테스트 및 런타임에서 쿨다운 영속 파일 경로를 지정합니다."""
+        with BaseGeminiProvider._COOLDOWN_LOCK:
+            BaseGeminiProvider._COOLDOWN_STORE_PATH_OVERRIDE = str(path or "").strip()
+            BaseGeminiProvider._COOLDOWN_LOADED_PATH = ""
+
+    @classmethod
+    def _load_cooldowns_locked(cls, force: bool = False) -> None:
+        """영속 파일에서 만료되지 않은 모델 쿨다운 및 연속 실패 횟수를 복원합니다."""
+        storage_path = BaseGeminiProvider._cooldown_storage_path()
+        if not storage_path:
+            return
+        if not force and BaseGeminiProvider._COOLDOWN_LOADED_PATH == storage_path:
+            return
+        BaseGeminiProvider._COOLDOWN_LOADED_PATH = storage_path
+        if not os.path.exists(storage_path):
+            return
+        now = time.time()
+        try:
+            with open(storage_path, "r", encoding="utf-8") as file:
+                payload = json.load(file)
+            if not isinstance(payload, dict):
+                return
+            raw_cooldowns = payload.get("cooldowns", {})
+            if not isinstance(raw_cooldowns, dict):
+                return
+            for exchange, models in raw_cooldowns.items():
+                if not isinstance(models, dict):
+                    continue
+                ex = str(exchange).strip().lower()
+                if not ex:
+                    continue
+                ex_exp = BaseGeminiProvider._COOLDOWNS_BY_EXCHANGE.setdefault(ex, {})
+                ex_reason = BaseGeminiProvider._COOLDOWN_REASONS_BY_EXCHANGE.setdefault(ex, {})
+                ex_fail = BaseGeminiProvider._CONSECUTIVE_FAILURES_BY_EXCHANGE.setdefault(ex, {})
+                for model, entry in models.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    m = str(model).strip()
+                    if not m:
+                        continue
+                    expire_at = float(entry.get("expire_at", 0.0) or 0.0)
+                    failures = int(entry.get("consecutive_failures", 0) or 0)
+                    reason = str(entry.get("reason", "") or "")
+                    if expire_at > now:
+                        if expire_at > ex_exp.get(m, 0.0):
+                            ex_exp[m] = expire_at
+                            if reason:
+                                ex_reason[m] = reason
+                        if failures > ex_fail.get(m, 0):
+                            ex_fail[m] = failures
+                    elif failures > 0 and failures > ex_fail.get(m, 0):
+                        # 쿨다운은 만료됐더라도 아직 성공 응답 전이라면 연속 실패 이력을 보존한다.
+                        ex_fail[m] = failures
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            logger.debug("Gemini 모델 쿨다운 복원 실패(무시): %s", exc)
+
+    @classmethod
+    def _save_cooldowns_locked(cls) -> None:
+        """거래소별 모델 쿨다운 및 연속 실패 횟수를 원자적으로 디스크에 저장합니다."""
+        storage_path = BaseGeminiProvider._cooldown_storage_path()
+        if not storage_path:
+            return
+        now = time.time()
+        try:
+            os.makedirs(os.path.dirname(storage_path), exist_ok=True)
+            serialized: dict[str, dict[str, dict[str, Any]]] = {}
+            all_exchanges = (
+                set(BaseGeminiProvider._COOLDOWNS_BY_EXCHANGE.keys())
+                | set(BaseGeminiProvider._CONSECUTIVE_FAILURES_BY_EXCHANGE.keys())
+            )
+            for ex in sorted(all_exchanges):
+                ex_exp = BaseGeminiProvider._COOLDOWNS_BY_EXCHANGE.get(ex, {})
+                ex_reason = BaseGeminiProvider._COOLDOWN_REASONS_BY_EXCHANGE.get(ex, {})
+                ex_fail = BaseGeminiProvider._CONSECUTIVE_FAILURES_BY_EXCHANGE.get(ex, {})
+                all_models = set(ex_exp.keys()) | set(ex_fail.keys())
+                ex_payload: dict[str, dict[str, Any]] = {}
+                for m in sorted(all_models):
+                    exp = float(ex_exp.get(m, 0.0) or 0.0)
+                    failures = int(ex_fail.get(m, 0) or 0)
+                    if exp <= now and failures <= 0:
+                        continue
+                    ex_payload[m] = {
+                        "expire_at": exp if exp > now else 0.0,
+                        "reason": str(ex_reason.get(m, "") or "") if exp > now else "",
+                        "consecutive_failures": max(0, failures),
+                    }
+                if ex_payload:
+                    serialized[ex] = ex_payload
+
+            temp_path = f"{storage_path}.tmp"
+            with open(temp_path, "w", encoding="utf-8") as file:
+                json.dump({"updated_at": now, "cooldowns": serialized}, file, ensure_ascii=False, indent=2)
+            os.replace(temp_path, storage_path)
+            BaseGeminiProvider._COOLDOWN_LOADED_PATH = storage_path
+        except (OSError, ValueError, TypeError) as exc:
+            logger.debug("Gemini 모델 쿨다운 저장 실패(무시): %s", exc)
+
+    def _compute_transient_backoff(self, model: str, *, base_sec: float) -> tuple[float, int]:
+        """5xx/타임아웃 연속 실패 횟수를 증가시키고 지수 백오프 쿨다운(초)을 반환합니다."""
+        with self._COOLDOWN_LOCK:
+            self._load_cooldowns_locked()
+            ex_fail = self._CONSECUTIVE_FAILURES_BY_EXCHANGE.setdefault(self.exchange, {})
+            failures = int(ex_fail.get(model, 0) or 0) + 1
+            ex_fail[model] = failures
+            duration = min(self.MAX_TRANSIENT_COOLDOWN_SEC, float(base_sec) * (2 ** (failures - 1)))
+            self._save_cooldowns_locked()
+            return duration, failures
+
+    def _reset_model_failure_count(self, model: str) -> None:
+        """HTTP 200 정상 응답 시 해당 모델의 연속 실패 카운터를 초기화합니다."""
+        with self._COOLDOWN_LOCK:
+            self._load_cooldowns_locked()
+            ex_fail = self._CONSECUTIVE_FAILURES_BY_EXCHANGE.get(self.exchange, {})
+            if model in ex_fail:
+                ex_fail.pop(model, None)
+                self._save_cooldowns_locked()
+
+    @classmethod
+    def clear_cooldowns(cls, exchange: str | None = None, *, clear_persisted: bool = True) -> None:
         """단위 테스트 및 세션 재시작을 위한 모델 쿨다운 초기화"""
-        with cls._COOLDOWN_LOCK:
+        with BaseGeminiProvider._COOLDOWN_LOCK:
             if exchange:
-                cls._COOLDOWNS_BY_EXCHANGE.pop(exchange, None)
-                cls._COOLDOWN_REASONS_BY_EXCHANGE.pop(exchange, None)
+                BaseGeminiProvider._COOLDOWNS_BY_EXCHANGE.pop(exchange, None)
+                BaseGeminiProvider._COOLDOWN_REASONS_BY_EXCHANGE.pop(exchange, None)
+                BaseGeminiProvider._CONSECUTIVE_FAILURES_BY_EXCHANGE.pop(exchange, None)
             else:
-                cls._COOLDOWNS_BY_EXCHANGE.clear()
-                cls._COOLDOWN_REASONS_BY_EXCHANGE.clear()
+                BaseGeminiProvider._COOLDOWNS_BY_EXCHANGE.clear()
+                BaseGeminiProvider._COOLDOWN_REASONS_BY_EXCHANGE.clear()
+                BaseGeminiProvider._CONSECUTIVE_FAILURES_BY_EXCHANGE.clear()
+            if clear_persisted:
+                BaseGeminiProvider._save_cooldowns_locked()
+                BaseGeminiProvider._COOLDOWN_LOADED_PATH = ""
 
     def is_model_cooling_down(self, model: str) -> bool:
         """모델의 쿨다운 만료 여부를 확인하고 만료 시 자동 해제합니다."""
         now = time.time()
         with self._COOLDOWN_LOCK:
+            self._load_cooldowns_locked()
             exchange_map = self._COOLDOWNS_BY_EXCHANGE.setdefault(self.exchange, {})
             exp = exchange_map.get(model, 0.0)
             if exp <= now:
@@ -878,6 +1021,7 @@ class BaseGeminiProvider:
                     exchange_map.pop(model, None)
                     reason_map = self._COOLDOWN_REASONS_BY_EXCHANGE.setdefault(self.exchange, {})
                     reason_map.pop(model, None)
+                    self._save_cooldowns_locked()
                 return False
             return True
 
@@ -901,6 +1045,7 @@ class BaseGeminiProvider:
             expire_at = now + 300.0  # 기본 5분(300초)
 
         with self._COOLDOWN_LOCK:
+            self._load_cooldowns_locked()
             exchange_map = self._COOLDOWNS_BY_EXCHANGE.setdefault(self.exchange, {})
             current_exp = exchange_map.get(model, 0.0)
             reason_map = self._COOLDOWN_REASONS_BY_EXCHANGE.setdefault(self.exchange, {})
@@ -917,6 +1062,7 @@ class BaseGeminiProvider:
 
             exchange_map[model] = expire_at
             reason_map[model] = reason
+            self._save_cooldowns_locked()
 
         # GeminiAnalyzer 전역 캐시와도 동기화 (분석기 라우터 연동)
         try:
@@ -952,10 +1098,12 @@ class BaseGeminiProvider:
     def clear_model_cooldown(self, model: str) -> None:
         """지정된 모델의 쿨다운을 거래소 캐시 및 GeminiAnalyzer에서 해제합니다."""
         with self._COOLDOWN_LOCK:
+            self._load_cooldowns_locked()
             exchange_map = self._COOLDOWNS_BY_EXCHANGE.setdefault(self.exchange, {})
             exchange_map.pop(model, None)
             reason_map = self._COOLDOWN_REASONS_BY_EXCHANGE.setdefault(self.exchange, {})
             reason_map.pop(model, None)
+            self._save_cooldowns_locked()
         try:
             from gemini_analyzer import GeminiAnalyzer
             with GeminiAnalyzer._CLASS_LOCK:
@@ -1273,15 +1421,19 @@ class BaseGeminiProvider:
                                 reason=f"429 Rate Limit (일시 초과, Retry-After={retry_after_str or 'None'})",
                             )
                     elif status_code in (500, 502, 503, 504):
+                        backoff_sec, failures = self._compute_transient_backoff(
+                            model, base_sec=self.SERVER_ERROR_BASE_COOLDOWN_SEC,
+                        )
                         self.set_model_cooldown(
-                            model, duration_sec=300.0,
-                            reason=f"HTTP {status_code} 서버 일시 장애 ({error_code or 'UNAVAILABLE'})",
+                            model, duration_sec=backoff_sec,
+                            reason=f"HTTP {status_code} 서버 일시 장애 ({error_code or 'UNAVAILABLE'}, 연속 {failures}회)",
                         )
                     elif status_code == 404:
                         self._register_unsupported_model_404(model)
                     last_result = ProviderResult(None, model, error_kind, status_code, error_code)
                     failed_models.append(model)
                     continue
+                self._reset_model_failure_count(model)
                 value = _parse_json_text(self._extract_text(response.json()) or "")
                 if value is None:
                     last_result = ProviderResult(None, model, "invalid_json", status_code)
@@ -1302,9 +1454,12 @@ class BaseGeminiProvider:
                 return self._record_entry_safety(res, context)
             except requests.exceptions.Timeout:
                 error_kind = "timeout"
+                backoff_sec, failures = self._compute_transient_backoff(
+                    model, base_sec=self.TIMEOUT_BASE_COOLDOWN_SEC,
+                )
                 self.set_model_cooldown(
-                    model, duration_sec=600.0,
-                    reason="API 호출 타임아웃 (서버 무응답)",
+                    model, duration_sec=backoff_sec,
+                    reason=f"API 호출 타임아웃 (서버 무응답, 연속 {failures}회)",
                 )
                 last_result = ProviderResult(None, model, error_kind, status_code, error_code)
                 failed_models.append(model)
@@ -1402,9 +1557,12 @@ class BaseGeminiProvider:
                                 reason=f"429 Rate Limit (일시 초과, Retry-After={retry_after_str or 'None'})",
                             )
                     elif status_code in (500, 502, 503, 504):
+                        backoff_sec, failures = self._compute_transient_backoff(
+                            model, base_sec=self.SERVER_ERROR_BASE_COOLDOWN_SEC,
+                        )
                         self.set_model_cooldown(
-                            model, duration_sec=300.0,
-                            reason=f"HTTP {status_code} 서버 일시 장애 ({error_code or 'UNAVAILABLE'})",
+                            model, duration_sec=backoff_sec,
+                            reason=f"HTTP {status_code} 서버 일시 장애 ({error_code or 'UNAVAILABLE'}, 연속 {failures}회)",
                         )
                     elif status_code == 404:
                         self._register_unsupported_model_404(model)
@@ -1413,6 +1571,7 @@ class BaseGeminiProvider:
                     last_error_code = error_code
                     continue
 
+                self._reset_model_failure_count(model)
                 response_data = response.json()
                 candidates = response_data.get("candidates", [])
                 if candidates and isinstance(candidates[0], dict) and candidates[0].get("finishReason") == "MAX_TOKENS":
@@ -1425,9 +1584,12 @@ class BaseGeminiProvider:
                 last_error = "invalid_response"
             except requests.exceptions.Timeout:
                 error_kind = "timeout"
+                backoff_sec, failures = self._compute_transient_backoff(
+                    model, base_sec=self.TIMEOUT_BASE_COOLDOWN_SEC,
+                )
                 self.set_model_cooldown(
-                    model, duration_sec=600.0,
-                    reason="API 호출 타임아웃 (서버 무응답)",
+                    model, duration_sec=backoff_sec,
+                    reason=f"API 호출 타임아웃 (서버 무응답, 연속 {failures}회)",
                 )
                 last_error = "timeout"
             except (requests.exceptions.RequestException, ValueError, TypeError, KeyError, IndexError):
