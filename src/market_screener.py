@@ -11,6 +11,7 @@ from market_policy import get_excluded_markets
 from order_safety.orderbook import calculate_tick_ratio
 from strategy_engine import (
     StrategyPolicy,
+    calculate_rolling_relative_strength,
     classify_listing_maturity,
     evaluate_swing_trend_entry,
     is_new_listing_eligible,
@@ -275,6 +276,9 @@ class MarketScreener:
 
             btc_ticker = next((t for t in all_tickers if t.get("market") == "KRW-BTC"), None)
             btc_change_rate = _safe_float(btc_ticker.get("signed_change_rate", btc_ticker.get("change_rate", 0.0))) if btc_ticker else 0.0
+            btc_candles_4h, btc_4h_status = self._load_four_hour_history("KRW-BTC")
+            if btc_4h_status != "AVAILABLE":
+                btc_candles_4h = []
 
             # 24시간 거래대금 기준 순위 맵 (수급 집중 주도주 우대 & 소외주 감점)
             sorted_by_val = sorted(
@@ -738,9 +742,14 @@ class MarketScreener:
 
             if not all_tickers:
                 return []
+            # 추가 API 호출 없이 다음 사이클 시장 폭(Breadth) 계산이 재사용하도록 보관한다.
+            self.last_scan_tickers = list(all_tickers)
 
             btc_ticker = next((t for t in all_tickers if t.get("market") == "KRW-BTC"), None)
             btc_change_rate = _safe_float(btc_ticker.get("signed_change_rate", btc_ticker.get("change_rate", 0.0))) if btc_ticker else 0.0
+            btc_candles_4h, btc_4h_status = self._load_four_hour_history("KRW-BTC")
+            if btc_4h_status != "AVAILABLE":
+                btc_candles_4h = []
 
             swing_candidates: list[dict[str, Any]] = []
             excluded_manual = get_excluded_manual_holdings()
@@ -786,9 +795,23 @@ class MarketScreener:
                 if not is_swing_ok:
                     continue
 
-                # 스윙 점수 산출: 메이저 소폭 가산점(15점) + 거래대금 로그 점수 + 상대강도 보너스
+                # 업비트 09:00 KST 리셋 편향을 완화하기 위해 이미 조회한 4H 캔들로 롤링 24H/72H BTC RS를 산출해 랭킹에 반영한다.
+                # 기존 당일 relative_strength 계약 및 RISK_OFF 사전 필터는 보존하고 롤링 RS가 유효할 때 50:50으로 블렌딩한다.
+                rolling_rs_info = calculate_rolling_relative_strength(
+                    candles_4h=candles_4h,
+                    btc_candles_4h=btc_candles_4h,
+                    fallback_rs=relative_strength,
+                )
+                rolling_comp_rs = float(rolling_rs_info["composite_rs"])
+                blended_rs = (
+                    (0.5 * relative_strength) + (0.5 * rolling_comp_rs)
+                    if rolling_rs_info["source"] != "FALLBACK"
+                    else relative_strength
+                )
+
+                # 스윙 점수 산출: 메이저 소폭 가산점(15점) + 거래대금 로그 점수 + 블렌딩 RS 보너스
                 major_bonus = StrategyPolicy.SWING_MAJOR_SCORE_BONUS if is_major else 0.0
-                rs_bonus = max(-10.0, min(30.0, relative_strength * 100.0))
+                rs_bonus = max(-10.0, min(30.0, blended_rs * 100.0))
                 score = major_bonus + (math.log10(max(1.0, acc_price_24h)) * 5.0) + rs_bonus
 
                 swing_candidates.append({
@@ -797,6 +820,9 @@ class MarketScreener:
                     "change_rate": change_rate,
                     "acc_trade_price_24h": acc_price_24h,
                     "relative_strength": relative_strength,
+                    "rolling_rs_24h": rolling_rs_info["rs_24h"],
+                    "rolling_rs_72h": rolling_rs_info["rs_72h"],
+                    "rolling_rs_composite": rolling_comp_rs,
                     "score": score,
                     "candidate_type": "SWING",
                     "strategy_mode": "SWING",
@@ -918,9 +944,14 @@ class MarketScreener:
                         all_tickers.append(ticker_res)
             if not all_tickers:
                 return []
+            # 추가 API 호출 없이 다음 사이클 시장 폭(Breadth) 계산이 재사용하도록 보관한다.
+            self.last_scan_tickers = list(all_tickers)
 
             btc_ticker = next((t for t in all_tickers if t.get("market") == "KRW-BTC"), None)
             btc_change_rate = _safe_float(btc_ticker.get("signed_change_rate", btc_ticker.get("change_rate", 0.0))) if btc_ticker else 0.0
+            btc_candles_4h, btc_4h_status = self._load_four_hour_history("KRW-BTC")
+            if btc_4h_status != "AVAILABLE":
+                btc_candles_4h = []
             excluded_manual = get_excluded_manual_holdings()
             min_alt_val = StrategyPolicy.SWING_MIN_TRADE_VALUE_KRW
 

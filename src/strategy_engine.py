@@ -25,6 +25,18 @@ def is_night_session(dt: datetime | None = None) -> bool:
     return StrategyPolicy.NIGHT_SESSION_START_HOUR <= kst_dt.hour < StrategyPolicy.NIGHT_SESSION_END_HOUR
 
 
+def is_us_volatility_session(dt: datetime | None = None) -> bool:
+    """KST 기준 미국장 변동성 구간(18:00 ~ 05:59) 여부를 판별한다."""
+    if dt is None:
+        kst_dt = get_kst_now()
+    else:
+        if getattr(dt, "tzinfo", None) is not None:
+            kst_dt = dt.astimezone(KST)
+        else:
+            kst_dt = dt
+    return kst_dt.hour >= 18 or kst_dt.hour < 6
+
+
 def is_weekend_session(dt: datetime | None = None) -> bool:
     """KST 기준 주말 저유동성 세션 (금요일 23:00 ~ 일요일 23:59:59) 판별."""
     if dt is None:
@@ -121,8 +133,50 @@ class StrategyPolicy:
     SWING_ALT_AUTO_BREAKEVEN_TRIGGER_PCT: float = 0.050  # 알트 스윙 자동 본전 발동 고점 (+5.0%, +3.0% 조기 털림 방지)
     SWING_ALT_AUTO_BREAKEVEN_STOP_PCT: float = 0.005     # 알트 스윙 1차 익절 전 자동 본전 마진 (+0.5%, 1차 익절 후 +1.5% 상향)
     SWING_SEVERE_DROP_PCT: float = 0.070                 # 스윙 실시간 휩소 완충 우회 급락 임계치 (-7.0%, 기본 손절 -5.5%와 하드스탑 -8.0% 사이)
-    # 1-3-3. 지정가 미체결 재정정 허용 계획가 버퍼 (상한 불변식 유지, 최초 제출가는 entry_price 유지)
-    LIMIT_ORDER_CHASE_BUFFER_PCT: float = 0.0015         # 스윙/고확신 미체결 재정정 상한 버퍼 (최대 +0.15%)
+    # 1-3-3. 지정가 미체결 재정정·스마트오더 허용 계획가 버퍼 & 분할익절 지정가 TTL
+    LIMIT_ORDER_CHASE_BUFFER_PCT: float = 0.0015         # 스윙/고확신 추격 버퍼 기본 비율 (+0.15%)
+    LIMIT_ORDER_CHASE_MIN_TICKS: int = 1                 # 1호가 비율이 0.15% 초과인 종목의 최소 추격 허용 틱 수
+    LIMIT_ORDER_CHASE_MAX_PCT: float = 0.0035            # 틱 버퍼 적용 시에도 절대 초과 금지 상한 (+0.35%)
+    PARTIAL_TP_LIMIT_TTL_SEC: int = 30                   # 수익권 1차/2차 분할익절 Ask1 지정가 TTL(초) — 만료 시 시장가 폴백
+
+    # 1-3-3-1. Phase 2 스윙 전용 MTF 알파 & 4H ATR 동적 손절·R-배수 익절·리스크 패리티 정책
+    SWING_MTF_ALPHA_ENABLED: bool = True                 # 스윙 전용 멀티타임프레임 알파 스코어 활성 (env 롤백 가능)
+    SWING_DYNAMIC_RISK_ENABLED: bool = True              # 4H ATR 기반 동적 손절·R-배수 익절·트레일링 활성 (env 롤백 가능)
+    SWING_MTF_MIN_ALPHA_SCORE: int = 60                  # 스윙 MTF 알파 최소 승인 점수 (NORMAL/BULL_TREND)
+    SWING_MTF_MIN_ALPHA_SCORE_RISK_OFF: int = 65         # 스윙 MTF 알파 최소 승인 점수 (RISK_OFF)
+    SWING_ATR_SL_MULTIPLIER: float = 2.0                 # 4H Wilder ATR 동적 손절 승수 (stop_dist = 2.0 * ATR_4H%)
+    SWING_MAJOR_MIN_SL_PCT: float = 0.020                # 메이저 스윙 최소 동적 손절폭 (-2.0%)
+    SWING_MAJOR_MAX_SL_PCT: float = 0.035                # 메이저 스윙 최대 동적 손절폭 (-3.5%)
+    SWING_ALT_MIN_SL_PCT: float = 0.035                  # 알트 스윙 최소 동적 손절폭 (-3.5%)
+    SWING_ALT_MAX_SL_PCT: float = 0.065                  # 알트 스윙 최대 동적 손절폭 (-6.5%)
+    SWING_BREAKEVEN_R_MULTIPLE: float = 1.5              # 자동 본전 스탑 발동 R-배수 (+1.5R)
+    SWING_TP1_R_MULTIPLE: float = 2.0                    # 1차 분할익절(40%) R-배수 (+2.0R)
+    SWING_TP2_R_MULTIPLE: float = 3.5                    # 2차 분할익절(30%) R-배수 (+3.5R)
+    SWING_TRAIL_START_R_MULTIPLE: float = 2.0            # 샹들리에 트레일링 개시 R-배수 (+2.0R)
+    SWING_TRAIL_ATR_MULTIPLIER: float = 2.0              # 4H ATR 샹들리에 트레일링 드롭 승수
+    SWING_MAJOR_TRAIL_MIN_DROP_PCT: float = 0.015        # 메이저 4H ATR 트레일링 최소 드롭폭 (1.5%)
+    SWING_MAJOR_TRAIL_MAX_DROP_PCT: float = 0.030        # 메이저 4H ATR 트레일링 최대 드롭폭 (3.0%)
+    SWING_ALT_TRAIL_MIN_DROP_PCT: float = 0.025          # 알트 4H ATR 트레일링 최소 드롭폭 (2.5%)
+    SWING_ALT_TRAIL_MAX_DROP_PCT: float = 0.055          # 알트 4H ATR 트레일링 최대 드롭폭 (5.5%)
+    SWING_MAJOR_MAX_SINGLE_POS_PCT: float = 0.35         # 스윙 리스크 패리티 단일 종목 상한 (메이저 35%)
+    SWING_ALT_MAX_SINGLE_POS_PCT: float = 0.30           # 스윙 리스크 패리티 단일 종목 상한 (알트 30%)
+
+    # 1-3-3-2. Phase 2-3 시장 폭(Breadth)·레짐 히스테리시스·72H BTC 베타 캡·18~05h 적응형 필터
+    MARKET_BREADTH_ENABLED: bool = True                  # 업비트 전체 KRW 시장 폭 레짐 보조 판정 활성
+    REGIME_HYSTERESIS_ENABLED: bool = True               # 비긴급 단기 레짐 전환 연속 N회 확인 히스테리시스 활성
+    REGIME_HYSTERESIS_CONFIRM_COUNT: int = 2             # 비긴급 레짐 전환 확정 연속 횟수
+    PORTFOLIO_BETA_CAP_ENABLED: bool = True              # 포트폴리오 72H 유효 BTC 베타 상한 캡 활성
+    PORTFOLIO_MAX_BTC_BETA: float = 1.35                 # 포트폴리오 유효 BTC 베타 상한 (1.35x)
+    PORTFOLIO_DEFAULT_BETA_MAJOR: float = 1.0            # 표본 부족 시 메이저 기본 베타
+    PORTFOLIO_DEFAULT_BETA_ALT: float = 1.25             # 표본 부족 시 알트 보수적 기본 베타
+    PORTFOLIO_BETA_MIN: float = 0.3                      # 개별 종목 베타 하한 클램프
+    PORTFOLIO_BETA_MAX: float = 2.5                      # 개별 종목 베타 상한 클램프
+    SWING_ADAPTIVE_SESSION_FILTER_ENABLED: bool = True   # 스윙 18~05h 돌파 추격 허들 상향 / 눌림 지지 정상 허용
+    SWING_US_SESSION_CHASE_ALPHA_PENALTY: int = 8        # 18~05h 돌파/확장 추격 시 알파 허들 가산점
+    SWING_US_SESSION_CHASE_ALLOC_RATIO: float = 0.70     # 18~05h 돌파/확장 추격 시 비중 축소 계수
+    SWING_PULLBACK_SUPPORT_MAX_ATR_DIST: float = 1.2     # 눌림목 지지 판별 최대 1H ATR 정규화 이격도
+    SWING_PULLBACK_SUPPORT_MAX_PCT_B: float = 0.65       # 눌림목 지지 판별 최대 5m %B
+    SWING_PULLBACK_SUPPORT_MIN_DROP_FROM_HIGH: float = 0.005  # 눌림목 지지 판별 직전 12봉 고점 대비 최소 눌림(0.5%)
 
     # 1-3-4. BTC 1D EMA100 거시 레짐 스위치 및 1H 과매도 평균회귀(MEAN_REVERSION) 정책
     MACRO_REGIME_SWITCH_ENABLED: bool = True             # BTC 1D EMA100 거시 레짐 스위치 (하락장 추세 스윙 차단)
@@ -171,6 +225,53 @@ class StrategyPolicy:
     def is_mr_enforcement_enabled(cls, exchange: str | None = None) -> bool:
         """1H 과매도 평균회귀 소액 실주문 허용 여부(기본 False: 관찰/Shadow)."""
         return cls._get_bool_env_flag("MR_ENFORCEMENT_ENABLED", cls.MR_ENFORCEMENT_ENABLED, exchange)
+
+    @classmethod
+    def is_swing_mtf_alpha_enabled(cls, exchange: str | None = None) -> bool:
+        """스윙 전용 멀티타임프레임 알파 스코어 활성화 여부 (env 즉시 롤백 지원)."""
+        return cls._get_bool_env_flag("SWING_MTF_ALPHA_ENABLED", cls.SWING_MTF_ALPHA_ENABLED, exchange)
+
+    @classmethod
+    def is_swing_dynamic_risk_enabled(cls, exchange: str | None = None) -> bool:
+        """4H ATR 동적 손절·R-배수 익절·트레일링 활성화 여부 (env 즉시 롤백 지원)."""
+        return cls._get_bool_env_flag("SWING_DYNAMIC_RISK_ENABLED", cls.SWING_DYNAMIC_RISK_ENABLED, exchange)
+
+    @classmethod
+    def is_market_breadth_enabled(cls, exchange: str | None = None) -> bool:
+        """업비트 시장 폭(Market Breadth) 레짐 보조 판정 활성화 여부."""
+        return cls._get_bool_env_flag("MARKET_BREADTH_ENABLED", cls.MARKET_BREADTH_ENABLED, exchange)
+
+    @classmethod
+    def is_regime_hysteresis_enabled(cls, exchange: str | None = None) -> bool:
+        """비긴급 단기 레짐 연속 2봉 히스테리시스 활성화 여부."""
+        return cls._get_bool_env_flag("REGIME_HYSTERESIS_ENABLED", cls.REGIME_HYSTERESIS_ENABLED, exchange)
+
+    @classmethod
+    def is_portfolio_beta_cap_enabled(cls, exchange: str | None = None) -> bool:
+        """포트폴리오 72H 유효 BTC 베타 캡 활성화 여부."""
+        return cls._get_bool_env_flag("PORTFOLIO_BETA_CAP_ENABLED", cls.PORTFOLIO_BETA_CAP_ENABLED, exchange)
+
+    @classmethod
+    def is_swing_adaptive_session_filter_enabled(cls, exchange: str | None = None) -> bool:
+        """스윙 18~05h 미국장 시간대별 적응형 필터 활성화 여부."""
+        return cls._get_bool_env_flag(
+            "SWING_ADAPTIVE_SESSION_FILTER_ENABLED",
+            cls.SWING_ADAPTIVE_SESSION_FILTER_ENABLED,
+            exchange,
+        )
+
+    @classmethod
+    def get_portfolio_max_btc_beta(cls) -> float:
+        """포트폴리오 유효 BTC 베타 상한(env PORTFOLIO_MAX_BTC_BETA 오버라이드 지원)."""
+        raw = os.getenv("PORTFOLIO_MAX_BTC_BETA", "").strip()
+        if raw:
+            try:
+                val = float(raw)
+                if 0.3 <= val <= 3.0:
+                    return val
+            except ValueError:
+                pass
+        return cls.PORTFOLIO_MAX_BTC_BETA
 
     @classmethod
     def get_auto_breakeven_trigger_pct(cls, is_swing: bool, is_major: bool) -> float:
@@ -900,12 +1001,15 @@ def calculate_planned_entry_price_cap(
     is_swing: bool = False,
     is_high_conviction: bool = False,
     buffer_pct: float | None = None,
+    tick_size: float = 0.0,
+    min_ticks: int | None = None,
+    max_buffer_pct: float | None = None,
 ) -> float:
     """
-    지정가 주문 제출 및 재정정에 공통 적용할 계획 진입가 상한(planned_entry_price)을 계산한다.
-    - 최초 지정가 제출가(order_price)는 눌림목 entry_price를 유지한다.
+    스마트오더 최초 제출 및 미체결 재정정에 공통 적용할 계획 진입가 상한(planned_entry_price)을 계산한다.
     - 스윙 또는 고확신(alpha >= 65, MOMENTUM_BREAKOUT, NEW_LISTING)이고 호가 스프레드가 0.50% 이내일 때만
-      최대 LIMIT_ORDER_CHASE_BUFFER_PCT(+0.15%) 이내의 재정정 허용 상한을 부여한다.
+      허용 추격 버퍼(+0.15% 기본, tick_size 제공 시 최소 min_ticks 틱)를 부여한다.
+    - 틱 버퍼를 적용하더라도 max_buffer_pct(기본 +0.35%) 및 current_price 기준 상한을 넘지 않는다.
     """
     if entry_price <= 0:
         return entry_price
@@ -925,26 +1029,62 @@ def calculate_planned_entry_price_cap(
     )
     if eff_buffer <= 0:
         return entry_price
-    capped = min(entry_price * (1.0 + eff_buffer), current_price * (1.0 + eff_buffer))
+    eff_max_buffer = (
+        float(max_buffer_pct)
+        if max_buffer_pct is not None
+        else max(eff_buffer, float(getattr(StrategyPolicy, "LIMIT_ORDER_CHASE_MAX_PCT", 0.0035)))
+    )
+    eff_min_ticks = (
+        int(min_ticks)
+        if min_ticks is not None
+        else int(getattr(StrategyPolicy, "LIMIT_ORDER_CHASE_MIN_TICKS", 1))
+    )
+    pct_cap = min(entry_price * (1.0 + eff_buffer), current_price * (1.0 + eff_buffer))
+    capped = pct_cap
+    if tick_size > 0 and eff_min_ticks > 0:
+        tick_cap = entry_price + (float(tick_size) * eff_min_ticks)
+        abs_max_cap = min(entry_price * (1.0 + eff_max_buffer), current_price * (1.0 + eff_max_buffer))
+        capped = min(max(pct_cap, tick_cap), abs_max_cap)
     return max(entry_price, capped)
 
 
+def calculate_partial_tp_limit_price(
+    orderbook: dict[str, Any] | None,
+    avg_buy_price: float = 0.0,
+    adjust_price_fn: Any = None,
+) -> float | None:
+    """
+    수익권 1차/2차 분할익절 지정가 제출용 최우선 매도호가(Ask 1)를 반환한다.
+    - 호가 미조회, 비정상 가격, 평단가 미만(수익권 훼손)인 경우 None을 반환해 시장가 폴백을 유도한다.
+    """
+    if not orderbook or not isinstance(orderbook, dict):
+        return None
+    units = orderbook.get("orderbook_units") or []
+    if not units or not isinstance(units[0], dict):
+        return None
+    try:
+        best_ask = float(units[0].get("ask_price", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(best_ask) or best_ask <= 0:
+        return None
+    if callable(adjust_price_fn):
+        try:
+            adj = float(adjust_price_fn(best_ask, side="ask"))
+            if math.isfinite(adj) and adj > 0:
+                best_ask = adj
+            else:
+                return None
+        except Exception:
+            return None
+    if avg_buy_price > 0 and best_ask < avg_buy_price:
+        return None
+    return best_ask
+
+
 def calculate_rsi_wilder(prices: list[float], period: int = 14) -> float:
-    """Wilder RMA 기반 표준 RSI를 계산한다 (prices는 최신순 index 0 = 최신)."""
-    if not prices or len(prices) < period + 1:
-        return 50.0
-    chrono = [float(p) for p in reversed(prices)]
-    gains = [max(0.0, chrono[i] - chrono[i - 1]) for i in range(1, len(chrono))]
-    losses = [max(0.0, chrono[i - 1] - chrono[i]) for i in range(1, len(chrono))]
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-    for g, loss_v in zip(gains[period:], losses[period:]):
-        avg_gain = (avg_gain * (period - 1) + g) / period
-        avg_loss = (avg_loss * (period - 1) + loss_v) / period
-    if avg_loss <= 0:
-        return 100.0 if avg_gain > 0 else 50.0
-    rs = avg_gain / avg_loss
-    return round(100.0 - (100.0 / (1.0 + rs)), 2)
+    """Wilder RMA 기반 표준 RSI를 계산한다 (calculate_rsi SSOT 위임)."""
+    return calculate_rsi(prices, period=period)
 
 
 def classify_btc_macro_regime(
@@ -1490,24 +1630,20 @@ global_orderbook_tracker = OrderbookFlowTracker(max_history=5)
 
 
 def calculate_rsi(prices: list[float], period: int = 14) -> float:
-    """Calculate standard Relative Strength Index (RSI)."""
-    if len(prices) < period + 1:
+    """Wilder RMA 기반 표준 RSI를 계산한다 (prices는 최신순 index 0 = 최신)."""
+    if not prices or len(prices) < period + 1 or period <= 0:
         return 50.0
-    # 최신 period + 1개만 슬라이스하여 불필요한 전체 배열 복사 및 메모리 할당 방지 (O(period))
-    subset = prices[:period + 1]
-    sum_gains = 0.0
-    sum_losses = 0.0
-    for i in range(period):
-        change = subset[i] - subset[i + 1]  # 최신값 - 직전값
-        if change > 0:
-            sum_gains += change
-        elif change < 0:
-            sum_losses -= change
-
-    avg_loss = sum_losses / period
-    if avg_loss == 0:
-        return 50.0 if sum_gains == 0 else 100.0
-    rs = (sum_gains / period) / avg_loss
+    chrono = [float(p) for p in reversed(prices)]
+    gains = [max(0.0, chrono[i] - chrono[i - 1]) for i in range(1, len(chrono))]
+    losses = [max(0.0, chrono[i - 1] - chrono[i]) for i in range(1, len(chrono))]
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for gain_v, loss_v in zip(gains[period:], losses[period:]):
+        avg_gain = (avg_gain * (period - 1) + gain_v) / period
+        avg_loss = (avg_loss * (period - 1) + loss_v) / period
+    if avg_loss <= 0:
+        return 50.0 if avg_gain == 0 else 100.0
+    rs = avg_gain / avg_loss
     return round(100.0 - (100.0 / (1.0 + rs)), 2)
 
 
@@ -1607,20 +1743,30 @@ def calculate_macd(prices: list[float], fast: int = 12, slow: int = 26, signal: 
 
 
 def calculate_atr(candles: list[dict[str, Any]], period: int = 14) -> dict[str, float]:
-    """Calculate Average True Range (ATR) and percentage."""
-    if not candles or len(candles) < 2:
+    """Wilder RMA 기반 ATR 및 가격 대비 백분율(atr_pct)을 계산한다 (candles는 최신순 index 0 = 최신)."""
+    if not candles or len(candles) < 2 or period <= 0:
         return {"atr": 0.0, "atr_pct": 2.0}
 
-    ranges = []
-    for index in range(min(len(candles) - 1, period)):
-        candle, previous = candles[index], candles[index + 1]
-        high = float(candle.get("high_price", 0.0))
-        low = float(candle.get("low_price", 0.0))
-        prior_close = float(previous.get("trade_price", 0.0))
-        ranges.append(max(high - low, abs(high - prior_close), abs(low - prior_close)))
+    chrono = list(reversed(candles))
+    true_ranges: list[float] = []
+    for index in range(1, len(chrono)):
+        candle, previous = chrono[index], chrono[index - 1]
+        high = float(candle.get("high_price", 0.0) or 0.0)
+        low = float(candle.get("low_price", 0.0) or 0.0)
+        prior_close = float(previous.get("trade_price", 0.0) or 0.0)
+        true_ranges.append(max(high - low, abs(high - prior_close), abs(low - prior_close)))
 
-    atr_val = sum(ranges) / len(ranges) if ranges else 0.0
-    current_price = float(candles[0].get("trade_price", 1.0))
+    if not true_ranges:
+        return {"atr": 0.0, "atr_pct": 2.0}
+    if len(true_ranges) < period:
+        # 표본 부족 초기 구간만 가용 TR 단순 평균으로 안전 폴백한다.
+        atr_val = sum(true_ranges) / len(true_ranges)
+    else:
+        atr_val = sum(true_ranges[:period]) / period
+        for tr_val in true_ranges[period:]:
+            atr_val = (atr_val * (period - 1) + tr_val) / period
+
+    current_price = float(candles[0].get("trade_price", 1.0) or 1.0)
     atr_pct = (atr_val / current_price * 100.0) if current_price > 0 else 2.0
 
     return {
@@ -1682,32 +1828,38 @@ def classify_btc_regime(
         is_macro_shock = True
         shock_reason = f"BTC 15분 단기 급락 ({recent_drop*100.0:.2f}%)"
 
-    # 1H Check
+    # 1H Check (긴급 1H 쇼크는 실시간 즉시 탐지, 비긴급 추세 판정은 확정 1H 봉 기준)
     if candles_1h and len(candles_1h) >= 20:
-        prices_1h = [float(c.get("trade_price", 0.0)) for c in candles_1h]
-        ema50_1h = calculate_ema(prices_1h, min(len(prices_1h), 50))
-        ema20_1h = calculate_ema(prices_1h, min(len(prices_1h), 20))
-        cur_1h = prices_1h[0]
-        # 직전 1시간봉(index 1) 대비 실제 1H 변동률 산출 (기존 index 3은 3시간 전 비교 오류)
-        p_1h_prev = prices_1h[1]
-        drop_1h = (cur_1h - p_1h_prev) / p_1h_prev if p_1h_prev > 0 else 0.0
+        live_prices_1h = [float(c.get("trade_price", 0.0)) for c in candles_1h]
+        live_cur_1h = live_prices_1h[0]
+        live_prev_1h = live_prices_1h[1]
+        live_drop_1h = (live_cur_1h - live_prev_1h) / live_prev_1h if live_prev_1h > 0 else 0.0
 
-        if drop_1h <= -StrategyPolicy.MACRO_SHOCK_1H_DROP_PCT:
+        if live_drop_1h <= -StrategyPolicy.MACRO_SHOCK_1H_DROP_PCT:
             is_macro_shock = True
-            shock_reason = f"BTC 1H 급락 ({drop_1h*100.0:.2f}%)"
+            shock_reason = f"BTC 1H 급락 ({live_drop_1h*100.0:.2f}%)"
 
         if is_macro_shock:
             return {
                 "regime": "RISK_OFF",
-                "drop_pct": round(min(recent_drop, drop_1h) * 100.0, 2),
+                "drop_pct": round(min(recent_drop, live_drop_1h) * 100.0, 2),
                 "reason": f"BTC 매크로 쇼크 ({shock_reason})",
                 "macro_shock": True,
                 "shock_reason": shock_reason,
                 "trough_price": trough_price,
             }
 
+        completed_1h = select_completed_candles(candles_1h, minimum_count=20)
+        trend_candles_1h = completed_1h if completed_1h else candles_1h
+        prices_1h = [float(c.get("trade_price", 0.0)) for c in trend_candles_1h]
+        ema50_1h = calculate_ema(prices_1h, min(len(prices_1h), 50))
+        ema20_1h = calculate_ema(prices_1h, min(len(prices_1h), 20))
+        cur_1h = prices_1h[0]
+        p_1h_prev = prices_1h[1] if len(prices_1h) >= 2 else cur_1h
+        drop_1h = (cur_1h - p_1h_prev) / p_1h_prev if p_1h_prev > 0 else 0.0
+
         if cur_1h < ema50_1h or drop_1h <= -0.005:
-            sub_reason = "1H EMA50 하회" if cur_1h < ema50_1h else f"1H {drop_1h*100.0:.1f}% 하락"
+            sub_reason = "1H 확정 EMA50 하회" if cur_1h < ema50_1h else f"1H 확정 {drop_1h*100.0:.1f}% 하락"
             return {
                 "regime": "RISK_OFF",
                 "drop_pct": round(drop_1h * 100.0, 2),
@@ -1715,7 +1867,7 @@ def classify_btc_regime(
                 "macro_shock": False,
             }
 
-        # BULL_TREND: 1H 종가가 EMA20 및 EMA50 상단에 위치하고 정배열이며, 최근 1H 하락이 없고(-0.3% 이내), 12H 상승세 유지 시에만 허용
+        # BULL_TREND: 1H 확정 종가가 EMA20 및 EMA50 상단에 위치하고 정배열이며, 최근 1H 하락이 없고(-0.3% 이내), 12H 상승세 유지 시에만 허용
         lookback_12 = min(len(prices_1h) - 1, 12)
         p_1h_12 = prices_1h[lookback_12]
         gain_12h = (cur_1h - p_1h_12) / p_1h_12 if p_1h_12 > 0 else 0.0
@@ -1724,7 +1876,7 @@ def classify_btc_regime(
                 "regime": "BULL_TREND",
                 "drop_pct": round(recent_drop * 100.0, 2),
                 "gain_12h_pct": round(gain_12h * 100.0, 2),
-                "reason": f"BTC 강력 상승 추세 (1H EMA20/50 정배열, 12H {gain_12h*100.0:+.2f}%)",
+                "reason": f"BTC 강력 상승 추세 (1H 확정 EMA20/50 정배열, 12H {gain_12h*100.0:+.2f}%)",
                 "macro_shock": False,
             }
 
@@ -2044,6 +2196,681 @@ def calculate_composite_alpha_score(
     }
 
 
+def calculate_adx(candles: list[dict[str, Any]], period: int = 14) -> dict[str, Any]:
+    """Wilder RMA 기반 ADX / +DI / -DI를 계산한다 (candles는 최신순 index 0 = 최신)."""
+    if not candles or period <= 0 or len(candles) < (period * 2) + 1:
+        return {"adx": 0.0, "plus_di": 0.0, "minus_di": 0.0, "valid": False}
+
+    chrono = list(reversed(candles))
+    tr_list: list[float] = []
+    plus_dm_list: list[float] = []
+    minus_dm_list: list[float] = []
+    for i in range(1, len(chrono)):
+        h = float(chrono[i].get("high_price", 0.0) or 0.0)
+        lo = float(chrono[i].get("low_price", 0.0) or 0.0)
+        ph = float(chrono[i - 1].get("high_price", 0.0) or 0.0)
+        plo = float(chrono[i - 1].get("low_price", 0.0) or 0.0)
+        pc = float(chrono[i - 1].get("trade_price", 0.0) or 0.0)
+        up_move = h - ph
+        down_move = plo - lo
+        plus_dm = up_move if (up_move > down_move and up_move > 0.0) else 0.0
+        minus_dm = down_move if (down_move > up_move and down_move > 0.0) else 0.0
+        tr = max(h - lo, abs(h - pc), abs(lo - pc))
+        tr_list.append(tr)
+        plus_dm_list.append(plus_dm)
+        minus_dm_list.append(minus_dm)
+
+    if len(tr_list) < period * 2:
+        return {"adx": 0.0, "plus_di": 0.0, "minus_di": 0.0, "valid": False}
+
+    sm_tr = sum(tr_list[:period])
+    sm_plus = sum(plus_dm_list[:period])
+    sm_minus = sum(minus_dm_list[:period])
+
+    dx_values: list[float] = []
+    last_plus_di = 0.0
+    last_minus_di = 0.0
+    for idx in range(period, len(tr_list)):
+        if idx > period:
+            sm_tr = sm_tr - (sm_tr / period) + tr_list[idx]
+            sm_plus = sm_plus - (sm_plus / period) + plus_dm_list[idx]
+            sm_minus = sm_minus - (sm_minus / period) + minus_dm_list[idx]
+        if sm_tr > 0.0:
+            last_plus_di = (sm_plus / sm_tr) * 100.0
+            last_minus_di = (sm_minus / sm_tr) * 100.0
+        else:
+            last_plus_di = 0.0
+            last_minus_di = 0.0
+        di_sum = last_plus_di + last_minus_di
+        dx = (abs(last_plus_di - last_minus_di) / di_sum * 100.0) if di_sum > 0.0 else 0.0
+        dx_values.append(dx)
+
+    if len(dx_values) < period:
+        return {"adx": 0.0, "plus_di": round(last_plus_di, 2), "minus_di": round(last_minus_di, 2), "valid": False}
+
+    adx_val = sum(dx_values[:period]) / period
+    for dx_v in dx_values[period:]:
+        adx_val = (adx_val * (period - 1) + dx_v) / period
+
+    return {
+        "adx": round(adx_val, 2),
+        "plus_di": round(last_plus_di, 2),
+        "minus_di": round(last_minus_di, 2),
+        "valid": True,
+    }
+
+
+def calculate_rolling_relative_strength(
+    candles_4h: list[dict[str, Any]] | None,
+    btc_candles_4h: list[dict[str, Any]] | None = None,
+    *,
+    bars_24h: int = 6,
+    bars_72h: int = 18,
+    fallback_rs: float = 0.0,
+) -> dict[str, Any]:
+    """
+    업비트 09:00 KST 일일 리셋 왜곡을 제거한 확정 4H 종가 기반 롤링 24H/72H BTC 대비 초과수익률(RS)을 계산한다.
+    - 반환 단위는 소수 비율(예: +0.03 = +3.0%)이다.
+    - BTC 4H 캔들 미제공 또는 표본 부족 시 fallback_rs(기존 당일/5m RS)로 안전 폴백한다.
+    """
+    c_coin = select_completed_candles(candles_4h or [], minimum_count=bars_24h + 1)
+    c_btc = select_completed_candles(btc_candles_4h or [], minimum_count=bars_24h + 1)
+    if not c_coin or not c_btc:
+        fb = float(fallback_rs or 0.0)
+        return {
+            "rs_24h": round(fb, 6),
+            "rs_72h": round(fb, 6),
+            "composite_rs": round(fb, 6),
+            "source": "FALLBACK",
+        }
+
+    def _window_return(candles_desc: list[dict[str, Any]], bars: int) -> float | None:
+        if len(candles_desc) <= bars:
+            return None
+        cur_c = float(candles_desc[0].get("trade_price", 0.0) or 0.0)
+        old_c = float(candles_desc[bars].get("trade_price", 0.0) or 0.0)
+        if cur_c <= 0.0 or old_c <= 0.0:
+            return None
+        return (cur_c / old_c) - 1.0
+
+    coin_24 = _window_return(c_coin, bars_24h)
+    btc_24 = _window_return(c_btc, bars_24h)
+    if coin_24 is None or btc_24 is None:
+        fb = float(fallback_rs or 0.0)
+        return {
+            "rs_24h": round(fb, 6),
+            "rs_72h": round(fb, 6),
+            "composite_rs": round(fb, 6),
+            "source": "FALLBACK",
+        }
+
+    rs_24h = coin_24 - btc_24
+    coin_72 = _window_return(c_coin, bars_72h)
+    btc_72 = _window_return(c_btc, bars_72h)
+    if coin_72 is not None and btc_72 is not None:
+        rs_72h = coin_72 - btc_72
+        composite_rs = (0.4 * rs_24h) + (0.6 * rs_72h)
+        source = "ROLLING_24H_72H"
+    else:
+        rs_72h = rs_24h
+        composite_rs = rs_24h
+        source = "ROLLING_24H"
+
+    return {
+        "rs_24h": round(rs_24h, 6),
+        "rs_72h": round(rs_72h, 6),
+        "composite_rs": round(composite_rs, 6),
+        "source": source,
+    }
+
+
+def calculate_volume_zscore(candles: list[dict[str, Any]] | None, lookback: int = 20) -> float:
+    """최신순 캔들의 직전 확정 거래대금(가격×거래량) Z-score를 산출한다."""
+    if not candles or len(candles) < 5:
+        return 0.0
+    values = [
+        float(c.get("trade_price", 0.0) or 0.0) * float(c.get("candle_acc_trade_volume", 0.0) or 0.0)
+        for c in candles[: lookback + 1]
+    ]
+    current_val = values[0]
+    baseline = values[1:]
+    if len(baseline) < 3:
+        return 0.0
+    mean_v = sum(baseline) / len(baseline)
+    variance = sum((v - mean_v) ** 2 for v in baseline) / len(baseline)
+    std_v = math.sqrt(variance)
+    if std_v <= 1e-9:
+        return 0.0
+    return round((current_val - mean_v) / std_v, 3)
+
+
+def calculate_swing_dynamic_exit_plan(
+    entry_price: float,
+    candles_4h: list[dict[str, Any]] | None,
+    market: str = "",
+    *,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """
+    4H Wilder ATR 기반 스윙 동적 손절·R-배수 익절·샹들리에 트레일링 계획(SSOT).
+    - stop_dist_pct = clamp(2.0 * ATR_4H%, min_sl, max_sl)
+      (메이저 2.0%~3.5%, 알트 3.5%~6.5%)
+    - 본전 트리거 +1.5R, 1차 익절 +2.0R(40%), 2차 익절 +3.5R(30%), 트레일링 개시 +2.0R / 드롭폭 2.0*ATR_4H%
+    - enabled=False 또는 4H 확정봉 부족 시 기존 고정 스윙 정책으로 안전 폴백한다.
+    """
+    is_major = is_major_market(market)
+    safe_entry = float(entry_price or 0.0)
+
+    def _legacy_plan() -> dict[str, Any]:
+        sl_pct = StrategyPolicy.SWING_STOP_LOSS_PCT
+        tp1_pct = StrategyPolicy.SWING_MAJOR_PARTIAL_TP_1_PCT if is_major else StrategyPolicy.SWING_PARTIAL_TP_1_PCT
+        tp2_pct = StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT if is_major else StrategyPolicy.SWING_PARTIAL_TP_2_PCT
+        be_trig = StrategyPolicy.get_auto_breakeven_trigger_pct(True, is_major)
+        be_pre = StrategyPolicy.get_breakeven_stop_pct(True, is_major, tp_stage=0)
+        be_post = StrategyPolicy.get_breakeven_stop_pct(True, is_major, tp_stage=1)
+        trail_start = StrategyPolicy.SWING_MAJOR_TRAILING_START_PCT if is_major else StrategyPolicy.SWING_TRAILING_START_PCT
+        trail_drop = StrategyPolicy.SWING_MAJOR_TRAILING_DROP_PCT if is_major else StrategyPolicy.SWING_TRAILING_DROP_PCT
+        return {
+            "is_dynamic": False,
+            "is_major": is_major,
+            "atr_4h_pct": 0.0,
+            "stop_dist_pct": round(sl_pct, 6),
+            "stop_loss": _round_indicator_value(safe_entry * (1.0 - sl_pct), safe_entry) if safe_entry > 0 else 0.0,
+            "target_price": _round_indicator_value(safe_entry * (1.0 + tp2_pct), safe_entry) if safe_entry > 0 else 0.0,
+            "tp1_pct": round(tp1_pct, 6),
+            "tp2_pct": round(tp2_pct, 6),
+            "breakeven_trigger_pct": round(be_trig, 6),
+            "breakeven_stop_pre_tp1_pct": round(be_pre, 6),
+            "breakeven_stop_post_tp1_pct": round(be_post, 6),
+            "trailing_start_pct": round(trail_start, 6),
+            "trailing_drop_pct": round(trail_drop, 6),
+            "hard_stop_pct": round(StrategyPolicy.SWING_HARD_STOP_PCT, 6),
+            "severe_drop_pct": round(StrategyPolicy.SWING_SEVERE_DROP_PCT, 6),
+        }
+
+    if not enabled or safe_entry <= 0:
+        return _legacy_plan()
+
+    completed_4h = select_completed_candles(candles_4h or [], minimum_count=15)
+    if not completed_4h:
+        return _legacy_plan()
+
+    atr_4h = calculate_atr(completed_4h, period=14)
+    atr_4h_pct_ratio = float(atr_4h.get("atr_pct", 0.0) or 0.0) / 100.0
+    if not math.isfinite(atr_4h_pct_ratio) or atr_4h_pct_ratio <= 0.0:
+        return _legacy_plan()
+
+    min_sl = StrategyPolicy.SWING_MAJOR_MIN_SL_PCT if is_major else StrategyPolicy.SWING_ALT_MIN_SL_PCT
+    max_sl = StrategyPolicy.SWING_MAJOR_MAX_SL_PCT if is_major else StrategyPolicy.SWING_ALT_MAX_SL_PCT
+    raw_sl = atr_4h_pct_ratio * StrategyPolicy.SWING_ATR_SL_MULTIPLIER
+    stop_dist_pct = max(min_sl, min(max_sl, raw_sl))
+
+    tp1_pct = stop_dist_pct * StrategyPolicy.SWING_TP1_R_MULTIPLE
+    tp2_pct = stop_dist_pct * StrategyPolicy.SWING_TP2_R_MULTIPLE
+    be_trigger_pct = stop_dist_pct * StrategyPolicy.SWING_BREAKEVEN_R_MULTIPLE
+    be_pre_pct = StrategyPolicy.SWING_MAJOR_BREAKEVEN_STOP_PCT if is_major else StrategyPolicy.SWING_ALT_AUTO_BREAKEVEN_STOP_PCT
+    be_post_pct = max(0.008, stop_dist_pct * 0.5)
+
+    min_drop = StrategyPolicy.SWING_MAJOR_TRAIL_MIN_DROP_PCT if is_major else StrategyPolicy.SWING_ALT_TRAIL_MIN_DROP_PCT
+    max_drop = StrategyPolicy.SWING_MAJOR_TRAIL_MAX_DROP_PCT if is_major else StrategyPolicy.SWING_ALT_TRAIL_MAX_DROP_PCT
+    trail_drop_pct = max(min_drop, min(max_drop, atr_4h_pct_ratio * StrategyPolicy.SWING_TRAIL_ATR_MULTIPLIER))
+    trail_start_pct = stop_dist_pct * StrategyPolicy.SWING_TRAIL_START_R_MULTIPLE
+
+    hard_stop_pct = min(0.095, max(stop_dist_pct * 1.45, stop_dist_pct + 0.020))
+    severe_drop_pct = min(hard_stop_pct - 0.005, max(stop_dist_pct + 0.005, stop_dist_pct * 1.25))
+
+    return {
+        "is_dynamic": True,
+        "is_major": is_major,
+        "atr_4h_pct": round(atr_4h_pct_ratio * 100.0, 4),
+        "stop_dist_pct": round(stop_dist_pct, 6),
+        "stop_loss": _round_indicator_value(safe_entry * (1.0 - stop_dist_pct), safe_entry),
+        "target_price": _round_indicator_value(safe_entry * (1.0 + tp2_pct), safe_entry),
+        "tp1_pct": round(tp1_pct, 6),
+        "tp2_pct": round(tp2_pct, 6),
+        "breakeven_trigger_pct": round(be_trigger_pct, 6),
+        "breakeven_stop_pre_tp1_pct": round(be_pre_pct, 6),
+        "breakeven_stop_post_tp1_pct": round(be_post_pct, 6),
+        "trailing_start_pct": round(trail_start_pct, 6),
+        "trailing_drop_pct": round(trail_drop_pct, 6),
+        "hard_stop_pct": round(hard_stop_pct, 6),
+        "severe_drop_pct": round(severe_drop_pct, 6),
+    }
+
+
+def calculate_swing_alpha_score(
+    candles: list[dict[str, Any]],
+    candles_1h: list[dict[str, Any]] | None = None,
+    candles_4h: list[dict[str, Any]] | None = None,
+    btc_candles_4h: list[dict[str, Any]] | None = None,
+    orderbook: dict[str, Any] | None = None,
+    btc_regime: str = "NORMAL",
+    market: str = "",
+    exchange: str = "",
+    relative_strength: float = 0.0,
+    is_night: bool | None = None,
+) -> dict[str, Any]:
+    """
+    스윙 전용 멀티타임프레임(4H/1H/5m) 복합 알파 스코어 (0~100점).
+    - 1. 4H 구조 & 추세 강도 (30점): 4H EMA20/50 정배열·기울기 + 4H ADX
+    - 2. 1H 눌림목 품질 (25점): 1H EMA20 대비 ATR 정규화 이격도 (건강한 눌림 최고점, 과열 추격 0점)
+    - 3. 멀티데이 RS & 거래대금 확장 (25점): 롤링 24H/72H BTC 초과수익률 + 1H/4H 거래대금 Z-score
+    - 4. 5m 미시 진입 타이밍 (20점): 급락 음봉·윗꼬리·과열·매도벽 회피
+    """
+    if not candles or len(candles) < 20:
+        return {"total_score": 0, "allow_buy": False, "factor_breakdown": {}, "reason": "데이터 부족"}
+
+    prices_5m = [float(c.get("trade_price", 0.0) or 0.0) for c in candles]
+    current = prices_5m[0]
+    rsi_5m = calculate_rsi(prices_5m, 14)
+    bb_5m = calculate_bollinger_bands(prices_5m, 20, 2.0)
+    vwap_5m = calculate_vwap(candles)
+    macd_5m = calculate_macd_acceleration(prices_5m)
+    atr_5m = calculate_atr(candles, 14)
+
+    # 1. 4H 구조 & 추세 강도 (30점)
+    completed_4h = select_completed_candles(candles_4h or [], minimum_count=20)
+    score_4h_align = 0
+    score_4h_adx = 0
+    adx_4h = {"adx": 0.0, "plus_di": 0.0, "minus_di": 0.0, "valid": False}
+    ema20_4h = 0.0
+    ema50_4h = 0.0
+    ema20_4h_slope_pct = 0.0
+    if completed_4h:
+        p4h = [float(c.get("trade_price", 0.0) or 0.0) for c in completed_4h]
+        ema20_4h = calculate_ema(p4h, 20)
+        ema50_4h = calculate_ema(p4h, min(len(p4h), 50))
+        ema20_4h_prev = calculate_ema(p4h[1:], 20) if len(p4h) >= 21 else ema20_4h
+        ema20_4h_slope_pct = ((ema20_4h - ema20_4h_prev) / ema20_4h_prev * 100.0) if ema20_4h_prev > 0 else 0.0
+        if ema20_4h > ema50_4h and ema20_4h_slope_pct > 0.0 and current >= ema20_4h:
+            score_4h_align = 15
+        elif ema20_4h >= ema50_4h * 0.995 and current >= ema20_4h:
+            score_4h_align = 10
+        elif current >= ema20_4h:
+            score_4h_align = 5
+
+        adx_4h = calculate_adx(completed_4h, period=14)
+        if adx_4h["valid"]:
+            adx_v = float(adx_4h["adx"])
+            plus_di = float(adx_4h["plus_di"])
+            minus_di = float(adx_4h["minus_di"])
+            if 20.0 <= adx_v <= 45.0 and plus_di > minus_di:
+                score_4h_adx = 15
+            elif (15.0 <= adx_v < 20.0 or adx_v > 45.0) and plus_di >= minus_di:
+                score_4h_adx = 8
+            elif plus_di >= minus_di:
+                score_4h_adx = 4
+            else:
+                score_4h_adx = 0
+        else:
+            # 4H 캔들 이력이 ADX 최소봉(29봉) 미만일 때는 중립 기본값 부여
+            score_4h_adx = 8
+    score_4h_structure = score_4h_align + score_4h_adx
+
+    # 2. 1H 눌림목 품질 (25점): ATR 정규화 이격도 (건강한 눌림 0.0~1.2 ATR 최고점, >3.0 ATR 과열 0점)
+    score_1h_pullback = 0
+    atr_norm_dist_1h = 0.0
+    ema20_1h = 0.0
+    mtf_reason = "1H 미제공"
+    if candles_1h and len(candles_1h) >= 20:
+        p1h = [float(c.get("trade_price", 0.0) or 0.0) for c in candles_1h]
+        ema20_1h = calculate_ema(p1h, 20)
+        atr_1h_val = float(calculate_atr(candles_1h, period=14).get("atr", 0.0) or 0.0)
+        if atr_1h_val > 0.0 and ema20_1h > 0.0:
+            atr_norm_dist_1h = (current - ema20_1h) / atr_1h_val
+            if 0.0 <= atr_norm_dist_1h <= 1.2:
+                score_1h_pullback = 25
+                mtf_reason = f"1H 최적 눌림({atr_norm_dist_1h:+.2f} ATR)"
+            elif (-0.3 <= atr_norm_dist_1h < 0.0) or (1.2 < atr_norm_dist_1h <= 2.0):
+                score_1h_pullback = 15
+                mtf_reason = f"1H 완만 지지/확장({atr_norm_dist_1h:+.2f} ATR)"
+            elif 2.0 < atr_norm_dist_1h <= 3.0:
+                score_1h_pullback = 6
+                mtf_reason = f"1H 단기 확장 주의({atr_norm_dist_1h:+.2f} ATR)"
+            else:
+                score_1h_pullback = 0
+                mtf_reason = f"1H 과열/이탈({atr_norm_dist_1h:+.2f} ATR)"
+        else:
+            score_1h_pullback = 10
+            mtf_reason = "1H ATR 부족(중립)"
+    else:
+        score_1h_pullback = 10
+
+    # 3. 멀티데이 RS & 거래대금 확장 (25점)
+    rs_info = calculate_rolling_relative_strength(
+        candles_4h=candles_4h,
+        btc_candles_4h=btc_candles_4h,
+        fallback_rs=relative_strength,
+    )
+    comp_rs = float(rs_info["composite_rs"])
+    if comp_rs >= 0.03:
+        score_rs = 15
+    elif comp_rs >= 0.01:
+        score_rs = 12
+    elif comp_rs >= 0.0:
+        score_rs = 8
+    elif comp_rs >= -0.02:
+        score_rs = 4
+    else:
+        score_rs = 0
+
+    vol_source = candles_1h if (candles_1h and len(candles_1h) >= 10) else (completed_4h or candles)
+    vol_zscore = calculate_volume_zscore(vol_source, lookback=20)
+    if 0.5 <= vol_zscore <= 2.5:
+        score_vol_z = 10
+    elif vol_zscore > 2.5:
+        score_vol_z = 6
+    elif -0.3 <= vol_zscore < 0.5:
+        score_vol_z = 5
+    else:
+        score_vol_z = 2
+    score_rs_and_vol = score_rs + score_vol_z
+
+    # 4. 5m 미시 타이밍 (20점): 악조건(급락 음봉·윗꼬리·단기과열·매도벽) 회피 전용
+    open_0 = float(candles[0].get("opening_price", current) or current)
+    high_0 = float(candles[0].get("high_price", current) or current)
+    low_0 = float(candles[0].get("low_price", current) or current)
+    candle_rng = max(0.0, high_0 - low_0)
+    upper_shadow = (high_0 - max(open_0, current)) / candle_rng if candle_rng > 0 else 0.0
+    not_dumping = current >= (open_0 * 0.992)
+    not_overheated = (rsi_5m <= StrategyPolicy.SWING_MAX_RSI) and (bb_5m["pct_b"] <= StrategyPolicy.SWING_MAX_PCT_B)
+    shadow_ok = upper_shadow <= StrategyPolicy.MAX_UPPER_SHADOW_RATIO
+    if not_dumping and not_overheated and shadow_ok:
+        score_micro_candle = 12
+    elif not_dumping and shadow_ok:
+        score_micro_candle = 6
+    else:
+        score_micro_candle = 0
+
+    score_orderflow = 5
+    raw_ratio = 1.0
+    smoothed_ratio = 1.0
+    orderbook_sample_count = 0
+    if orderbook:
+        total_ask = float(orderbook.get("total_ask_size", 1.0) or 1.0)
+        total_bid = float(orderbook.get("total_bid_size", 1.0) or 1.0)
+        raw_ratio = total_bid / total_ask if total_ask > 0 else 1.0
+        tracker_key = build_orderbook_tracker_key(market, exchange)
+        smoothed_ratio = global_orderbook_tracker.record_snapshot(tracker_key, total_bid, total_ask)
+        orderbook_sample_count = global_orderbook_tracker.get_sample_count(tracker_key)
+        effective_ratio = (raw_ratio * 0.5) + (smoothed_ratio * 0.5)
+        min_ob = StrategyPolicy.get_min_orderbook_ratio(btc_regime)
+        if effective_ratio >= max(min_ob, 1.2):
+            score_orderflow = 8
+        elif effective_ratio >= min_ob:
+            score_orderflow = 6
+        elif effective_ratio >= 0.8:
+            score_orderflow = 3
+        else:
+            score_orderflow = 0
+    score_5m_timing = score_micro_candle + score_orderflow
+
+    total_score = score_4h_structure + score_1h_pullback + score_rs_and_vol + score_5m_timing
+    regime_upper = str(btc_regime or "NORMAL").upper()
+    night_active = is_night if is_night is not None else is_night_session()
+    buy_threshold = (
+        StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE_RISK_OFF
+        if regime_upper == "RISK_OFF"
+        else StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE
+    )
+    allow_buy = (total_score >= buy_threshold) and (regime_upper not in ("CRASH", "BEAR_VOLATILE"))
+    macd_slope = float(macd_5m.get("slope", 0.0) or 0.0)
+
+    breakdown = {
+        "score_model": "SWING_MTF",
+        "swing_4h_structure_score": score_4h_structure,
+        "swing_4h_align_score": score_4h_align,
+        "swing_4h_adx_score": score_4h_adx,
+        "adx_4h": adx_4h["adx"],
+        "plus_di_4h": adx_4h["plus_di"],
+        "minus_di_4h": adx_4h["minus_di"],
+        "ema20_4h": _round_indicator_value(ema20_4h, current) if ema20_4h > 0 else 0.0,
+        "ema50_4h": _round_indicator_value(ema50_4h, current) if ema50_4h > 0 else 0.0,
+        "ema20_4h_slope_pct": round(ema20_4h_slope_pct, 4),
+        "swing_1h_pullback_score": score_1h_pullback,
+        "atr_norm_dist_1h": round(atr_norm_dist_1h, 3),
+        "swing_rs_vol_score": score_rs_and_vol,
+        "rolling_rs_24h": rs_info["rs_24h"],
+        "rolling_rs_72h": rs_info["rs_72h"],
+        "rolling_rs_composite": rs_info["composite_rs"],
+        "rolling_rs_source": rs_info["source"],
+        "volume_zscore": vol_zscore,
+        "swing_5m_timing_score": score_5m_timing,
+        "mtf_score": score_1h_pullback,
+        "mtf_reason": mtf_reason,
+        "orderflow_score": score_orderflow,
+        "orderbook_raw_ratio": round(raw_ratio, 6),
+        "orderbook_smoothed_ratio": round(smoothed_ratio, 6),
+        "orderbook_sample_count": orderbook_sample_count,
+        "macd_slope": macd_slope,
+        "macd_is_accelerating": macd_5m.get("is_accelerating", False),
+        "macd_momentum_state": macd_5m.get("momentum_state", "NEUTRAL"),
+        "macd_acceleration_positive": macd_slope > 0.0,
+        "atr": atr_5m["atr"],
+        "atr_pct": atr_5m["atr_pct"],
+        "is_night": night_active,
+    }
+
+    return {
+        "total_score": total_score,
+        "allow_buy": allow_buy,
+        "factor_breakdown": breakdown,
+        "vwap": vwap_5m["vwap"],
+        "macd_state": macd_5m.get("momentum_state", "NEUTRAL"),
+        "macd_slope": macd_slope,
+        "macd_is_accelerating": macd_5m.get("is_accelerating", False),
+        "rsi": rsi_5m,
+        "pct_b": bb_5m["pct_b"],
+        "bb": bb_5m,
+        "ema20_1h": ema20_1h,
+        "reason": f"스윙MTF알파 {total_score}/100점 (기준 {buy_threshold}점 | 4H:{score_4h_structure}/30 1H눌림:{score_1h_pullback}/25 RS·수급:{score_rs_and_vol}/25 5m:{score_5m_timing}/20)",
+    }
+
+
+def calculate_market_breadth(
+    tickers: list[dict[str, Any]] | None,
+    *,
+    candles_1h_map: dict[str, list[dict[str, Any]]] | None = None,
+    btc_change_rate: float | None = None,
+) -> dict[str, Any]:
+    """
+    업비트 전체 KRW 티커 기반 시장 폭(Market Breadth) 지표를 산출한다(추가 API 호출 0회).
+    - ALT_SEASON: 상승 비율 >= 60% AND 상위 20종목 평균 RS >= +0.8%
+    - BTC_DOMINANCE: BTC 상승(+0.5%+) AND 상승 비율 < 42% AND 상위 20 평균 RS <= -1.0% (알트 비중 0.75배)
+    - BROAD_WEAKNESS: 상승 비율 <= 30% AND 상위 20 평균 RS <= -1.5% (NORMAL -> RISK_OFF 격상)
+    - NEUTRAL: 그 외 정상
+    """
+    stable_markets = {"KRW-USDT", "KRW-USDC", "KRW-DAI", "KRW-TUSD", "KRW-BUSD"}
+    valid: list[dict[str, Any]] = []
+    btc_chg = btc_change_rate
+    for t in tickers or []:
+        if not isinstance(t, dict):
+            continue
+        m = str(t.get("market", "")).upper()
+        if not m.startswith("KRW-") or m in stable_markets:
+            continue
+        try:
+            chg = float(t.get("signed_change_rate", t.get("change_rate", 0.0)) or 0.0)
+            val24 = float(t.get("acc_trade_price_24h", t.get("acc_trade_value_24h", 0.0)) or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(chg) or not math.isfinite(val24):
+            continue
+        if m == "KRW-BTC" and btc_chg is None:
+            btc_chg = chg
+        valid.append({"market": m, "chg": chg, "val24": val24})
+
+    if len(valid) < 5:
+        return {
+            "breadth_regime": "NEUTRAL",
+            "sample_count": len(valid),
+            "advancing_ratio": 0.5,
+            "top20_advancing_ratio": 0.5,
+            "top20_avg_rs": 0.0,
+            "above_1h_ema20_ratio": None,
+            "btc_change_rate": float(btc_chg or 0.0),
+            "alt_alloc_multiplier": 1.0,
+            "reason": "시장 폭 표본 부족(NEUTRAL 유지)",
+        }
+
+    eff_btc_chg = float(btc_chg or 0.0)
+    advancing = sum(1 for item in valid if item["chg"] > 0.0)
+    adv_ratio = advancing / len(valid)
+
+    top20 = sorted(valid, key=lambda x: x["val24"], reverse=True)[:20]
+    top20_adv_ratio = sum(1 for item in top20 if item["chg"] > 0.0) / len(top20)
+    top20_avg_rs = sum(item["chg"] - eff_btc_chg for item in top20) / len(top20)
+
+    above_ema_ratio: float | None = None
+    if isinstance(candles_1h_map, dict) and candles_1h_map:
+        checked = 0
+        above_cnt = 0
+        for mk, c_list in candles_1h_map.items():
+            comp = select_completed_candles(c_list or [], minimum_count=20)
+            if not comp:
+                continue
+            closes = [float(c.get("trade_price", 0.0) or 0.0) for c in comp]
+            ema20 = calculate_ema(closes, 20)
+            if ema20 > 0 and closes[0] > 0:
+                checked += 1
+                if closes[0] >= ema20:
+                    above_cnt += 1
+        if checked >= 3:
+            above_ema_ratio = round(above_cnt / checked, 4)
+
+    alt_mult = 1.0
+    if adv_ratio >= 0.60 and top20_avg_rs >= 0.008:
+        b_regime = "ALT_SEASON"
+        b_reason = f"알트 확산 강세(상승비율 {adv_ratio*100:.1f}%, 상위20 RS {top20_avg_rs*100:+.2f}%)"
+    elif eff_btc_chg >= 0.005 and adv_ratio < 0.42 and top20_avg_rs <= -0.010:
+        b_regime = "BTC_DOMINANCE"
+        alt_mult = 0.75
+        b_reason = f"BTC 독주(BTC {eff_btc_chg*100:+.2f}%, 상승비율 {adv_ratio*100:.1f}%, 상위20 RS {top20_avg_rs*100:+.2f}%)"
+    elif adv_ratio <= 0.30 and top20_avg_rs <= -0.015:
+        b_regime = "BROAD_WEAKNESS"
+        alt_mult = 0.75
+        b_reason = f"시장 전면 약세(상승비율 {adv_ratio*100:.1f}%, 상위20 RS {top20_avg_rs*100:+.2f}%)"
+    else:
+        b_regime = "NEUTRAL"
+        b_reason = f"중립 시장 폭(상승비율 {adv_ratio*100:.1f}%, 상위20 RS {top20_avg_rs*100:+.2f}%)"
+
+    return {
+        "breadth_regime": b_regime,
+        "sample_count": len(valid),
+        "advancing_ratio": round(adv_ratio, 4),
+        "top20_advancing_ratio": round(top20_adv_ratio, 4),
+        "top20_avg_rs": round(top20_avg_rs, 6),
+        "above_1h_ema20_ratio": above_ema_ratio,
+        "btc_change_rate": round(eff_btc_chg, 6),
+        "alt_alloc_multiplier": alt_mult,
+        "reason": b_reason,
+    }
+
+
+def calculate_btc_beta_72h(
+    coin_candles_4h: list[dict[str, Any]] | None,
+    btc_candles_4h: list[dict[str, Any]] | None,
+    market: str = "",
+    *,
+    bars: int = 18,
+) -> float:
+    """
+    확정 4H 캔들 기준 최근 72H(18개 수익률) 종목별 BTC 베타를 산출한다.
+    - KRW-BTC는 1.0 고정.
+    - 표본 부족 또는 BTC 분산 극소 시 보수적 기본값(메이저 1.0, 알트 1.25)으로 폴백한다.
+    - 결과는 [PORTFOLIO_BETA_MIN(0.3), PORTFOLIO_BETA_MAX(2.5)]로 클램핑한다.
+    """
+    m_upper = str(market or "").upper()
+    if m_upper == "KRW-BTC":
+        return 1.0
+    fallback = (
+        StrategyPolicy.PORTFOLIO_DEFAULT_BETA_MAJOR
+        if is_major_market(m_upper)
+        else StrategyPolicy.PORTFOLIO_DEFAULT_BETA_ALT
+    )
+    c_coin = select_completed_candles(coin_candles_4h or [], minimum_count=bars + 1)
+    c_btc = select_completed_candles(btc_candles_4h or [], minimum_count=bars + 1)
+    if not c_coin or not c_btc:
+        return fallback
+
+    n = min(len(c_coin), len(c_btc), bars + 1)
+    if n < 8:
+        return fallback
+
+    coin_closes = [float(c.get("trade_price", 0.0) or 0.0) for c in reversed(c_coin[:n])]
+    btc_closes = [float(c.get("trade_price", 0.0) or 0.0) for c in reversed(c_btc[:n])]
+    r_coin: list[float] = []
+    r_btc: list[float] = []
+    for i in range(1, n):
+        if coin_closes[i - 1] > 0 and btc_closes[i - 1] > 0 and coin_closes[i] > 0 and btc_closes[i] > 0:
+            r_coin.append((coin_closes[i] / coin_closes[i - 1]) - 1.0)
+            r_btc.append((btc_closes[i] / btc_closes[i - 1]) - 1.0)
+    if len(r_btc) < 6:
+        return fallback
+
+    mean_btc = sum(r_btc) / len(r_btc)
+    mean_coin = sum(r_coin) / len(r_coin)
+    var_btc = sum((x - mean_btc) ** 2 for x in r_btc) / len(r_btc)
+    if var_btc <= 1e-10:
+        return fallback
+    cov = sum((rc - mean_coin) * (rb - mean_btc) for rc, rb in zip(r_coin, r_btc)) / len(r_btc)
+    beta = cov / var_btc
+    if not math.isfinite(beta):
+        return fallback
+    return round(max(StrategyPolicy.PORTFOLIO_BETA_MIN, min(StrategyPolicy.PORTFOLIO_BETA_MAX, beta)), 3)
+
+
+def calculate_portfolio_effective_btc_beta(
+    held_valuations: dict[str, float],
+    total_equity: float,
+    candles_4h_map: dict[str, list[dict[str, Any]]] | None,
+    btc_candles_4h: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """보유 포지션들의 가중 합계 유효 BTC 베타 및 신규 진입 잔여 헤드룸을 계산한다."""
+    max_beta = StrategyPolicy.get_portfolio_max_btc_beta()
+    if total_equity <= 0 or not held_valuations:
+        return {
+            "effective_beta": 0.0,
+            "max_beta": max_beta,
+            "headroom": max_beta,
+            "position_betas": {},
+        }
+    c_map = candles_4h_map or {}
+    position_betas: dict[str, float] = {}
+    eff_beta = 0.0
+    for market, val in held_valuations.items():
+        if val <= 0:
+            continue
+        m_upper = market.upper()
+        beta = calculate_btc_beta_72h(c_map.get(m_upper) or c_map.get(market), btc_candles_4h, market=m_upper)
+        position_betas[m_upper] = beta
+        eff_beta += (float(val) / float(total_equity)) * beta
+    eff_beta = round(eff_beta, 4)
+    return {
+        "effective_beta": eff_beta,
+        "max_beta": max_beta,
+        "headroom": round(max(0.0, max_beta - eff_beta), 4),
+        "position_betas": position_betas,
+    }
+
+
+def classify_swing_entry_style(
+    atr_norm_dist_1h: float,
+    pct_b_5m: float,
+    distance_below_recent_high: float,
+) -> str:
+    """
+    스윙 진입을 눌림목 지지(PULLBACK_SUPPORT)와 돌파/확장 추격(BREAKOUT_CHASE)으로 분류한다.
+    - 18~05h 미국장 변동성 구간에서 건강한 눌림목은 정상 허용하고 추격만 허들·비중을 강화한다.
+    """
+    is_support_pullback = (
+        atr_norm_dist_1h <= StrategyPolicy.SWING_PULLBACK_SUPPORT_MAX_ATR_DIST
+        and pct_b_5m <= StrategyPolicy.SWING_PULLBACK_SUPPORT_MAX_PCT_B
+        and distance_below_recent_high >= StrategyPolicy.SWING_PULLBACK_SUPPORT_MIN_DROP_FROM_HIGH
+    )
+    return "PULLBACK_SUPPORT" if is_support_pullback else "BREAKOUT_CHASE"
+
+
 def calculate_new_listing_alpha_score(
     candles: list[dict[str, Any]],
     orderbook: dict[str, Any] | None = None,
@@ -2207,6 +3034,8 @@ def entry_signal(
     entry_type: str = "CONFIRMED",
     is_night: bool | None = None,
     relative_strength: float = 0.0,
+    candles_4h: list[dict[str, Any]] | None = None,
+    btc_candles_4h: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     결정론적 퀀트 진입 신호 생성기 (Deterministic Entry Engine)
@@ -2242,15 +3071,35 @@ def entry_signal(
 
     # 한 번 확정한 심야 상태를 점수 계산과 최종 주문 게이트에 함께 전달한다.
     night_active = is_night if is_night is not None else is_night_session()
-    alpha_res = calculate_composite_alpha_score(
-        candles=candles,
-        candles_1h=candles_1h,
-        orderbook=orderbook,
-        btc_regime=btc_regime,
-        market=market,
-        exchange=exchange,
-        is_night=night_active,
+    normalized_entry_type_pre = (entry_type or "CONFIRMED").upper()
+    use_swing_mtf_alpha = (
+        normalized_entry_type_pre == "SWING"
+        and StrategyPolicy.is_swing_mtf_alpha_enabled(exchange)
+        and bool(select_completed_candles(candles_4h or [], minimum_count=20))
     )
+    if use_swing_mtf_alpha:
+        alpha_res = calculate_swing_alpha_score(
+            candles=candles,
+            candles_1h=candles_1h,
+            candles_4h=candles_4h,
+            btc_candles_4h=btc_candles_4h,
+            orderbook=orderbook,
+            btc_regime=btc_regime,
+            market=market,
+            exchange=exchange,
+            relative_strength=relative_strength,
+            is_night=night_active,
+        )
+    else:
+        alpha_res = calculate_composite_alpha_score(
+            candles=candles,
+            candles_1h=candles_1h,
+            orderbook=orderbook,
+            btc_regime=btc_regime,
+            market=market,
+            exchange=exchange,
+            is_night=night_active,
+        )
 
     current = cur_check
     ma5 = sum(prices[:5]) / 5.0
@@ -2532,13 +3381,38 @@ def entry_signal(
         swing_disparity_ok = current <= (ma20 * StrategyPolicy.MAX_MA20_DISPARITY_MOMENTUM)
         swing_not_dumping = current >= (open_0 * 0.992)
         swing_rs_ok = True
+        swing_entry_style = "PULLBACK_SUPPORT"
+        us_session_active = is_us_volatility_session()
+        adaptive_session_active = (
+            us_session_active and StrategyPolicy.is_swing_adaptive_session_filter_enabled(exchange)
+        )
         if regime_upper == "RISK_OFF":
             # 약세장 유연형 스윙은 BTC 대비 독자 강세(RS +1.5% 이상, 소수 비율 기준) 주도주만 허용한다.
             min_risk_off_rs_ratio = StrategyPolicy.SWING_RISK_OFF_MIN_RS_PCT / 100.0
-            swing_rs_ok = float(relative_strength or 0.0) >= min_risk_off_rs_ratio
-            entry_alpha_threshold = StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+            eff_rs_for_swing = float(
+                alpha_res["factor_breakdown"].get("rolling_rs_composite", relative_strength)
+                if use_swing_mtf_alpha
+                else relative_strength
+            )
+            swing_rs_ok = eff_rs_for_swing >= min_risk_off_rs_ratio
+            entry_alpha_threshold = (
+                StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE_RISK_OFF
+                if use_swing_mtf_alpha
+                else StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+            )
         else:
-            entry_alpha_threshold = StrategyPolicy.SWING_MIN_ALPHA_SCORE
+            entry_alpha_threshold = (
+                StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE
+                if use_swing_mtf_alpha
+                else StrategyPolicy.SWING_MIN_ALPHA_SCORE
+            )
+        atr_norm_dist_val = float(alpha_res["factor_breakdown"].get("atr_norm_dist_1h", 0.0) or 0.0)
+        swing_entry_style = classify_swing_entry_style(atr_norm_dist_val, pct_b, distance_below_recent_high)
+        alpha_res["factor_breakdown"]["swing_entry_style"] = swing_entry_style
+        alpha_res["factor_breakdown"]["is_us_session"] = us_session_active
+        if adaptive_session_active and swing_entry_style == "BREAKOUT_CHASE":
+            entry_alpha_threshold += StrategyPolicy.SWING_US_SESSION_CHASE_ALPHA_PENALTY
+            alloc_multiplier = min(alloc_multiplier, StrategyPolicy.SWING_US_SESSION_CHASE_ALLOC_RATIO)
         allowed = (
             hard_gate_btc
             and swing_1h_ok
@@ -2565,11 +3439,16 @@ def entry_signal(
 
     is_major = is_major_market(market)
     is_bull = (regime_upper == "BULL_TREND")
+    swing_risk_profile: dict[str, Any] | None = None
     if normalized_entry_type == "SWING":
-        target_offset = current * (
-            StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT if is_major else StrategyPolicy.SWING_TARGET_PCT
+        swing_risk_profile = calculate_swing_dynamic_exit_plan(
+            entry_price=current,
+            candles_4h=candles_4h,
+            market=market,
+            enabled=StrategyPolicy.is_swing_dynamic_risk_enabled(exchange),
         )
-        stop_offset = current * StrategyPolicy.SWING_STOP_LOSS_PCT
+        stop_offset = current * float(swing_risk_profile["stop_dist_pct"])
+        target_offset = current * float(swing_risk_profile["tp2_pct"])
         target_price = current + target_offset
         stop_loss = current - stop_offset
     elif normalized_entry_type == "SHAKEOUT_SWEEP":
@@ -2742,7 +3621,9 @@ def entry_signal(
             "entry_reason": ", ".join(reasons),
             "target_price": final_target_price,
             "stop_loss": final_stop_loss,
+            **({"swing_risk_profile": dict(swing_risk_profile)} if swing_risk_profile else {}),
         },
+        **({"swing_risk_profile": dict(swing_risk_profile)} if swing_risk_profile else {}),
         "factor_breakdown": alpha_res["factor_breakdown"],
         "checklist": checklist_details,
         "risk_reward_ratio": round(target_offset / stop_offset, 2) if stop_offset > 0 else 1.5,

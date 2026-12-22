@@ -433,6 +433,8 @@ class TrailingStopTracker:
         self.dynamic_stop_losses: dict[str, float] = {}
         self.dynamic_targets: dict[str, float] = {}
         self.runner_markets: set[str] = set()
+        # 스윙 동적 ATR/R-배수 리스크 프로필 (첫 확정 매수 체결 시점에만 영속화, 레거시 포지션은 고정 폴백)
+        self.position_risk_profiles: dict[str, dict[str, float]] = {}
         self._exiting_markets: set[str] = set()
         self._last_log_ts: dict[str, float] = {}
         self._last_logged_peak: dict[str, float] = {}
@@ -527,6 +529,47 @@ class TrailingStopTracker:
                 if mode == "NEW_LISTING" and m.startswith("KRW-")
             ]
 
+    def set_position_risk_profile(
+        self,
+        market: str,
+        profile: dict[str, Any] | None,
+        *,
+        strict: bool = False,
+    ) -> None:
+        """확정 매수 체결 시점의 스윙 4H ATR/R-배수 리스크 프로필을 영속 저장한다."""
+        if not isinstance(profile, dict):
+            return
+        sanitized: dict[str, float] = {}
+        for key in (
+            "stop_dist_pct",
+            "atr_4h_pct",
+            "tp1_pct",
+            "tp2_pct",
+            "breakeven_trigger_pct",
+            "breakeven_stop_pre_tp1_pct",
+            "breakeven_stop_post_tp1_pct",
+            "trailing_start_pct",
+            "trailing_drop_pct",
+            "hard_stop_pct",
+            "severe_drop_pct",
+        ):
+            raw = profile.get(key)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                val = float(raw)
+                if val > 0:
+                    sanitized[key] = val
+        if "stop_dist_pct" not in sanitized:
+            return
+        with self._lock:
+            self.position_risk_profiles[market.upper()] = sanitized
+            self._save_state(force=True, strict=strict)
+
+    def get_position_risk_profile(self, market: str) -> dict[str, float] | None:
+        """저장된 종목별 스윙 동적 리스크 프로필 반환 (없으면 None -> 레거시 고정값 폴백)."""
+        with self._lock:
+            prof = self.position_risk_profiles.get(market.upper())
+            return dict(prof) if isinstance(prof, dict) else None
+
     def _load_state(self):
         with self._lock:
             data = load_json_with_backup_recovery(self.state_file, default={})
@@ -552,6 +595,16 @@ class TrailingStopTracker:
                 self.runner_markets = {
                     str(m).upper() for m in (raw_runners if isinstance(raw_runners, list) else []) if m
                 }
+                raw_profiles = data.get("position_risk_profiles", {})
+                self.position_risk_profiles = {}
+                if isinstance(raw_profiles, dict):
+                    for mk, prof in raw_profiles.items():
+                        if isinstance(prof, dict) and float(prof.get("stop_dist_pct", 0.0) or 0.0) > 0:
+                            self.position_risk_profiles[str(mk).upper()] = {
+                                str(pk): float(pv)
+                                for pk, pv in prof.items()
+                                if isinstance(pv, (int, float)) and not isinstance(pv, bool) and float(pv) > 0
+                            }
 
     def _save_state(self, force: bool = False, *, strict: bool = False):
         """주문·체결 경계는 즉시, 최고가 갱신은 의미 있는 변화만 저장한다."""
@@ -574,6 +627,7 @@ class TrailingStopTracker:
                 "dynamic_stop_losses": self.dynamic_stop_losses,
                 "dynamic_targets": self.dynamic_targets,
                 "runner_markets": sorted(self.runner_markets),
+                "position_risk_profiles": self.position_risk_profiles,
             }
             try:
                 write_json_atomically(self.state_file, payload)
@@ -666,7 +720,11 @@ class TrailingStopTracker:
                     return "MR_TP", current_peak, mr_target, ((current_peak - avg_buy_price) / avg_buy_price) * 100.0, current_profit_pct
                 return "NONE", current_peak, mr_target, ((current_peak - avg_buy_price) / avg_buy_price) * 100.0, current_profit_pct
 
-            auto_be_trigger = StrategyPolicy.get_auto_breakeven_trigger_pct(is_swing, is_major)
+            swing_profile = self.position_risk_profiles.get(m_upper) if is_swing else None
+            if is_swing and swing_profile and swing_profile.get("breakeven_trigger_pct", 0.0) > 0:
+                auto_be_trigger = float(swing_profile["breakeven_trigger_pct"])
+            else:
+                auto_be_trigger = StrategyPolicy.get_auto_breakeven_trigger_pct(is_swing, is_major)
             if (current_peak - avg_buy_price) / avg_buy_price >= auto_be_trigger:
                 if not (self.auto_breakeven_active.get(m_upper, False) or self.auto_breakeven_active.get(market, False)):
                     self.auto_breakeven_active[m_upper] = True
@@ -678,7 +736,10 @@ class TrailingStopTracker:
                     self._save_state(force=True)
 
             if is_swing:
-                if is_major:
+                if swing_profile and swing_profile.get("tp1_pct", 0.0) > 0 and swing_profile.get("tp2_pct", 0.0) > 0:
+                    tp_1_target = float(swing_profile["tp1_pct"])
+                    tp_2_target = float(swing_profile["tp2_pct"])
+                elif is_major:
                     tp_1_target = getattr(StrategyPolicy, "SWING_MAJOR_PARTIAL_TP_1_PCT", 0.025)
                     tp_2_target = getattr(StrategyPolicy, "SWING_MAJOR_PARTIAL_TP_2_PCT", 0.050)
                 else:
@@ -711,7 +772,12 @@ class TrailingStopTracker:
                 self._save_state()
                 return "PARTIAL_TP_1", current_price, current_price, current_profit_pct, current_profit_pct
 
-            # 1-B. 2차 추가 분할 익절
+            # 1-B. 2차 추가 분할 익절 (러너 모드 + 상향 동적 목표가 설정 시 해당 목표까지 상향 추종)
+            runner_active = m_upper in self.runner_markets
+            if runner_active and cur_stage >= 1:
+                dyn_target_p = float(self.dynamic_targets.get(m_upper) or 0.0)
+                if dyn_target_p > avg_buy_price * (1.0 + tp_2_target):
+                    tp_2_target = (dyn_target_p - avg_buy_price) / avg_buy_price
             if current_profit_rate >= tp_2_target and cur_stage < 2:
                 self.peaks[market] = max(self.peaks.get(market, avg_buy_price), current_price)
                 self.peaks[m_upper] = self.peaks[market]
@@ -724,7 +790,10 @@ class TrailingStopTracker:
                 effective_start_pct = 0.008
                 base_drop_pct = 0.004
             elif is_swing:
-                if is_major:
+                if swing_profile and swing_profile.get("trailing_start_pct", 0.0) > 0 and swing_profile.get("trailing_drop_pct", 0.0) > 0:
+                    effective_start_pct = float(swing_profile["trailing_start_pct"])
+                    base_drop_pct = float(swing_profile["trailing_drop_pct"])
+                elif is_major:
                     effective_start_pct = getattr(StrategyPolicy, "SWING_MAJOR_TRAILING_START_PCT", 0.025)
                     base_drop_pct = getattr(StrategyPolicy, "SWING_MAJOR_TRAILING_DROP_PCT", 0.012)
                 else:
@@ -757,7 +826,9 @@ class TrailingStopTracker:
                 if self.macro_defensive_mode:
                     active_drop_pct = 0.004  # 비상 방어 모드: 0.4% 극초밀착
                 elif is_swing:
-                    if is_major:
+                    if swing_profile and swing_profile.get("trailing_drop_pct", 0.0) > 0:
+                        active_drop_pct = float(swing_profile["trailing_drop_pct"])
+                    elif is_major:
                         active_drop_pct = getattr(StrategyPolicy, "SWING_MAJOR_TRAILING_DROP_PCT", 0.012)
                     else:
                         active_drop_pct = StrategyPolicy.SWING_TRAILING_DROP_PCT  # 스윙 4.0%
@@ -774,13 +845,27 @@ class TrailingStopTracker:
                 else:
                     active_drop_pct = base_drop_pct  # 기본 버퍼
 
-                trailing_stop_price = current_peak * (1.0 - active_drop_pct)
+                trailing_drop_adj = active_drop_pct
+                if runner_active:
+                    # AI RUNNER_HOLD 승인 포지션은 추세 랠리 중 조기 털림 방지를 위해 드롭 버퍼를 1.25배 확대(최대 6.5%)한다.
+                    trailing_drop_adj = min(0.065, max(active_drop_pct, active_drop_pct * 1.25))
+                trailing_stop_price = current_peak * (1.0 - trailing_drop_adj)
 
                 # 수수료 및 슬리피지 차감 후 최소 안전 마진 확보 (방어모드 +0.5%, 스윙 +1.5%, 메이저 +0.3%, 알트 +1.5%)
                 if self.macro_defensive_mode:
                     min_buffer = 1.005
                 elif is_swing:
-                    min_buffer = 1.0 + StrategyPolicy.get_breakeven_stop_pct(True, is_major, tp_stage=cur_stage)
+                    if swing_profile:
+                        be_margin = float(
+                            swing_profile.get("breakeven_stop_post_tp1_pct", 0.0)
+                            if cur_stage >= 1
+                            else swing_profile.get("breakeven_stop_pre_tp1_pct", 0.0)
+                        )
+                        if be_margin <= 0:
+                            be_margin = StrategyPolicy.get_breakeven_stop_pct(True, is_major, tp_stage=cur_stage)
+                        min_buffer = 1.0 + be_margin
+                    else:
+                        min_buffer = 1.0 + StrategyPolicy.get_breakeven_stop_pct(True, is_major, tp_stage=cur_stage)
                 elif is_new_listing:
                     min_buffer = 1.0 + StrategyPolicy.BREAKEVEN_STOP_PCT
                 elif is_major:
@@ -857,7 +942,12 @@ class TrailingStopTracker:
             if avg_buy_price > 0:
                 peak = float(self.peaks.get(market, self.peaks.get(m_upper, 0.0)) or 0.0)
                 is_major_m = is_major_market(market) if "is_major_market" in globals() else market.upper() in ("KRW-BTC", "KRW-ETH", "KRW-SOL")
-                trigger_pct = StrategyPolicy.get_auto_breakeven_trigger_pct(self.is_swing_position(market), is_major_m)
+                is_swing_m = self.is_swing_position(market)
+                swing_prof = self.position_risk_profiles.get(m_upper) if is_swing_m else None
+                if swing_prof and swing_prof.get("breakeven_trigger_pct", 0.0) > 0:
+                    trigger_pct = float(swing_prof["breakeven_trigger_pct"])
+                else:
+                    trigger_pct = StrategyPolicy.get_auto_breakeven_trigger_pct(is_swing_m, is_major_m)
                 if peak >= avg_buy_price * (1.0 + trigger_pct):
                     self.auto_breakeven_active[m_upper] = True
                     self.auto_breakeven_active[market] = True
@@ -889,6 +979,7 @@ class TrailingStopTracker:
             self.dynamic_stop_losses.pop(m_upper, None)
             self.dynamic_targets.pop(m_upper, None)
             self.runner_markets.discard(m_upper)
+            self.position_risk_profiles.pop(m_upper, None)
             self._last_log_ts.pop(market, None)
             self._last_log_ts.pop(m_upper, None)
             self._last_logged_peak.pop(market, None)
@@ -944,6 +1035,7 @@ class TrailingStopTracker:
                 | set(self.dynamic_stop_losses)
                 | set(self.dynamic_targets)
                 | set(self.runner_markets)
+                | set(self.position_risk_profiles)
             ) - held_set
             for market in stale_markets:
                 m_upper = market.upper()
@@ -960,6 +1052,7 @@ class TrailingStopTracker:
                 self.dynamic_stop_losses.pop(m_upper, None)
                 self.dynamic_targets.pop(m_upper, None)
                 self.runner_markets.discard(m_upper)
+                self.position_risk_profiles.pop(m_upper, None)
 
             # 2. 거래소 잔고에 존재하나 추적 정보가 누락된 포지션 처리:
             # 봇의 주문 저널(order_journal)에 유효한 매수 체결 이력이 뒷받침되는 경우에만 추적을 복구한다.

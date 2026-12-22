@@ -81,6 +81,8 @@ ENTRY_JSON_SCHEMA: dict[str, Any] = {
         "STATUS": {"type": "string"}, "ACTION": {"type": "string", "enum": ["BUY", "SELL", "HOLD"]},
         "ENTRY_PRICE": {"type": "number"}, "TARGET_PRICE": {"type": "number"}, "STOP_LOSS": {"type": "number"},
         "ALLOC_PCT": {"type": "number"}, "ALPHA_SCORE": {"type": "integer"}, "REASON": {"type": "string"},
+        "CONFIDENCE": {"type": "number"},
+        "RED_FLAGS": {"type": "array", "items": {"type": "string"}},
     },
 }
 HOLDING_JSON_SCHEMA: dict[str, Any] = {
@@ -814,25 +816,50 @@ class GeminiAnalyzer:
         total_bid = float(orderbook.get("total_bid_size", 1.0))
         ratio = total_bid / total_ask if total_ask > 0 else 1.0
 
-        # 최우선 호가 스프레드 계산 (매수/매도 1호가 갭)
+        # 최우선 호가 스프레드 및 구간별(근접 1~3호가 vs 원거리 10~15호가) 호가 깊이 분석 (허매수벽 판별)
         units = orderbook.get("orderbook_units", [])
         spread_pct = 0.0
+        near_ratio = ratio
+        far_ratio = ratio
+        far_bid_share = 0.0
+        spoofing_warning = False
         if units:
             top_ask = float(units[0].get("ask_price", 0.0))
             top_bid = float(units[0].get("bid_price", 0.0))
             spread_pct = ((top_ask - top_bid) / top_bid * 100.0) if top_bid > 0 else 0.0
+            near_units = units[:3]
+            near_bid = sum(float(u.get("bid_size", 0.0) or 0.0) for u in near_units if isinstance(u, dict))
+            near_ask = sum(float(u.get("ask_size", 0.0) or 0.0) for u in near_units if isinstance(u, dict))
+            near_ratio = near_bid / near_ask if near_ask > 0 else (2.0 if near_bid > 0 else 1.0)
+            far_units = units[9:15] if len(units) >= 10 else units[5:]
+            if far_units:
+                far_bid = sum(float(u.get("bid_size", 0.0) or 0.0) for u in far_units if isinstance(u, dict))
+                far_ask = sum(float(u.get("ask_size", 0.0) or 0.0) for u in far_units if isinstance(u, dict))
+                far_ratio = far_bid / far_ask if far_ask > 0 else (2.0 if far_bid > 0 else 1.0)
+                sum_all_bid = sum(float(u.get("bid_size", 0.0) or 0.0) for u in units if isinstance(u, dict))
+                far_bid_share = (far_bid / sum_all_bid) if sum_all_bid > 0 else 0.0
+                if ratio >= 1.3 and near_ratio < 0.85 and far_bid_share >= 0.65:
+                    spoofing_warning = True
 
+        depth_desc = (
+            f" | 근접(1~3호가) 비={near_ratio:.2f} / 원거리(10~15호가) 비={far_ratio:.2f}"
+            + (f" (⚠️ 허매수벽 의심: 원거리 매수 편중 {far_bid_share*100:.0f}%)" if spoofing_warning else "")
+        )
         spread_desc = f" | 호가 갭(스프레드): {spread_pct:.2f}% ({'⚠️ 유동성 부족 갭 발생' if spread_pct > 0.5 else '🟢 촘촘한 유동성'})"
 
         if ratio >= 1.5:
-            desc = f"🟢 강력한 매수 벽 받침 (매수/매도 잔량비: {ratio:.2f}배){spread_desc}"
+            desc = f"🟢 강력한 매수 벽 받침 (매수/매도 잔량비: {ratio:.2f}배){spread_desc}{depth_desc}"
         elif ratio <= 0.6:
-            desc = f"🔴 두터운 상단 매도 벽 저항 (매수/매도 잔량비: {ratio:.2f}배){spread_desc}"
+            desc = f"🔴 두터운 상단 매도 벽 저항 (매수/매도 잔량비: {ratio:.2f}배){spread_desc}{depth_desc}"
         else:
-            desc = f"⚪ 매수/매도 잔량 균형 (비율: {ratio:.2f}배){spread_desc}"
+            desc = f"⚪ 매수/매도 잔량 균형 (비율: {ratio:.2f}배){spread_desc}{depth_desc}"
 
         return {
             "bid_ask_ratio": round(ratio, 2),
+            "near_bid_ask_ratio": round(near_ratio, 2),
+            "far_bid_ask_ratio": round(far_ratio, 2),
+            "far_bid_share": round(far_bid_share, 3),
+            "spoofing_warning": spoofing_warning,
             "spread_pct": round(spread_pct, 2),
             "total_bid": round(total_bid, 4),
             "total_ask": round(total_ask, 4),
@@ -1079,6 +1106,39 @@ class GeminiAnalyzer:
             "alpha_score": alpha_score,
         }
 
+    @staticmethod
+    def _format_compressed_candles(candles: list[dict[str, Any]] | None, label: str, limit: int = 6) -> str:
+        """다중 타임프레임(5m/1H/4H) 최근 캔들을 간결한 시퀀스 문자열로 압축한다."""
+        if not candles:
+            return f"{label}: 미제공"
+        rows: list[str] = []
+        for idx, c in enumerate(candles[:limit]):
+            if not isinstance(c, dict):
+                continue
+            o = float(c.get("opening_price", c.get("trade_price", 0.0)) or 0.0)
+            h = float(c.get("high_price", o) or o)
+            lo = float(c.get("low_price", o) or o)
+            cl = float(c.get("trade_price", o) or o)
+            v = float(c.get("candle_acc_trade_volume", 0.0) or 0.0)
+            chg = ((cl - o) / o * 100.0) if o > 0 else 0.0
+            rows.append(f"t-{idx}(O:{o:,.2f} H:{h:,.2f} L:{lo:,.2f} C:{cl:,.2f} {chg:+.2f}% V:{v:,.1f})")
+        return f"{label}: " + (" | ".join(rows) if rows else "미제공")
+
+    @staticmethod
+    def _format_real_trade_flow_desc(real_trade_flow: dict[str, Any] | None, fallback_desc: str) -> str:
+        """WS 실체결 CVD가 유효하면 우선 표시하고 없으면 5분봉 근사로 폴백한다."""
+        if isinstance(real_trade_flow, dict) and real_trade_flow.get("is_live_ws"):
+            cvd5 = float(real_trade_flow.get("cvd_5m_krw", 0.0) or 0.0) / 100_000_000.0
+            cvd15 = float(real_trade_flow.get("cvd_15m_krw", 0.0) or 0.0) / 100_000_000.0
+            tp5 = float(real_trade_flow.get("trade_power_5m_pct", 100.0) or 100.0)
+            tp15 = float(real_trade_flow.get("trade_power_15m_pct", 100.0) or 100.0)
+            cnt5 = int(real_trade_flow.get("sample_count_5m", 0) or 0)
+            return (
+                f"[WS 실체결] 5m 체결강도 {tp5:.1f}%(CVD {cvd5:+.2f}억, {cnt5}건) | "
+                f"15m 체결강도 {tp15:.1f}%(CVD {cvd15:+.2f}억)"
+            )
+        return f"[5분봉 근사] {fallback_desc}"
+
     def analyze(
         self,
         market: str,
@@ -1098,6 +1158,10 @@ class GeminiAnalyzer:
         candidate_type: str = "CONFIRMED",
         entry_policy_mode: str = "STANDARD",
         momentum_phase: str = "CONFIRMED",
+        candles_4h: list[dict[str, Any]] | None = None,
+        real_trade_flow: dict[str, Any] | None = None,
+        portfolio_context: dict[str, Any] | None = None,
+        macro_event_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         [7대 팩터 앙상블 + VWAP + MACD 가속도 + MTF + 상대강도(RS) + 호가수급 + ATR 변동성] 퀀트 분석 엔진 v5.1
@@ -1264,10 +1328,12 @@ class GeminiAnalyzer:
                 f"5분봉 단기 과열 및 꼭짓점 추격을 막기 위해 5분봉 RSI <= {StrategyPolicy.SWING_MAX_RSI:.0f}, "
                 f"%B <= {StrategyPolicy.SWING_MAX_PCT_B:.2f}, 직전 12봉 고점 대비 최소 "
                 f"{StrategyPolicy.SWING_MIN_DISTANCE_BELOW_HIGH * 100:.1f}% 눌림 이격을 필수로 확인합니다. "
-                f"목표 수익률은 +{StrategyPolicy.SWING_TARGET_PCT * 100:.1f}%(메이저 +{StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT * 100:.1f}%), "
-                f"손절선은 -{StrategyPolicy.SWING_STOP_LOSS_PCT * 100:.1f}% 기준이며, 시간 기반 타임스탑을 면제하고 4H 확정 종가 이탈 또는 4H 장중 이탈+1H 확정 EMA20 이탈 동시 확인 시에만 추세 청산합니다. "
-                f"(알트 스윙 자동 본전 스탑은 고점 +{StrategyPolicy.SWING_ALT_AUTO_BREAKEVEN_TRIGGER_PCT * 100:.1f}% 도달 시 +{StrategyPolicy.SWING_ALT_AUTO_BREAKEVEN_STOP_PCT * 100:.1f}% 락인, 1차 익절 후 +{StrategyPolicy.SWING_BREAKEVEN_STOP_PCT * 100:.1f}% 상향; 메이저 스윙은 +{StrategyPolicy.SWING_MAJOR_AUTO_BREAKEVEN_TRIGGER_PCT * 100:.1f}% 도달 시 +{StrategyPolicy.SWING_MAJOR_BREAKEVEN_STOP_PCT * 100:.1f}% 락인.) "
-                f"기본 배분 비중은 최대 {StrategyPolicy.SWING_ALLOC_RATIO * 100:.0f}%입니다. "
+                f"목표 수익률은 4H Wilder ATR 동적 손절(1R = clamp(2.0*ATR_4H%, 메이저 2.0%~3.5% / 알트 3.5%~6.5%)) 기반 R-배수(1차 +2.0R 40%, 2차 +3.5R 30%, 본전 트리거 +1.5R, 트레일링 2.0*ATR_4H%)를 따르며(레거시 폴백 시 목표 +{StrategyPolicy.SWING_TARGET_PCT * 100:.1f}%, 손절 -{StrategyPolicy.SWING_STOP_LOSS_PCT * 100:.1f}%), "
+                f"스윙 전용 MTF 알파(4H 구조·ADX 30점 + 1H ATR 정규화 눌림 25점 + 롤링 24H/72H RS·거래대금 Z-score 25점 + 5m 타이밍 20점, 기준 {StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE}점/RISK_OFF {StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE_RISK_OFF}점)로 평가합니다. "
+                "시간 기반 타임스탑을 면제하고 4H 확정 종가 이탈 또는 4H 장중 이탈+1H 확정 EMA20 이탈 동시 확인 시에만 추세 청산합니다. "
+                f"단일 종목 배분 상한은 리스크 패리티 기준 메이저 {StrategyPolicy.SWING_MAJOR_MAX_SINGLE_POS_PCT * 100:.0f}% / 알트 {StrategyPolicy.SWING_ALT_MAX_SINGLE_POS_PCT * 100:.0f}%이며, "
+                f"포트폴리오 72H 유효 BTC 베타 상한({StrategyPolicy.get_portfolio_max_btc_beta():.2f}x), 시장 폭(BTC_DOMINANCE 알트 75% / BROAD_WEAKNESS RISK_OFF 격상), "
+                f"미국장 변동성 시간대(18~05h KST: 눌림 지지 정상 허용, 돌파/확장 추격 알파 +{StrategyPolicy.SWING_US_SESSION_CHASE_ALPHA_PENALTY}점·비중 {int(StrategyPolicy.SWING_US_SESSION_CHASE_ALLOC_RATIO*100)}%) 필터를 따릅니다. "
                 f"거시 레짐 스위치(BTC 일봉 확정 EMA{StrategyPolicy.MACRO_BTC_EMA_PERIOD})가 MACRO_BEAR/MACRO_UNKNOWN이면 신규 추세 스윙은 차단됩니다."
             )
         elif normalized_candidate_type == "MOMENTUM_BREAKOUT":
@@ -1376,8 +1442,36 @@ class GeminiAnalyzer:
         memory_section = f"\n{trade_memory_context}\n" if trade_memory_context else ""
         rs_line = f"- 비트코인 대비 상대 강도(RS): {rs_context}\n" if rs_context else ""
 
-        prompt = f"""당신은 월스트리트 헤지펀드 출신의 수석 암호화폐 퀀트 트레이더이자 리스크 관리 책임자(CRO)입니다.
-제공된 실시간 {market}의 [BTC 거시 환경 & 상대강도], [MTF 상위 추세], [VWAP 기관 수급], [MACD 가속도], [호가창 & 고래 수급], [5분봉 퀀트 지표]를 종합 분석하여 최적의 트레이딩 지침을 JSON으로 제시하세요.
+        # 다중 타임프레임 압축 시퀀스, WS 실체결 CVD, 보유 포트폴리오 노출도·베타, 김프·거시 이벤트 참고 블록 구성
+        mtf_4h_seq = self._format_compressed_candles(candles_4h, "4H 최근 6봉", limit=6)
+        mtf_1h_seq = self._format_compressed_candles(candles_1h, "1H 최근 6봉", limit=6)
+        trade_flow_desc = self._format_real_trade_flow_desc(real_trade_flow, trade_strength["desc"])
+        if isinstance(portfolio_context, dict) and portfolio_context:
+            held_list = portfolio_context.get("held_markets") or []
+            exp_pct = float(portfolio_context.get("total_exposure_pct", 0.0) or 0.0)
+            eff_beta = float(portfolio_context.get("effective_beta", 0.0) or 0.0)
+            max_beta = float(portfolio_context.get("max_beta", 1.35) or 1.35)
+            portfolio_extra_line = (
+                f"\n- 포트폴리오 노출도: {exp_pct:.1f}% | 보유 종목({len(held_list)}개): "
+                f"{', '.join(held_list) if held_list else '없음'} | 72H 유효 BTC 베타: {eff_beta:.2f}x / {max_beta:.2f}x"
+            )
+        else:
+            portfolio_extra_line = ""
+        if isinstance(macro_event_context, dict) and macro_event_context:
+            kimp = macro_event_context.get("kimchi_premium_pct")
+            kimp_label = str(macro_event_context.get("kimchi_label") or "")
+            ev_active = bool(macro_event_context.get("event_window_active", False))
+            next_ev = str(macro_event_context.get("next_event_desc") or "없음")
+            kimp_str = f"{float(kimp):+.2f}% ({kimp_label})" if isinstance(kimp, (int, float)) else "미산출"
+            macro_event_section = (
+                f"\n- 김치 프리미엄/거시 일정(참고): 김프 {kimp_str} | "
+                f"FOMC/CPI/NFP 이벤트 주의구간={'예' if ev_active else '아니오'} | 다음 일정: {next_ev}"
+            )
+        else:
+            macro_event_section = ""
+
+        prompt = f"""당신은 월스트리트 헤지펀드 출신의 수석 암호화폐 퀀트 트레이더이자 리스크 관리·반증(Red-Team) 심사관입니다.
+Python 정량 엔진이 산출한 기준선(동적 손절·R-배수 목표·리스크 패리티)을 전제로, 설거지 윗꼬리·쌍봉 저항·허매수벽·김프 과열·거시 이벤트 리스크 등 구조적 반증(Veto)에 집중하고 제공된 {market}의 모든 시그널을 종합해 JSON으로 제시하세요.
 
 ### [0. 대장주(BTC) 거시 시장 환경 & 코인 상대 강도(RS)]
 - 비트코인 시장 상태: {btc_context}
@@ -1401,10 +1495,12 @@ class GeminiAnalyzer:
 
 ### [1. MTF 상위 추세 & VWAP 기관 수급 & 호가창 수급 데이터]
 - 1시간봉 대세 방향: {mtf_1h['desc']}
+- {mtf_4h_seq}
+- {mtf_1h_seq}
 - VWAP(거래량가중평균가): {vwap_info['vwap']:,.2f} KRW (현재가 대비 이격: {vwap_info['disparity_pct']:+.2f}%, {'🟢 VWAP 상단 지지' if vwap_info['is_above'] else '🔴 VWAP 하단 저항'})
 - 실시간 호가창 잔량: {ob_info['imbalance_desc']}
-- 실시간 실질 체결강도: {trade_strength['desc']}
-- 실시간 고래(3,000만 원↑) 수급 흐름: {whale_context}
+- 실시간 체결강도/CVD: {trade_flow_desc}
+- 실시간 고래(3,000만 원↑) 수급 흐름: {whale_context}{macro_event_section}
 - 코인 고유 변동폭(ATR 14): {atr_info['atr']:,.2f} KRW ({atr_info['atr_pct']}% - {'🔥 고변동성 급등주' if atr_info['atr_pct'] >= 3.0 else '평온한 변동성'})
 
 ### [2. 5분봉 정밀 퀀트 지표 데이터]
@@ -1422,7 +1518,7 @@ class GeminiAnalyzer:
 
 ### [3. 현재 계좌 포트폴리오 상태]
 - 보유 여부: {'🔒 [보유 중]' if is_holding else '⚪ [미보유 (현금)]'} | 가용 원화: {krw_balance:,.0f} KRW
-- 보유 수량: {coin_balance:.8f} {currency} (평가: {coin_value:,.0f} KRW) | 평단가: {avg_buy_price:,.2f} KRW (손익률: {pnl_pct:+.2f}%)
+- 보유 수량: {coin_balance:.8f} {currency} (평가: {coin_value:,.0f} KRW) | 평단가: {avg_buy_price:,.2f} KRW (손익률: {pnl_pct:+.2f}%){portfolio_extra_line}
 
 ### [4. 7대 복합 팩터 앙상블 매수 승인 규칙]
 신규 매수(BUY) 승인을 내리기 위해서는 아래 7대 팩터 종합 점수가 **이번 요청의 현재 알파 승인 기준({current_alpha_threshold}점) 이상**이어야 합니다:
@@ -1437,7 +1533,7 @@ class GeminiAnalyzer:
 ※ [상투 추격 방지] 이미 최근 캔들이 급등하여 볼린저 밴드 상단 이탈(%B >= 0.85) 및 윗꼬리(50% 이상)가 길게 달린 상투 추격(Chasing the Top)은 주의(HOLD)하되, 5분봉 VWAP/MA20 지지 또는 거래량이 실린 강력한 추세 돌파/반등 파동은 손익비 1:1.3 이상 확보 시 적극적으로 BUY를 승인하세요.
 
 ### [5. 목표가/손절가 수학적 유효성 규칙]
-- BUY 시: 반드시 '손절가 < 진입가 <= 현재가 < 목표가' 관계를 만족해야 하며, 진입가(ENTRY_PRICE)는 시장가 추격을 지양하고 현재가 이하의 5분봉 VWAP, MA20, 또는 전저점 지지선 부근의 **저점 눌림목 지정가**로 산출하여 안전마진과 손익비 1:1.5 이상을 유지하세요. 매수 주문은 계획 진입가를 초과하여 스마트 호가로 추격하지 않으며 미체결될 수 있습니다.
+- BUY 시: 반드시 '손절가 < 진입가 <= 현재가 < 목표가' 관계를 만족해야 하며, 진입가(ENTRY_PRICE)는 시장가 추격을 지양하고 현재가 이하의 5분봉 VWAP, MA20, 또는 전저점 지지선 부근의 **저점 눌림목 지정가**로 산출하여 안전마진과 손익비 1:1.5 이상을 유지하세요. 매수 주문은 계획 진입가 상한(스윙/고확신 및 스프레드 0.50% 이내일 때만 제한적 추격 버퍼 허용)을 초과하여 추격하지 않으며 미체결될 수 있습니다.
 - HOLD 시: 0을 적지 말고, **"5분봉 MA20 부근 눌림목 지지선(ENTRY_PRICE)"**, **"직전 지지선 손절가(STOP_LOSS)"**, **"목표가(TARGET_PRICE)"**를 기재하여 향후 진입 기준선을 제시하세요.
 {memory_section}
 ### [JSON 출력 필수 스키마]
@@ -1450,7 +1546,9 @@ class GeminiAnalyzer:
   "STOP_LOSS": {int(dynamic_sl) if dynamic_sl >= 100 else round(dynamic_sl, 2)},
   "ALLOC_PCT": 0.5,
   "ALPHA_SCORE": 0,
-  "REASON": "반드시 한국어로 1~2줄 작성: 충족/미충족 핵심 팩터, 가장 강한 반대 근거, 진입 가설 무효화 조건을 제공된 수치로만 요약"
+  "CONFIDENCE": 0.85,
+  "RED_FLAGS": [],
+  "REASON": "반드시 한국어로 1~2줄 작성: 충족/미충족 핵심 팩터, 가장 강한 반대 근거(설거지 윗꼬리·쌍봉·허매수벽·김프·거시 이벤트 등), 진입 가설 무효화 조건을 제공된 수치로만 요약"
 }}
 """
 
@@ -1504,9 +1602,20 @@ class GeminiAnalyzer:
                         target_p = current_price + ((current_price - stop_l) * 1.5)
             alloc_p = alloc_p / 100.0 if alloc_p > 1.0 else alloc_p
             alloc_p = 0.0 if action == "HOLD" else (max(0.1, min(alloc_p, 1.0)) if alloc_p > 0 else (0.5 if action == "BUY" else 1.0))
+            raw_conf = parsed.get("CONFIDENCE")
+            confidence = None
+            if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool):
+                c_val = float(raw_conf)
+                c_val = c_val / 100.0 if c_val > 1.0 else c_val
+                if math.isfinite(c_val):
+                    confidence = round(max(0.5, min(1.0, c_val)), 3)
+            raw_flags = parsed.get("RED_FLAGS")
+            red_flags = [str(f).strip()[:64] for f in (raw_flags if isinstance(raw_flags, list) else []) if str(f).strip()][:5]
             res = {"status": status, "action": action, "entry_price": entry_p, "target_price": target_p,
                    "stop_loss": stop_l, "alloc_pct": alloc_p, "reason": f"[{model}] {reason_t}",
-                   "alpha_score": int(parsed.get("ALPHA_SCORE") or parsed.get("alpha_score", 0) or 0)}
+                   "alpha_score": int(parsed.get("ALPHA_SCORE") or parsed.get("alpha_score", 0) or 0),
+                   "confidence": confidence if confidence is not None else 1.0,
+                   "red_flags": red_flags}
             if hasattr(self, "_analysis_cache") and cache_key:
                 self._analysis_cache[cache_key] = {"cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": res}
                 self._analysis_cache[stable_cache_key] = {
@@ -1593,6 +1702,12 @@ class GeminiAnalyzer:
         orderbook: dict[str, Any] | None = None,
         hold_duration_sec: float = 0.0,
         btc_context: str = "",
+        candles_4h: list[dict[str, Any]] | None = None,
+        strategy_mode: str = "SCALP",
+        entry_reason: str = "",
+        peak_price: float = 0.0,
+        partial_tp_stage: int = 0,
+        real_trade_flow: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         [1순위] 기보유 포지션 동적 청산 및 러너(Runner) 추세 추종 평가
@@ -1641,9 +1756,16 @@ class GeminiAnalyzer:
             bb = self.calculate_bollinger_bands(close_prices, 20, 2.0)
             vwap_info = self.calculate_vwap(candles)
             trade_strength = self.analyze_trade_strength(candles)
+            trade_flow_desc = self._format_real_trade_flow_desc(real_trade_flow, trade_strength["desc"])
             ob_info = self.analyze_orderbook(orderbook)
             vol_info = self.analyze_volume_spike(candles)
             candle_pattern = self.analyze_candle_patterns(candles)
+            mtf_1h = self.analyze_1h_trend(candles_1h)
+            mtf_4h_seq = self._format_compressed_candles(candles_4h, "4H 최근 6봉", limit=6)
+            eff_peak = max(float(peak_price or 0.0), current_price, avg_buy_price)
+            dd_from_peak_pct = ((current_price - eff_peak) / eff_peak * 100.0) if eff_peak > 0 else 0.0
+            mode_label = str(strategy_mode or "SCALP").upper()
+            entry_reason_line = f"\n- 진입 근거: {str(entry_reason)[:140]}" if entry_reason else ""
 
             prompt = f"""당신은 암호화폐 퀀트 펀드의 수석 포지션 관리자(Risk Manager)입니다.
 현재 보유 중인 포지션 [{market}]의 실시간 수급과 차트를 정밀 분석하여 다음 중 단 하나의 행동을 결정하세요:
@@ -1660,13 +1782,15 @@ class GeminiAnalyzer:
 - RUNNER_HOLD와 TIGHTEN_STOP에는 같은 손절 보호 기준이 적용됩니다. 현재 수익률이 +{StrategyPolicy.BREAKEVEN_MIN_PROFIT_PCT * 100:.1f}% 이상이고, 평단가 대비 +{StrategyPolicy.BREAKEVEN_STOP_PCT * 100:.1f}%와 현재가 대비 최소 {StrategyPolicy.MIN_TRAILING_GAP_PCT * 100:.1f}%의 여유를 동시에 충족할 수 있을 때만 제안하십시오. 그 외에는 HOLD를 선택하십시오.
 
 ### [현재 포지션 상태]
-- 마켓: {market} | 보유 시간: {hold_min:.1f}분
-- 평단가: {avg_buy_price:,.2f} KRW | 현재가: {current_price:,.2f} KRW
-- 현재 손익률: {pnl_pct:+.2f}%
+- 마켓: {market} | 전략 모드: {mode_label} | 보유 시간: {hold_min:.1f}분 | 분할익절 단계: {int(partial_tp_stage or 0)}차 완료
+- 평단가: {avg_buy_price:,.2f} KRW | 현재가: {current_price:,.2f} KRW | 최고점: {eff_peak:,.2f} KRW (고점 대비 낙폭: {dd_from_peak_pct:+.2f}%)
+- 현재 손익률: {pnl_pct:+.2f}%{entry_reason_line}
 - 대장주(BTC) 시황: {btc_context or '정상 안정세'}
 
-### [5분봉 실시간 퀀트 데이터]
-- 체결강도: {trade_strength['desc']}
+### [상위 타임프레임(1H/4H) 및 실시간 퀀트 데이터]
+- 1시간봉 추세: {mtf_1h['desc']}
+- {mtf_4h_seq}
+- 체결강도/CVD: {trade_flow_desc}
 - VWAP: {vwap_info['vwap']:,.2f} KRW ({'🟢 VWAP 상단 지지' if vwap_info['is_above'] else '🔴 VWAP 하단 저항'})
 - RSI(14): {rsi_val:.1f} | 볼린저 위치(%B): {bb['pct_b']:.2f}
 - 거래량: {vol_info['vol_ratio']}배 ({'🚨 거래량 급증' if vol_info['is_spike'] else '평이'})

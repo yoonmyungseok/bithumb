@@ -274,7 +274,12 @@ class OrderFillProcessor:
                         buy_snap = order.get("entry_strategy_snapshot") or {}
                         entry_mode = str(buy_snap.get("strategy_mode") or "SCALP")
                         self.trailing_tracker.set_strategy_mode(market, entry_mode, **({"strict": True} if managed else {}))
-                        if entry_mode.upper() == "MEAN_REVERSION":
+                        if entry_mode.upper() == "SWING":
+                            set_prof = getattr(self.trailing_tracker, "set_position_risk_profile", None)
+                            swing_prof = buy_snap.get("swing_risk_profile")
+                            if callable(set_prof) and isinstance(swing_prof, dict):
+                                set_prof(market, swing_prof, **({"strict": True} if managed else {}))
+                        elif entry_mode.upper() == "MEAN_REVERSION":
                             update_dyn = getattr(self.trailing_tracker, "update_dynamic_exit", None)
                             if callable(update_dyn):
                                 mr_sl = float(buy_snap.get("stop_loss") or 0.0)
@@ -531,6 +536,12 @@ class OrderFillProcessor:
                                 entry_ts_val, tz=_KST
                             ).strftime("%Y-%m-%d %H:%M:%S")
                             bars_held_val = max(0, int(elapsed_sec // 300))
+                            if str(entry_snapshot.get("strategy_mode") or "").upper() == "SWING":
+                                trade_memory_extras["bars_held_4h"] = max(0, int(elapsed_sec // 14400))
+
+                        consensus_id_val = str(entry_snapshot.get("consensus_id") or "").strip()
+                        if consensus_id_val:
+                            trade_memory_extras["consensus_id"] = consensus_id_val
 
                         tracker_btc_regime = (
                             str(getattr(self.trailing_tracker, "current_btc_regime", "") or "").strip()

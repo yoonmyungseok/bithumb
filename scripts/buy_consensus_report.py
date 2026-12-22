@@ -23,7 +23,11 @@ SRC_DIR = os.path.join(PROJECT_ROOT, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from buy_consensus_shadow import load_shadow_records, summarize_shadow_records  # noqa: E402
+from buy_consensus_shadow import (  # noqa: E402
+    load_realized_trades_by_consensus_id,
+    load_shadow_records,
+    summarize_shadow_records,
+)
 from parallel_entry_eval.outcomes import compute_candidate_outcome  # noqa: E402
 from parallel_entry_eval.selector import parse_utc_timestamp  # noqa: E402
 
@@ -142,12 +146,23 @@ def main() -> int:
         action="store_true",
         help="업비트 공개 5분봉 API로 1H/4H 사후 성과를 함께 계산한다",
     )
+    parser.add_argument(
+        "--with-realized",
+        action="store_true",
+        help="SQLite trade_memory의 consensus_id 실체결 PnL을 함께 조인한다",
+    )
+    parser.add_argument(
+        "--db-path",
+        default=os.path.join(PROJECT_ROOT, "data", "upbit", "trading.db"),
+        help="trade_memory SQLite DB 경로",
+    )
     parser.add_argument("--json", action="store_true", help="JSON 형식으로 출력한다")
     args = parser.parse_args()
 
     records = load_shadow_records(args.path)
     outcomes = _compute_outcomes_for_records(records) if (args.with_outcomes and records) else None
-    summary = summarize_shadow_records(records, outcomes_by_id=outcomes)
+    realized = load_realized_trades_by_consensus_id(args.db_path) if (args.with_realized and records) else None
+    summary = summarize_shadow_records(records, outcomes_by_id=outcomes, realized_trades_by_consensus_id=realized)
 
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2))

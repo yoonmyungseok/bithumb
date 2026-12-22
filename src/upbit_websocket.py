@@ -99,7 +99,10 @@ class UpbitWebSocketClient(BasePublicWebSocketClient):
                 qty = float(data.get("trade_volume", 0.0))
                 val_krw = price * qty
                 ask_bid = str(data.get("ask_bid", "BID")).upper()
-                side = "매수" if ask_bid in ("BID", "BUY", "1") else "매도"
+                is_buy_trade = ask_bid in ("BID", "BUY", "1")
+                side = "매수" if is_buy_trade else "매도"
+                if code and val_krw > 0:
+                    self.record_trade_flow(code, is_buy_trade, val_krw, ts=now_ts)
 
                 with self._lock:
                     self.last_tick_time = now_ts

@@ -2,6 +2,34 @@
 
 ## 2026-12-22
 
+- **Phase 3 AI 레드팀 피처 보강·보유 평가/러너 실연동·자가학습 폐루프**:
+  - `src/base_websocket.py`, `src/upbit_websocket.py`: 1분 링버퍼(`maxlen=15`) 기반 WebSocket 실제 5m/15m CVD·체결강도(`record_trade_flow`, `get_real_trade_flow`)를 추가했다.
+  - `src/gemini_analyzer.py`, `src/ai_provider.py`: `ENTRY_JSON_SCHEMA`에 선택 필드 `CONFIDENCE`(0.5~1.0)·`RED_FLAGS`를 추가하고 `analyze_orderbook()` 근접(1~3)/원거리(10~15) 깊이·허매수벽 경고(`spoofing_warning`), 압축 4H 캔들 시퀀스, 포트폴리오·김프/거시 이벤트 컨텍스트, 레드팀 반증 지침을 반영했다. `evaluate_holding_position()`에 `candles_1h` 실제 분석과 `candles_4h`·전략 모드·낙폭·분할익절 단계·실시간 체결강도를 연결했다.
+  - `src/risk_manager.py`, `src/db_manager.py`: `TrailingStopTracker.check_position()`에 `runner_markets`(트레일링 드롭 1.25배, 상한 6.5%)와 `dynamic_targets`를 실연동하고 SQLite `positions.extra_json`에 동적 SL/TP·러너·리스크 프로필을 이중 영속화했다(`PRAGMA table_info` 마이그레이션 가드 포함).
+  - `src/trading_runtime.py`: `process_entry_gating()` 신규 AI 피처 공급·`CONFIDENCE` 비중 보정(`[0.7, 1.0]`)·읽기 전용 매크로 이벤트 캐시 로드, 이벤트 드리븐 보유 평가(`UPBIT_EVENT_DRIVEN_HOLDING_EVAL_ENABLED`), `consensus_id` 종단 전파(`EntryGatingResult` → `MarketBuyInputs` → `entry_strategy_snapshot`)를 연결했다.
+  - `src/order_safety/fill_processor.py`, `src/trade_memory.py`: `bars_held_4h` 및 `consensus_id` 거래 메모리 저장, 손절/성공 독립 문자 예산(`MAX_FEEDBACK_CONTEXT_CHARS=1000`, 손절 380/성공 380/헤더 220)과 최근 20건 `root_cause_tag` 상위 빈도 요약을 적용했다.
+  - `src/buy_consensus_shadow.py`, `scripts/buy_consensus_report.py`, `src/daily_quant_reporter.py`: 실체결 `consensus_id` 조인(`load_realized_trades_by_consensus_id`), `--with-realized` CLI 옵션, 일일 퀀트 리포트 Shadow 섹션 자동 병합(Fail-Open)을 구현했다.
+  - `docs/project-design/strategy-and-risk.md`, `tests/test_phase3_ai_and_closed_loop.py`: 설계 문서 및 단위·통합 테스트를 동기화했다.
+
+- **Phase 2-3 시장 폭(Breadth) 레짐·연속 2봉 히스테리시스·72H BTC 베타 캡·18~05h 적응형 필터**:
+  - `src/strategy_engine.py`: `calculate_market_breadth()`, `calculate_btc_beta_72h()`, `calculate_portfolio_effective_btc_beta()`, `is_us_volatility_session()`, `classify_swing_entry_style()` 및 4종 환경변수 롤백 토글(`MARKET_BREADTH_ENABLED`, `REGIME_HYSTERESIS_ENABLED`, `PORTFOLIO_BETA_CAP_ENABLED`, `SWING_ADAPTIVE_SESSION_FILTER_ENABLED`)을 추가했다. `classify_btc_regime()`의 비긴급 추세 판정을 확정 1H 봉 기준으로 분리(긴급 `CRASH`/`MACRO_SHOCK` 실시간 즉시 감지 유지)하고 `entry_signal(SWING)`에 18~05h 적응형 필터를 연동했다.
+  - `src/market_screener.py`, `src/trading_orchestrator.py`: `scan_swing_markets()`/`scan_mean_reversion_markets()` 전체 티커를 `last_scan_tickers`로 공유(추가 API 0회)하고 `RegimeHysteresisFilter`(연속 2회 확인, `CRASH`/쇼크/V자 반등 즉시 전환)와 `BROAD_WEAKNESS`→`RISK_OFF` 보조 격상을 연결했다(기존 3원소 반환 계약 유지).
+  - `src/trading_runtime.py`: `BTC_DOMINANCE` 알트 비중 0.75배 조정, `PORTFOLIO_MAX_BTC_BETA`(기본 1.35x) 기반 신규 예산 클램핑/차단(`PORTFOLIO_BTC_BETA_CAP`), 스윙 18~05h 적응형 비중 분기(눌림 지지 정상 / 추격 0.70배)를 연동했다.
+  - `src/gemini_analyzer.py`, `src/ai_provider.py`, `docs/project-design/strategy-and-risk.md`, `tests/test_phase2_3_regime_beta_session.py`: AI 프롬프트·시스템 지침, 설계 문서 및 단위·통합 테스트를 동기화했다.
+
+- **Phase 2 스윙 전용 MTF 알파 스코어, 4H ATR 동적 손절·R-배수 익절·리스크 패리티 및 100만 원↑ 티어 충돌 해소**:
+  - `src/strategy_engine.py`: `calculate_adx()`, `calculate_rolling_relative_strength()`(확정 4H 롤링 24H/72H BTC RS), `calculate_volume_zscore()`, `calculate_swing_alpha_score()`(4H 구조 30 + 1H ATR 눌림 25 + RS·거래대금 Z-score 25 + 5m 타이밍 20), `calculate_swing_dynamic_exit_plan()`(`2.0*ATR_4H%` 클램프, `+1.5R` 본전 / `+2.0R` 1차 / `+3.5R` 2차 / `2.0*ATR_4H%` 트레일링) 및 env 롤백 토글(`SWING_MTF_ALPHA_ENABLED`, `SWING_DYNAMIC_RISK_ENABLED`)을 구현하고 `entry_signal(entry_type="SWING")`에 연동했다.
+  - `src/risk_controls.py`, `src/main_upbit.py`, `src/trading_runtime.py`: `get_dynamic_portfolio_tiers(..., swing_only=...)`로 100만 원↑ 스윙 티어(`4슬롯, 30%`)를 분리(기본 계약 보존)하고, 스윙 동적 슬롯 경로에서 `equity / dyn_max_positions`(16.7%) 절삭을 제거해 동적 `stop_dist` 기반 리스크 패리티 및 메이저 35% / 알트 30% 상한으로 단일화했다.
+  - `src/risk_manager.py`, `src/order_safety/fill_processor.py`, `src/realtime_engine.py`: `TrailingStopTracker.position_risk_profiles` 영속화·복원·레거시 폴백을 추가하고 첫 확정 매수 체결 시점 등록 및 실시간/5분 루프 동적 SL·하드스탑·휩소 완충·R-배수 익절/트레일링을 일관 연동했다.
+  - `src/market_screener.py`, `src/backtest.py`, `src/gemini_analyzer.py`, `src/ai_provider.py`, `docs/project-design/strategy-and-risk.md`, `tests/test_phase2_swing_alpha_and_risk.py`: 롤링 24H/72H RS 스크리너, 스윙 포트폴리오·Walk-Forward 백테스트, AI 프롬프트·시스템 지침, 설계 문서 및 단위·회귀 테스트를 동기화했다.
+
+- **Phase 1 잔여 4건 보완(실시간 `TIGHTEN_STOP`, 메인 RSI/ATR Wilder RMA, 스마트오더 버퍼·분할익절 지정가, 스윙 Walk-Forward)**:
+  - `src/realtime_engine.py`: 일반·스윙·신규상장 실시간 틱 손절 판정에도 `get_dynamic_stop_loss()`를 즉시 반영해 AI 상향 손절선(`TIGHTEN_STOP`)의 5분 사이클 지연을 해소하고, 발동 시 `AI_TIGHTENED_STOP` 사유로 기록하도록 정합화했다.
+  - `src/strategy_engine.py`: 메인 `calculate_rsi()` 및 `calculate_atr()`를 Wilder RMA로 표준화하고 `calculate_rsi_wilder()`는 SSOT 위임으로 통합했다. (`GeminiAnalyzer.calculate_rsi` 자동 동기화)
+  - `src/strategy_engine.py`, `src/trading_runtime.py`, `src/realtime_engine.py`, `src/gemini_analyzer.py`: `calculate_planned_entry_price_cap()`에 최소 틱 버퍼(`LIMIT_ORDER_CHASE_MIN_TICKS=1`, 상한 `LIMIT_ORDER_CHASE_MAX_PCT=0.0035`)를 추가하고 스마트오더 최초 제출·최종 상한 가드에 연동했다. 1차/2차 분할익절은 `calculate_partial_tp_limit_price()`로 최우선 매도호가(Ask 1) 지정가 제출(불가 시 시장가 폴백)로 전환하고, `clean_stale_orders()`에서 `PARTIAL_TP_LIMIT_TTL_SEC`(30초) 만료 시 취소·REST 대사(`CANCELED`) 후 잔여 수량만 시장가 폴백하도록 구현했다.
+  - `src/backtest.py`: `run_backtest(eval_start_idx=...)`, `run_walk_forward_backtest(entry_type=..., warmup_bars=...)`, `run_portfolio_walk_forward_backtest(entry_type=..., warmup_bars=...)` 스윙 모드 및 기본 4H 워밍업(960봉)을 추가하고, 기존 `run_portfolio_walk_forward_backtest` 반환 키(`num_windows`, `max_positions`, `mean_out_of_sample_return_pct`)를 온전히 보존했다.
+  - `tests/test_phase1_remaining_fixes.py`, `docs/project-design/strategy-and-risk.md`: 단위·회귀 테스트 및 설계 문서를 추가·갱신했다.
+
 - **1H 평균회귀 관찰 신호 품질 강화 (`MR_BB_Z_MAX=-2.0`, 횡보장 `|BTC 7d|<=8%`)**:
   - 상위 30개 마켓·200일 교차 검증 결과를 반영해 `StrategyPolicy.MR_BB_Z_MAX`를 `-1.8 → -2.0`으로 상향하고 `MR_BTC_7D_MAX_ABS_CHANGE_PCT = 0.08` 횡보장 필터를 `classify_btc_macro_regime()`(`btc_7d_change_pct` 산출) → `mean_reversion_signal_1h()` → `TradingCycleEngine.process_entry_gating()` 관찰 경로에 추가했다(추가 API 호출 없음).
   - `UpbitGeminiProvider.SYSTEM_INSTRUCTION`, 설계 문서, `tests/test_macro_regime_and_mr.py`를 동기화했다.

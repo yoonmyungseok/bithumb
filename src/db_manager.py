@@ -268,6 +268,9 @@ class DatabaseManager:
                     PRIMARY KEY (exchange, market)
                 );
             """)
+            pos_cols = {row[1] for row in cursor.execute("PRAGMA table_info(positions);").fetchall()}
+            if "extra_json" not in pos_cols:
+                cursor.execute("ALTER TABLE positions ADD COLUMN extra_json TEXT DEFAULT '{}';")
 
             # 5. Key-Value Store (Cooldowns, strategy cache, configs)
             cursor.execute("""
@@ -633,16 +636,29 @@ class DatabaseManager:
     # Position State Operations
     # =========================================================================
     def save_position_state(self, exchange: str, state_dict: dict[str, Any]) -> None:
-        """Save position peaks, partial TPs, and entry times into positions table."""
+        """포지션 최고가·분할익절·진입시각 및 동적 AI/스윙 상태(extra_json)를 SQLite에 이중 영속화한다."""
         ex = exchange.strip().lower()
         peaks = state_dict.get("peaks", {})
         partial_tp = state_dict.get("partial_tp_done", {})
         entry_times = state_dict.get("entry_times", {})
-        all_markets = set(list(peaks.keys()) + list(partial_tp.keys()) + list(entry_times.keys()))
+        strategy_modes = state_dict.get("strategy_modes", {})
+        dyn_sl_map = state_dict.get("dynamic_stop_losses", {})
+        dyn_tp_map = state_dict.get("dynamic_targets", {})
+        runner_set = {str(m).upper() for m in (state_dict.get("runner_markets") or [])}
+        risk_profiles = state_dict.get("position_risk_profiles", {})
+        all_markets = set(
+            list(peaks.keys())
+            + list(partial_tp.keys())
+            + list(entry_times.keys())
+            + list(dyn_sl_map.keys())
+            + list(dyn_tp_map.keys())
+            + list(runner_set)
+            + list(risk_profiles.keys())
+        )
 
         with self._write_lock, self._get_connection() as conn:
             cursor = conn.cursor()
-            normalized_markets = [mkt.upper() for mkt in all_markets]
+            normalized_markets = list({mkt.upper() for mkt in all_markets})
             if normalized_markets:
                 placeholders = ",".join("?" for _ in normalized_markets)
                 cursor.execute(
@@ -651,20 +667,28 @@ class DatabaseManager:
                 )
             else:
                 cursor.execute("DELETE FROM positions WHERE exchange = ?", (ex,))
-            for mkt in all_markets:
-                m_upper = mkt.upper()
-                peak_val = float(peaks.get(mkt, 0.0))
-                pt_val = 1 if partial_tp.get(mkt) else 0
-                et_val = float(entry_times.get(mkt, 0.0))
+            for m_upper in normalized_markets:
+                peak_val = float(peaks.get(m_upper, peaks.get(m_upper.lower(), 0.0)) or 0.0)
+                pt_raw = partial_tp.get(m_upper, partial_tp.get(m_upper.lower(), 0))
+                pt_val = 1 if pt_raw is True else int(pt_raw or 0)
+                et_val = float(entry_times.get(m_upper, entry_times.get(m_upper.lower(), 0.0)) or 0.0)
+                extra_payload = {
+                    "strategy_mode": strategy_modes.get(m_upper, "SCALP"),
+                    "dynamic_stop_loss": dyn_sl_map.get(m_upper),
+                    "dynamic_target": dyn_tp_map.get(m_upper),
+                    "runner_mode": m_upper in runner_set,
+                    "risk_profile": risk_profiles.get(m_upper),
+                }
                 cursor.execute("""
-                    INSERT INTO positions (exchange, market, peak_price, partial_tp_done, entry_time)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO positions (exchange, market, peak_price, partial_tp_done, entry_time, extra_json)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(exchange, market) DO UPDATE SET
                         peak_price = excluded.peak_price,
                         partial_tp_done = excluded.partial_tp_done,
                         entry_time = excluded.entry_time,
+                        extra_json = excluded.extra_json,
                         updated_at = CURRENT_TIMESTAMP;
-                """, (ex, m_upper, peak_val, pt_val, et_val))
+                """, (ex, m_upper, peak_val, pt_val, et_val, json.dumps(extra_payload, ensure_ascii=False)))
             conn.commit()
 
     # =========================================================================

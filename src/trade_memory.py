@@ -2,6 +2,7 @@ import logging
 import os
 import threading
 import time
+from collections import Counter
 from typing import Any
 
 from db_manager import get_db_manager, get_exchange_db_path
@@ -10,7 +11,11 @@ from trade_lesson_reviewer import TradeLessonReviewer
 
 logger = logging.getLogger(__name__)
 
-MAX_FEEDBACK_CONTEXT_CHARS = 600
+# 손절·성공 교훈 예산 분리로 성공 패턴(✅) 절삭 편향을 방지한다.
+MAX_FEEDBACK_CONTEXT_CHARS = 1000
+_HEADER_MAX_CHARS = 220
+_LOSS_SECTION_MAX_CHARS = 380
+_WIN_SECTION_MAX_CHARS = 380
 
 
 class TradeMemoryManager:
@@ -476,6 +481,47 @@ class TradeMemoryManager:
                 used_tags.add(chosen_tag)
         return selected
 
+    def _build_recent_tag_summary(
+        self,
+        trades: list[dict[str, Any]] | None = None,
+        *,
+        window: int = 20,
+        top_n: int = 3,
+    ) -> str:
+        """대상 완료 거래의 root_cause_tag 상위 빈도를 요약한다."""
+        pool = self.trades if trades is None else trades
+        recent = pool[-max(1, window):]
+        counts: Counter[str] = Counter()
+        for trade in recent:
+            review = trade.get("lesson_review") if isinstance(trade.get("lesson_review"), dict) else {}
+            tag = str(review.get("root_cause_tag") or "").strip().upper()
+            if tag:
+                counts[tag] += 1
+        if not counts:
+            return ""
+        parts = [f"{tag}({cnt})" for tag, cnt in counts.most_common(top_n)]
+        return f"최근{len(recent)}건 원인: {', '.join(parts)}"
+
+    @staticmethod
+    def _fit_section(title: str, lines: list[str], budget: int) -> str:
+        """섹션별 문자 예산을 독립 적용해 다른 섹션(성공 사례)의 절삭을 막는다."""
+        if not lines or budget <= len(title) + 4:
+            return ""
+        accepted = [title]
+        used = len(title)
+        for line in lines:
+            cost = 1 + len(line)
+            if used + cost <= budget:
+                accepted.append(line)
+                used += cost
+            elif len(accepted) == 1:
+                remain = max(16, budget - used - 2)
+                accepted.append(line[:remain].rstrip() + "…")
+                break
+            else:
+                break
+        return "\n".join(accepted)
+
     def get_feedback_context(
         self,
         *,
@@ -486,12 +532,19 @@ class TradeMemoryManager:
         market: str | None = None,
         max_losses: int = 2,
         max_wins: int = 2,
+        max_chars: int | None = None,
     ) -> str:
         """Gemini 퀀트 분석 엔진에 주입할 레짐·전략 조건부 복기 피드백 텍스트를 생성한다."""
         with self._lock:
             self._load_memory()
             if not self.trades:
                 return "최근 매매 이력이 아직 없습니다. 표준 퀀트 원칙에 따라 신중하게 분석하세요."
+
+            effective_max_chars = MAX_FEEDBACK_CONTEXT_CHARS if max_chars is None else max(120, int(max_chars))
+            scale = min(1.0, effective_max_chars / float(MAX_FEEDBACK_CONTEXT_CHARS))
+            header_budget = max(60, int(_HEADER_MAX_CHARS * scale))
+            loss_budget = max(40, int(_LOSS_SECTION_MAX_CHARS * scale))
+            win_budget = max(40, int(_WIN_SECTION_MAX_CHARS * scale))
 
             norm_regime = str(btc_regime or "").strip().upper()
             norm_mode = str(strategy_mode or "").strip().upper()
@@ -501,34 +554,48 @@ class TradeMemoryManager:
             has_filter = any((norm_regime, norm_mode, norm_candidate, norm_policy, norm_market))
 
             if not has_filter:
+                tag_summary = self._build_recent_tag_summary(window=20, top_n=3)
                 recent = self.trades[-6:]
                 wins = [t for t in recent if t.get("is_win", False)]
                 losses = [t for t in recent if not t.get("is_win", False)]
-                summary = [f"[최근 매매 학습 피드백: 총 {len(recent)}건 중 승리 {len(wins)}건, 손절 {len(losses)}건]"]
+                header = f"[최근 매매 학습 피드백: 총 {len(recent)}건 중 승리 {len(wins)}건, 손절 {len(losses)}건]"
+                if tag_summary:
+                    header += f"\n{tag_summary}"
+                if len(header) > header_budget:
+                    header = header[: header_budget - 1].rstrip() + "…"
+                blocks = [header]
                 if losses:
-                    summary.append("⚠️ 최근 손절 사례 교훈:")
-                    for loss_item in losses[-max(0, max_losses):]:
-                        summary.append(self._format_trade_lesson_line(loss_item))
+                    loss_lines = [self._format_trade_lesson_line(item) for item in losses[-max(0, max_losses):]]
+                    loss_block = self._fit_section("⚠️ 최근 손절 사례 교훈:", loss_lines, loss_budget)
+                    if loss_block:
+                        blocks.append(loss_block)
                 if wins:
-                    summary.append("✅ 최근 성공 사례 패턴:")
-                    for w in wins[-max(0, max_wins):]:
-                        summary.append(self._format_trade_lesson_line(w))
-                text = "\n".join(summary)
-                return text[: MAX_FEEDBACK_CONTEXT_CHARS - 1] + "…" if len(text) > MAX_FEEDBACK_CONTEXT_CHARS else text
+                    win_lines = [self._format_trade_lesson_line(item) for item in wins[-max(0, max_wins):]]
+                    win_block = self._fit_section("✅ 최근 성공 사례 패턴:", win_lines, win_budget)
+                    if win_block:
+                        blocks.append(win_block)
+                text = "\n".join(blocks)
+                return text[: effective_max_chars - 1].rstrip() + "…" if len(text) > effective_max_chars else text
 
             total = len(self.trades)
             scored_losses: list[tuple[float, int, dict[str, Any]]] = []
             scored_wins: list[tuple[float, int, dict[str, Any]]] = []
             regime_total = 0
             regime_wins = 0
+            tag_pool: list[dict[str, Any]] = []
 
             for idx, trade in enumerate(self.trades):
                 trade_regime = str(trade.get("entry_btc_regime") or trade.get("btc_regime") or "").strip().upper()
+                trade_mode = str(trade.get("strategy_mode") or "").strip().upper()
                 is_win = bool(trade.get("is_win", False))
                 if norm_regime and trade_regime == norm_regime:
                     regime_total += 1
                     if is_win:
                         regime_wins += 1
+                regime_match = (not norm_regime) or (trade_regime == norm_regime)
+                mode_match = (not norm_mode) or (trade_mode == norm_mode)
+                if regime_match and mode_match:
+                    tag_pool.append(trade)
 
                 rel_score = self._score_trade_relevance(
                     trade,
@@ -547,6 +614,7 @@ class TradeMemoryManager:
 
             selected_losses = self._select_diverse_trades(scored_losses, max(0, max_losses))
             selected_wins = self._select_diverse_trades(scored_wins, max(0, max_wins))
+            tag_summary = self._build_recent_tag_summary(tag_pool, window=20, top_n=3)
 
             criteria_parts = [p for p in (norm_regime, norm_mode) if p]
             header = f"[매매 복기 피드백 | 기준: {' / '.join(criteria_parts) or '전체'}"
@@ -554,18 +622,24 @@ class TradeMemoryManager:
                 win_rate = regime_wins / regime_total * 100.0
                 header += f" | {norm_regime} 최근 {regime_total}건 승률 {win_rate:.1f}%"
             header += "]"
+            if tag_summary:
+                header += f"\n{tag_summary}"
+            if len(header) > header_budget:
+                header = header[: header_budget - 1].rstrip() + "…"
 
-            summary = [header]
+            blocks = [header]
             if selected_losses:
-                summary.append("⚠️ 유사 구간 손절 교훈:")
-                for loss_item in selected_losses:
-                    summary.append(self._format_trade_lesson_line(loss_item))
+                loss_lines = [self._format_trade_lesson_line(item) for item in selected_losses]
+                loss_block = self._fit_section("⚠️ 유사 구간 손절 교훈:", loss_lines, loss_budget)
+                if loss_block:
+                    blocks.append(loss_block)
             if selected_wins:
-                summary.append("✅ 유사 구간 성공 패턴:")
-                for win_item in selected_wins:
-                    summary.append(self._format_trade_lesson_line(win_item))
+                win_lines = [self._format_trade_lesson_line(item) for item in selected_wins]
+                win_block = self._fit_section("✅ 유사 구간 성공 패턴:", win_lines, win_budget)
+                if win_block:
+                    blocks.append(win_block)
 
-            text = "\n".join(summary)
-            if len(text) > MAX_FEEDBACK_CONTEXT_CHARS:
-                text = text[: MAX_FEEDBACK_CONTEXT_CHARS - 1].rstrip() + "…"
+            text = "\n".join(blocks)
+            if len(text) > effective_max_chars:
+                text = text[: effective_max_chars - 1].rstrip() + "…"
             return text

@@ -8,6 +8,7 @@ from order_safety import calculate_partial_take_profit_volume, calculate_risk_po
 from strategy_engine import (
     StrategyPolicy,
     calculate_chandelier_exit,
+    calculate_swing_dynamic_exit_plan,
     classify_btc_regime,
     entry_signal,
     get_time_stop_bars_5m,
@@ -165,6 +166,7 @@ class QuantBacktester:
         candles: list[dict[str, Any]] | None = None,
         btc_candles: list[dict[str, Any]] | None = None,
         entry_type: str = "CONFIRMED",
+        eval_start_idx: int = 25,
     ) -> dict[str, Any]:
         normalized_entry_type = str(entry_type or "CONFIRMED").upper()
         is_swing_mode = normalized_entry_type == "SWING"
@@ -202,7 +204,8 @@ class QuantBacktester:
         current_pos_info: dict[str, Any] = {}
         equity_curve = [capital]
 
-        for i in range(25, len(sorted_candles)):
+        start_idx = max(25, int(eval_start_idx))
+        for i in range(start_idx, len(sorted_candles)):
             window = sorted_candles[: i + 1]
             c_candle = window[-1]
             open_price = float(c_candle.get("opening_price", c_candle.get("trade_price", 0.0)))
@@ -237,20 +240,21 @@ class QuantBacktester:
                         # 실제 체결가 기준으로 StrategyPolicy 동적 목표가/손절가 재계산
                         current_atr = prior_atr
                         if is_swing_mode:
-                            swing_tp_pct = (
-                                StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT
-                                if is_major_market(market)
-                                else StrategyPolicy.SWING_TARGET_PCT
+                            swing_prof = pending_signal.get("swing_risk_profile") or calculate_swing_dynamic_exit_plan(
+                                entry_price=entry_price,
+                                candles_4h=synthesize_4h_candles(sorted_candles[:i]),
+                                market=market,
+                                enabled=StrategyPolicy.is_swing_dynamic_risk_enabled("backtest"),
                             )
-                            active_target = entry_price * (1.0 + swing_tp_pct)
-                            active_stop = entry_price * (1.0 - StrategyPolicy.SWING_STOP_LOSS_PCT)
+                            active_target = entry_price * (1.0 + float(swing_prof["tp2_pct"]))
+                            active_stop = entry_price * (1.0 - float(swing_prof["stop_dist_pct"]))
                         else:
                             target_offset = max(entry_price * StrategyPolicy.MIN_TARGET_PCT, current_atr * StrategyPolicy.ATR_TARGET_MULTIPLIER)
                             stop_offset = max(entry_price * StrategyPolicy.MIN_STOP_PCT, current_atr * StrategyPolicy.ATR_STOP_MULTIPLIER)
                             active_target = entry_price + target_offset
                             active_stop = entry_price - stop_offset
 
-                        # 1% 고정 리스크 포지션 사이징
+                        # 1% 고정 리스크 포지션 사이징 (스윙은 4H ATR stop_dist 기반 리스크 패리티)
                         trade_budget = calculate_risk_position_size(
                             total_equity=capital,
                             entry_price=entry_price,
@@ -260,6 +264,8 @@ class QuantBacktester:
                             slippage_rate=self.slippage_rate,
                             max_position_pct=0.35,
                             min_order_krw=StrategyPolicy.MIN_ORDER_KRW,
+                            strategy_mode="SWING" if is_swing_mode else "SCALP",
+                            market=market,
                         )
 
                         if trade_budget >= StrategyPolicy.MIN_ORDER_KRW:
@@ -415,8 +421,12 @@ class QuantBacktester:
                 completed_window = select_completed_candles(window_desc, minimum_count=25)
                 if not completed_window:
                     continue
+                candles_4h_synth = None
+                btc_4h_synth = None
                 if is_swing_mode:
                     candles_4h_synth = synthesize_4h_candles(sorted_candles[: i + 1])
+                    if sorted_btc is not None:
+                        btc_4h_synth = synthesize_4h_candles(sorted_btc[: i + 1])
                     swing_ok, _ = evaluate_swing_trend_entry(
                         candles_4h_synth,
                         cur_price,
@@ -431,6 +441,8 @@ class QuantBacktester:
                     market=market,
                     exchange="backtest",
                     entry_type=normalized_entry_type,
+                    candles_4h=candles_4h_synth,
+                    btc_candles_4h=btc_4h_synth,
                 )
                 if signal["allow_buy"]:
                     # 익봉 시가에 진입하기 위해 예약
@@ -542,22 +554,31 @@ class QuantBacktester:
         btc_candles: list[dict[str, Any]] | None = None,
         num_windows: int = 4,
         train_ratio: float = 0.7,
+        entry_type: str = "CONFIRMED",
+        warmup_bars: int | None = None,
     ) -> dict[str, Any]:
         """
-        Walk-Forward 시계열 롤링 전진 검증 (과최적화 방지 및 전략 견고성 입증)
+        Walk-Forward 시계열 롤링 전진 검증 (과최적화 방지 및 전략 견고성 입증).
+        - entry_type="SWING" 지정 시 기본 warmup_bars=960(5분봉 기준 4H 확정봉 20개 확보)을 사용한다.
         """
+        normalized_entry_type = str(entry_type or "CONFIRMED").upper()
+        is_swing_mode = normalized_entry_type == "SWING"
+        eff_warmup = int(warmup_bars) if warmup_bars is not None else (960 if is_swing_mode else 25)
         if candles is None:
-            candles = self.fetch_candles_paged(market=market, unit=unit, total_count=400)
-        if not candles or len(candles) < 60:
-            logger.warning("Walk-Forward 검증에 필요한 최소 캔들 수(60개) 부족")
+            fetch_total = max(400, (eff_warmup + 200) * 2) if is_swing_mode else 400
+            candles = self.fetch_candles_paged(market=market, unit=unit, total_count=fetch_total)
+        min_required = max(60, eff_warmup + 30) if is_swing_mode else 60
+        if not candles or len(candles) < min_required:
+            logger.warning("Walk-Forward 검증에 필요한 최소 캔들 수(%d개) 부족 (현재 %d개)", min_required, len(candles) if candles else 0)
             return {}
 
         sorted_candles = candles[::-1]
         sorted_btc = btc_candles[::-1] if btc_candles else None
         total_len = len(sorted_candles)
-        window_size = total_len // num_windows
+        window_size = total_len // max(1, num_windows)
+        min_window_size = max(30, eff_warmup + 20) if is_swing_mode else 30
 
-        if window_size < 30:
+        if window_size < min_window_size:
             window_size = total_len
             num_windows = 1
 
@@ -571,14 +592,20 @@ class QuantBacktester:
             sub_candles = sorted_candles[start_idx:end_idx]
             sub_btc = sorted_btc[start_idx:end_idx] if sorted_btc else None
 
-            if len(sub_candles) < 30:
+            if len(sub_candles) < min_window_size:
                 continue
 
             split_pt = int(len(sub_candles) * train_ratio)
+            if is_swing_mode:
+                split_pt = max(eff_warmup + 1, min(len(sub_candles) - 10, split_pt))
             train_candles = sub_candles[:split_pt][::-1]
-            test_candles = sub_candles[split_pt:][::-1]
             train_btc = sub_btc[:split_pt][::-1] if sub_btc else None
-            test_btc = sub_btc[split_pt:][::-1] if sub_btc else None
+
+            # Out-of-Sample 구간 앞에 warmup을 선행 결합해 4H/지표 워밍업 손실을 제거한다.
+            oos_slice_start = max(start_idx, start_idx + split_pt - eff_warmup)
+            actual_warmup = (start_idx + split_pt) - oos_slice_start
+            test_candles = sorted_candles[oos_slice_start:end_idx][::-1]
+            test_btc = sorted_btc[oos_slice_start:end_idx][::-1] if sorted_btc else None
 
             # In-Sample (Train) 백테스트
             in_sample_res = self.run_backtest(
@@ -586,6 +613,8 @@ class QuantBacktester:
                 unit=unit,
                 candles=train_candles,
                 btc_candles=train_btc,
+                entry_type=normalized_entry_type,
+                eval_start_idx=eff_warmup if is_swing_mode else 25,
             )
 
             # Out-of-Sample (Test) 전진 검증
@@ -594,6 +623,8 @@ class QuantBacktester:
                 unit=unit,
                 candles=test_candles,
                 btc_candles=test_btc,
+                entry_type=normalized_entry_type,
+                eval_start_idx=max(25, actual_warmup) if is_swing_mode else 25,
             )
 
             out_ret = out_sample_res.get("total_return_pct", 0.0)
@@ -613,6 +644,8 @@ class QuantBacktester:
 
         summary = {
             "market": market,
+            "entry_type": normalized_entry_type,
+            "warmup_bars": eff_warmup,
             "num_windows": len(windows_results),
             "mean_out_of_sample_return_pct": round(mean_out_return, 2),
             "mean_out_of_sample_win_rate": round(mean_out_win_rate, 1),
@@ -883,10 +916,18 @@ class QuantBacktester:
                     stop_offset = max(entry_price * StrategyPolicy.MIN_STOP_PCT, prior_atr * StrategyPolicy.ATR_STOP_MULTIPLIER)
                     active_target = entry_price + target_offset
                     active_stop = entry_price - stop_offset
+                    swing_prof = cand.get("swing_risk_profile") if is_swing_mode else None
                     if is_swing_mode:
-                        active_stop = entry_price * (1.0 - StrategyPolicy.SWING_STOP_LOSS_PCT)
-                        tp1 = StrategyPolicy.SWING_MAJOR_PARTIAL_TP_1_PCT if is_major_market(m) else StrategyPolicy.SWING_PARTIAL_TP_1_PCT
-                        active_target = entry_price * (1.0 + tp1)
+                        if not isinstance(swing_prof, dict):
+                            history_prev = [c for c in sorted_map[m][:i] if c is not None]
+                            swing_prof = calculate_swing_dynamic_exit_plan(
+                                entry_price=entry_price,
+                                candles_4h=synthesize_4h_candles(history_prev),
+                                market=m,
+                                enabled=StrategyPolicy.is_swing_dynamic_risk_enabled("backtest"),
+                            )
+                        active_stop = entry_price * (1.0 - float(swing_prof["stop_dist_pct"]))
+                        active_target = entry_price * (1.0 + float(swing_prof["tp1_pct"]))
 
                     total_equity = cash + sum(
                         p["vol"] * opening_marks.get(pm, p["entry_price"])
@@ -907,6 +948,7 @@ class QuantBacktester:
                             max_position_pct=0.35 * max(0.1, min(1.0, alloc_multiplier)),
                             min_order_krw=StrategyPolicy.MIN_ORDER_KRW,
                             strategy_mode="SWING" if is_swing_mode else "SCALP",
+                            market=m,
                         ),
                     )
                     if trade_budget >= StrategyPolicy.MIN_ORDER_KRW:
@@ -922,6 +964,7 @@ class QuantBacktester:
                             "peak_price": entry_price,
                             "active_target": active_target,
                             "active_stop": active_stop,
+                            "swing_risk_profile": dict(swing_prof) if isinstance(swing_prof, dict) else None,
                             "bars_held": 0,
                             "rt": {
                                 "market": m, "entry_idx": i, "entry_price": entry_price,
@@ -955,16 +998,27 @@ class QuantBacktester:
                 # 이전 확정봉까지의 고점으로 만든 트레일링 선만 현재 봉에 적용한다.
                 # 현재 봉에서 손절과 익절이 겹치면 먼저 보호 청산을 적용한다.
                 major = is_major_market(m)
-                swing_start = (StrategyPolicy.SWING_MAJOR_TRAILING_START_PCT if major
-                               else StrategyPolicy.SWING_TRAILING_START_PCT)
-                swing_drop = (StrategyPolicy.SWING_MAJOR_TRAILING_DROP_PCT if major
-                              else StrategyPolicy.SWING_TRAILING_DROP_PCT)
+                pos_swing_prof = pos.get("swing_risk_profile") if is_swing_mode else None
+                if is_swing_mode and isinstance(pos_swing_prof, dict) and float(pos_swing_prof.get("trailing_start_pct", 0.0) or 0.0) > 0:
+                    swing_start = float(pos_swing_prof["trailing_start_pct"])
+                    swing_drop = float(pos_swing_prof["trailing_drop_pct"])
+                    be_trigger = float(pos_swing_prof["breakeven_trigger_pct"])
+                    buffer = float(
+                        pos_swing_prof["breakeven_stop_post_tp1_pct"]
+                        if pos["tp_stage"] >= 1
+                        else pos_swing_prof["breakeven_stop_pre_tp1_pct"]
+                    )
+                else:
+                    swing_start = (StrategyPolicy.SWING_MAJOR_TRAILING_START_PCT if major
+                                   else StrategyPolicy.SWING_TRAILING_START_PCT)
+                    swing_drop = (StrategyPolicy.SWING_MAJOR_TRAILING_DROP_PCT if major
+                                  else StrategyPolicy.SWING_TRAILING_DROP_PCT)
+                    be_trigger = StrategyPolicy.get_auto_breakeven_trigger_pct(is_swing_mode, major)
+                    buffer = StrategyPolicy.get_breakeven_stop_pct(is_swing_mode, major, tp_stage=pos["tp_stage"])
                 # BTC 급락 방어는 직전 확정봉에서 이미 확인된 경우에만 적용한다.
                 macro_defense = prior_btc_regime == "CRASH"
                 if is_swing_mode and macro_defense:
                     swing_start, swing_drop = 0.008, 0.004
-                be_trigger = StrategyPolicy.get_auto_breakeven_trigger_pct(is_swing_mode, major)
-                buffer = StrategyPolicy.get_breakeven_stop_pct(is_swing_mode, major, tp_stage=pos["tp_stage"])
                 if is_swing_mode and previous_peak >= pos["entry_price"] * (1.0 + be_trigger):
                     pos["active_stop"] = max(pos["active_stop"], pos["entry_price"] * (1.0 + buffer))
                 swing_trail = 0.0
@@ -978,8 +1032,11 @@ class QuantBacktester:
                 stage = pos["tp_stage"] + 1
                 target = pos["active_target"]
                 if is_swing_mode and stage == 2:
-                    tp2 = (StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT if is_major_market(m)
-                           else StrategyPolicy.SWING_PARTIAL_TP_2_PCT)
+                    if isinstance(pos_swing_prof, dict) and float(pos_swing_prof.get("tp2_pct", 0.0) or 0.0) > 0:
+                        tp2 = float(pos_swing_prof["tp2_pct"])
+                    else:
+                        tp2 = (StrategyPolicy.SWING_MAJOR_PARTIAL_TP_2_PCT if is_major_market(m)
+                               else StrategyPolicy.SWING_PARTIAL_TP_2_PCT)
                     target = pos["entry_price"] * (1.0 + tp2)
                 hit_tp = high_price >= target and stage <= (2 if is_swing_mode else 1)
 
@@ -1039,7 +1096,10 @@ class QuantBacktester:
                         positions.pop(m)
                         continue
                     if is_swing_mode:
-                        be_after_tp = StrategyPolicy.get_breakeven_stop_pct(True, is_major_market(m), tp_stage=stage)
+                        if isinstance(pos_swing_prof, dict) and float(pos_swing_prof.get("breakeven_stop_post_tp1_pct", 0.0) or 0.0) > 0:
+                            be_after_tp = float(pos_swing_prof["breakeven_stop_post_tp1_pct"])
+                        else:
+                            be_after_tp = StrategyPolicy.get_breakeven_stop_pct(True, is_major_market(m), tp_stage=stage)
                         pos["active_stop"] = max(
                             pos["active_stop"],
                             pos["entry_price"] * (1.0 + be_after_tp),
@@ -1127,8 +1187,13 @@ class QuantBacktester:
                     # 1시간 추세에도 UTC 경계 및 연속성 검사를 적용한다.
                     candles_1h_synth = (synthesize_4h_candles(window_desc[::-1], hours=1)
                                          if is_swing_mode else synthesize_1h_candles(window_desc[::-1]))
+                    four_hour = None
+                    btc_four_hour = None
                     if is_swing_mode:
                         four_hour = synthesize_4h_candles(window_desc[::-1])
+                        if sorted_btc is not None:
+                            btc_hist = [c for c in sorted_btc[: i + 1] if c is not None]
+                            btc_four_hour = synthesize_4h_candles(btc_hist)
                         allowed, _ = evaluate_swing_trend_entry(four_hour, float(s_candles[i].get("trade_price", 0.0)), candles_1h=candles_1h_synth, require_1h=True)
                         if not allowed:
                             continue
@@ -1139,6 +1204,8 @@ class QuantBacktester:
                         market=m,
                         exchange="backtest",
                         entry_type="SWING" if is_swing_mode else "CONFIRMED",
+                        candles_4h=four_hour,
+                        btc_candles_4h=btc_four_hour,
                     )
                     if sig.get("allow_buy"):
                         next_candidates.append({
@@ -1147,6 +1214,7 @@ class QuantBacktester:
                             "btc_regime": curr_btc_regime,
                             "score": float(sig.get("alpha_score", sig.get("score", 0.0)) or 0.0),
                             "alloc_multiplier": sig.get("alloc_multiplier", 1.0),
+                            "swing_risk_profile": sig.get("swing_risk_profile"),
                         })
                 pending_entries = next_candidates
 
@@ -1207,22 +1275,32 @@ class QuantBacktester:
         num_windows: int = 3,
         train_ratio: float = 0.7,
         max_positions: int = 3,
-        warmup_bars: int = 25,
+        warmup_bars: int | None = None,
+        entry_type: str = "CONFIRMED",
     ) -> dict[str, Any]:
-        """다중 마켓 포트폴리오 기반 Walk-Forward 시계열 전진 검증."""
+        """다중 마켓 포트폴리오 기반 Walk-Forward 시계열 전진 검증 (스윙 모드 및 4H 워밍업 지원)."""
+        normalized_entry_type = str(entry_type or "CONFIRMED").upper()
+        is_swing_mode = normalized_entry_type == "SWING"
+        eff_warmup = int(warmup_bars) if warmup_bars is not None else (960 if is_swing_mode else 25)
         valid_markets = {m: c for m, c in market_candles.items() if c}
         if not valid_markets:
             return {}
         common_len = min(len(c) for c in valid_markets.values())
-        if common_len < 60:
-            logger.warning("포트폴리오 Walk-Forward 검증에 필요한 최소 캔들 수(60개) 부족")
+        min_required = max(60, eff_warmup + 20) if is_swing_mode else 60
+        if common_len < min_required:
+            logger.warning(
+                "포트폴리오 Walk-Forward 검증에 필요한 최소 캔들 수(%d개) 부족 (현재 %d개)",
+                min_required,
+                common_len,
+            )
             return {}
 
         sorted_map = {m: c[::-1][-common_len:] for m, c in valid_markets.items()}
         sorted_btc = btc_candles[::-1][-common_len:] if btc_candles and len(btc_candles) >= common_len else None
 
+        min_window_size = max(45, eff_warmup + 20) if is_swing_mode else 45
         window_size = common_len // max(1, num_windows)
-        if window_size < 45:
+        if window_size < min_window_size:
             window_size = common_len
             num_windows = 1
 
@@ -1236,15 +1314,16 @@ class QuantBacktester:
             start_idx = w_idx * step if num_windows > 1 else 0
             end_idx = min(start_idx + window_size, common_len)
             sub_len = end_idx - start_idx
-            if sub_len < 45:
+            if sub_len < min_window_size:
                 continue
 
-            split_pt = max(30, min(sub_len - 10, int(sub_len * train_ratio)))
+            min_split = eff_warmup + 1 if is_swing_mode else 30
+            split_pt = max(min_split, min(sub_len - 10, int(sub_len * train_ratio)))
             train_map = {m: sc[start_idx : start_idx + split_pt][::-1] for m, sc in sorted_map.items()}
             train_btc = sorted_btc[start_idx : start_idx + split_pt][::-1] if sorted_btc else None
 
-            # Out-of-Sample 구간 앞에 warmup_bars를 붙여 지표 계산 워밍업 손실을 제거한다.
-            oos_slice_start = max(start_idx, start_idx + split_pt - warmup_bars)
+            # Out-of-Sample 구간 앞에 eff_warmup를 붙여 지표/4H 확정봉 워밍업 손실을 제거한다.
+            oos_slice_start = max(start_idx, start_idx + split_pt - eff_warmup)
             actual_warmup = (start_idx + split_pt) - oos_slice_start
             test_map = {m: sc[oos_slice_start:end_idx][::-1] for m, sc in sorted_map.items()}
             test_btc = sorted_btc[oos_slice_start:end_idx][::-1] if sorted_btc else None
@@ -1254,14 +1333,16 @@ class QuantBacktester:
                 unit=unit,
                 btc_candles=train_btc,
                 max_positions=max_positions,
-                eval_start_idx=warmup_bars,
+                eval_start_idx=eff_warmup,
+                entry_type=normalized_entry_type,
             )
             out_sample_res = self.run_portfolio_backtest(
                 market_candles=test_map,
                 unit=unit,
                 btc_candles=test_btc,
                 max_positions=max_positions,
-                eval_start_idx=max(warmup_bars, actual_warmup),
+                eval_start_idx=max(eff_warmup, actual_warmup),
+                entry_type=normalized_entry_type,
             )
             if not out_sample_res:
                 continue
@@ -1285,6 +1366,8 @@ class QuantBacktester:
 
         return {
             "markets": list(valid_markets.keys()),
+            "entry_type": normalized_entry_type,
+            "warmup_bars": eff_warmup,
             "num_windows": len(windows_results),
             "max_positions": max_positions,
             "mean_out_of_sample_return_pct": round(mean_out_return, 2),

@@ -670,12 +670,53 @@ def load_shadow_records(storage_path: str) -> list[dict[str, Any]]:
     return records
 
 
+def load_realized_trades_by_consensus_id(db_path: str) -> dict[str, dict[str, Any]]:
+    """SQLite trade_memory.raw_data에서 consensus_id가 기록된 실체결 손익을 읽기 전용으로 조인한다."""
+    import sqlite3
+
+    result: dict[str, dict[str, Any]] = {}
+    if not db_path or not os.path.exists(db_path):
+        return result
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        rows = conn.execute("SELECT pnl_pct, pnl_krw, raw_data FROM trade_memory").fetchall()
+        for pnl_pct, pnl_krw, raw_data in rows:
+            if not raw_data:
+                continue
+            try:
+                raw = json.loads(raw_data)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            cid = str(raw.get("consensus_id") or "").strip()
+            if not cid:
+                continue
+            result[cid] = {
+                "pnl_pct": float(pnl_pct or raw.get("pnl_pct") or 0.0),
+                "pnl_krw": float(pnl_krw or raw.get("pnl_krw") or 0.0),
+                "is_win": float(pnl_krw or raw.get("pnl_krw") or 0.0) > 0,
+            }
+    except Exception:
+        return result
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return result
+
+
 def summarize_shadow_records(
     records: list[dict[str, Any]],
     outcomes_by_id: dict[str, dict[str, Any]] | None = None,
+    realized_trades_by_consensus_id: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """AGREE_BUY / VETO_HOLD / FAILED 그룹별 빈도, 지연, 사후 성과 및 승격 기준 충족 여부를 집계한다."""
+    """AGREE_BUY / VETO_HOLD / FAILED 그룹별 빈도, 지연, 사후 성과, 실체결 PnL 조인 및 승격 기준을 집계한다."""
     outcomes = outcomes_by_id or {}
+    realized = realized_trades_by_consensus_id or {}
     buckets: dict[str, list[dict[str, Any]]] = {
         "AGREE_BUY": [],
         "VETO_HOLD": [],
@@ -709,9 +750,16 @@ def summarize_shadow_records(
         ret_4h: list[float] = []
         mae_4h: list[float] = []
         mfe_4h: list[float] = []
+        realized_pnl_pcts: list[float] = []
+        realized_wins = 0
         false_veto_2pct = 0
         for rec in group_records:
             cid = str(rec.get("consensus_id") or "")
+            rz = realized.get(cid)
+            if isinstance(rz, dict):
+                realized_pnl_pcts.append(float(rz.get("pnl_pct") or 0.0))
+                if rz.get("is_win"):
+                    realized_wins += 1
             out = outcomes.get(cid)
             if not isinstance(out, dict) or out.get("outcome_status") != "COMPLETE":
                 continue
@@ -748,6 +796,9 @@ def summarize_shadow_records(
             "mean_mfe_4h_net": _mean(mfe_4h),
             "mean_mae_4h_net": _mean(mae_4h),
             "surge_2pct_count": false_veto_2pct,
+            "realized_count": len(realized_pnl_pcts),
+            "realized_win_rate_pct": round(realized_wins / len(realized_pnl_pcts) * 100.0, 2) if realized_pnl_pcts else None,
+            "realized_mean_pnl_pct": round(statistics.mean(realized_pnl_pcts), 4) if realized_pnl_pcts else None,
         }
 
     total = len(records)
@@ -784,3 +835,81 @@ def summarize_shadow_records(
         "promotion_checks": promotion_checks,
         "ready_for_enforcement": all(promotion_checks.values()),
     }
+
+
+def format_shadow_summary_markdown(summary: dict[str, Any]) -> str:
+    """일일 퀀트 리포트에 부착할 2중 합의 Shadow 요약 마크다운 섹션을 생성한다."""
+    lines = [
+        "",
+        "## BUY 2중 합의(Gemini + Groq Shadow) 자동 집계",
+        f"- 총 관찰: {summary.get('total_records', 0)}건 | 검증 성공률: {summary.get('success_rate_pct', 0.0):.1f}% | "
+        f"p50={summary.get('latency_p50_ms', 0.0):.0f}ms / p95={summary.get('latency_p95_ms', 0.0):.0f}ms | "
+        f"승격 준비: {'예' if summary.get('ready_for_enforcement') else '아니오'}",
+    ]
+    for label, key in (("AGREE_BUY", "AGREE_BUY"), ("VETO_HOLD", "VETO_HOLD"), ("FAILED", "FAILED")):
+        g = (summary.get("groups") or {}).get(key) or {}
+        r4 = f"{g['mean_return_4h_net'] * 100:+.2f}%" if isinstance(g.get("mean_return_4h_net"), (int, float)) else "-"
+        rz_cnt = int(g.get("realized_count", 0) or 0)
+        rz_pnl = f"{g['realized_mean_pnl_pct']:+.2f}%" if isinstance(g.get("realized_mean_pnl_pct"), (int, float)) else "-"
+        lines.append(f"- `{label}`: {g.get('count', 0)}건 | 4H 평균순수익={r4} | 실체결 조인 {rz_cnt}건(평균 {rz_pnl})")
+    return "\n".join(lines) + "\n"
+
+
+def generate_shadow_daily_summary(
+    shadow_path: str,
+    db_path: str = "",
+    *,
+    fetch_outcomes: bool = False,
+) -> dict[str, Any] | None:
+    """일일 배치용 Shadow 성과·실체결 조인 집계 (파일 부재·오류 시 Fail-Open None 반환)."""
+    if not shadow_path or not os.path.exists(shadow_path):
+        return None
+    try:
+        records = load_shadow_records(shadow_path)
+        if not records:
+            return None
+        realized = load_realized_trades_by_consensus_id(db_path) if db_path else {}
+        outcomes = None
+        if fetch_outcomes:
+            try:
+                import requests
+                from parallel_entry_eval.outcomes import compute_candidate_outcome
+                from parallel_entry_eval.selector import parse_utc_timestamp
+
+                candles_cache: dict[str, list[dict[str, Any]]] = {}
+                outcomes = {}
+                now_ts = time.time()
+                for rec in records[-100:]:
+                    cid = str(rec.get("consensus_id") or "")
+                    market = str(rec.get("market") or "").upper()
+                    if not cid or not market:
+                        continue
+                    if market not in candles_cache:
+                        resp = requests.get(
+                            "https://api.upbit.com/v1/candles/minutes/5",
+                            params={"market": market, "count": 200},
+                            timeout=5.0,
+                        )
+                        resp.raise_for_status()
+                        data = resp.json()
+                        candles_cache[market] = data if isinstance(data, list) else []
+                    bar_utc = str(rec.get("bar_5m_utc") or "")
+                    outcomes[cid] = compute_candidate_outcome(
+                        {
+                            "candidate_key": cid,
+                            "decision_ts": float(rec.get("decision_ts") or now_ts),
+                            "bar_5m_utc": bar_utc,
+                            "bar_5m_ts": parse_utc_timestamp(bar_utc),
+                        },
+                        candles_cache[market],
+                        now_ts=now_ts,
+                    )
+            except Exception:
+                outcomes = None
+        return summarize_shadow_records(
+            records,
+            outcomes_by_id=outcomes,
+            realized_trades_by_consensus_id=realized,
+        )
+    except Exception:
+        return None

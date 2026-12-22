@@ -10,6 +10,7 @@ import logging
 import queue
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -58,6 +59,8 @@ class BasePublicWebSocketClient:
         self._lock = threading.Lock()
         self._last_whale_time: dict[str, float] = {}
         self._whale_trades: list[dict[str, Any]] = []
+        # 종목별 1분 단위 실체결 링 버퍼(최대 15분) — 콜백 O(1) 누적 후 CVD/체결강도 산출용
+        self._trade_flow_buckets: dict[str, deque[dict[str, Any]]] = {}
         # 수신 스레드와 후속 주문 판단 스레드를 분리해 ping/pong 처리를 방어한다.
         self._callback_queue: queue.Queue[tuple[str, tuple[Any, ...], float]] = queue.Queue(maxsize=2000)
         self._callback_dropped_count = 0
@@ -181,6 +184,75 @@ class BasePublicWebSocketClient:
             return f"🔴 최근 5분 고래 순매도 우위 ({net_100m:.2f}억 원 | 매도: {sell_100m:.2f}억, 매수: {buy_100m:.2f}억)"
         else:
             return f"⚪ 최근 5분 고래 매수/매도 균형 (총 {buy_100m + sell_100m:.2f}억 원)"
+
+    def record_trade_flow(self, market: str, is_buy: bool, val_krw: float, ts: float | None = None) -> None:
+        """WebSocket 개별 체결을 종목별 1분 링 버퍼에 O(1)로 누적한다(메모리 증가 없음)."""
+        if not market or val_krw <= 0:
+            return
+        m_upper = market.upper()
+        minute_epoch = int((ts if ts is not None else time.time()) // 60)
+        with self._lock:
+            buckets = self._trade_flow_buckets.get(m_upper)
+            if buckets is None:
+                buckets = deque(maxlen=15)
+                self._trade_flow_buckets[m_upper] = buckets
+            if buckets and buckets[-1]["minute"] == minute_epoch:
+                cur = buckets[-1]
+            else:
+                cur = {"minute": minute_epoch, "buy_krw": 0.0, "sell_krw": 0.0, "buy_count": 0, "sell_count": 0}
+                buckets.append(cur)
+            if is_buy:
+                cur["buy_krw"] += val_krw
+                cur["buy_count"] += 1
+            else:
+                cur["sell_krw"] += val_krw
+                cur["sell_count"] += 1
+
+    def get_real_trade_flow(self, market: str, now_ts: float | None = None) -> dict[str, Any]:
+        """최근 5분/15분 WS 실체결 기반 CVD(순매수 체결대금) 및 체결강도를 반환한다."""
+        m_upper = str(market or "").upper()
+        cur_min = int((now_ts if now_ts is not None else time.time()) // 60)
+        with self._lock:
+            buckets = list(self._trade_flow_buckets.get(m_upper, ()))
+        if not buckets:
+            return {
+                "is_live_ws": False,
+                "cvd_5m_krw": 0.0,
+                "cvd_15m_krw": 0.0,
+                "trade_power_5m_pct": 100.0,
+                "trade_power_15m_pct": 100.0,
+                "sample_count_5m": 0,
+                "sample_count_15m": 0,
+            }
+        buy_5 = sell_5 = buy_15 = sell_15 = 0.0
+        cnt_5 = cnt_15 = 0
+        for b in buckets:
+            age_min = cur_min - int(b["minute"])
+            if 0 <= age_min < 15:
+                buy_15 += float(b["buy_krw"])
+                sell_15 += float(b["sell_krw"])
+                cnt_15 += int(b["buy_count"]) + int(b["sell_count"])
+            if 0 <= age_min < 5:
+                buy_5 += float(b["buy_krw"])
+                sell_5 += float(b["sell_krw"])
+                cnt_5 += int(b["buy_count"]) + int(b["sell_count"])
+
+        def _power(b_val: float, s_val: float) -> float:
+            if s_val <= 0:
+                return 200.0 if b_val > 0 else 100.0
+            return round((b_val / s_val) * 100.0, 1)
+
+        return {
+            "is_live_ws": cnt_5 > 0 or cnt_15 > 0,
+            "cvd_5m_krw": round(buy_5 - sell_5, 0),
+            "cvd_15m_krw": round(buy_15 - sell_15, 0),
+            "buy_5m_krw": round(buy_5, 0),
+            "sell_5m_krw": round(sell_5, 0),
+            "trade_power_5m_pct": _power(buy_5, sell_5),
+            "trade_power_15m_pct": _power(buy_15, sell_15),
+            "sample_count_5m": cnt_5,
+            "sample_count_15m": cnt_15,
+        }
 
     def update_subscriptions(self, markets: list[str]):
         """감시 대상 마켓 목록 동적 갱신 및 재구독"""

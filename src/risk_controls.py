@@ -7,23 +7,38 @@ be tested and evolved without touching order lifecycle code.
 from __future__ import annotations
 
 from market_policy import is_protected_market
-from strategy_engine import StrategyPolicy
+from strategy_engine import StrategyPolicy, is_major_market
 
 
 def get_dynamic_portfolio_tiers(
     total_equity: float,
     custom_max_positions: int | None = None,
     custom_max_position_pct: float | None = None,
+    *,
+    swing_only: bool = False,
 ) -> tuple[int, float, int]:
+    """
+    계좌 자본 규모에 따른 포트폴리오 슬롯·단일 종목 비중·스크리닝 상한을 반환한다.
+    - swing_only=False(기본): 기존 단타/레거시 티어 계약 보존 (100만 원 이상 6슬롯/20%).
+    - swing_only=True: 스윙 집중 리스크 패리티 티어 적용 (100만 원 이상 4슬롯/30%, 30만~100만 원 4슬롯/30%).
+    """
     if custom_max_positions and custom_max_positions > 0:
         max_pct = custom_max_position_pct if (custom_max_position_pct is not None and custom_max_position_pct > 0) else round(min(0.50, max(0.15, 1.0 / custom_max_positions + 0.05)), 2)
         return custom_max_positions, max_pct, max(10, min(20, custom_max_positions * 3))
-    if total_equity < 300_000.0:
-        base_pos, base_pct, base_top = 3, 0.38, 10
-    elif total_equity < 1_000_000.0:
-        base_pos, base_pct, base_top = 5, 0.25, 12
+    if swing_only:
+        if total_equity < 300_000.0:
+            base_pos, base_pct, base_top = 3, 0.38, 10
+        elif total_equity < 1_000_000.0:
+            base_pos, base_pct, base_top = 4, 0.30, 12
+        else:
+            base_pos, base_pct, base_top = 4, 0.30, 15
     else:
-        base_pos, base_pct, base_top = 6, 0.20, 15
+        if total_equity < 300_000.0:
+            base_pos, base_pct, base_top = 3, 0.38, 10
+        elif total_equity < 1_000_000.0:
+            base_pos, base_pct, base_top = 5, 0.25, 12
+        else:
+            base_pos, base_pct, base_top = 6, 0.20, 15
     if custom_max_position_pct is not None and custom_max_position_pct > 0:
         base_pct = custom_max_position_pct
     return base_pos, base_pct, base_top
@@ -261,6 +276,7 @@ def calculate_risk_position_size(
     open_slots: int = 3,
     risk_scale_factor: float = 1.0,
     strategy_mode: str = "SCALP",
+    market: str = "",
 ) -> float:
     if total_equity <= 0 or entry_price <= 0:
         return 0.0
@@ -269,7 +285,7 @@ def calculate_risk_position_size(
     is_swing = mode_upper == "SWING"
     is_new_listing = mode_upper == "NEW_LISTING"
 
-    # 스윙 모드는 리스크 버퍼를 약간 확대(1.5%)하고 기본 슬롯 2개 기준 적용
+    # 스윙 모드는 리스크 버퍼를 1.5%로 적용해 동적 stop_dist 기반 변동성 역가중(리스크 패리티)을 구현한다.
     effective_risk_fraction = max(risk_fraction, 0.015) if is_swing else risk_fraction
     risk_capital = total_equity * effective_risk_fraction * scale
     stop_dist_pct = abs(entry_price - stop_loss) / entry_price
@@ -278,7 +294,15 @@ def calculate_risk_position_size(
 
     effective_slots = 2 if is_swing else max(1, open_slots)
     if is_swing:
-        effective_max_pct = max(max_position_pct, 0.35)
+        if market:
+            single_cap = (
+                StrategyPolicy.SWING_MAJOR_MAX_SINGLE_POS_PCT
+                if is_major_market(market)
+                else StrategyPolicy.SWING_ALT_MAX_SINGLE_POS_PCT
+            )
+            effective_max_pct = min(max(max_position_pct, single_cap), single_cap)
+        else:
+            effective_max_pct = max(max_position_pct, 0.35)
     elif is_new_listing:
         effective_max_pct = max_position_pct * StrategyPolicy.NEW_LISTING_ALLOC_RATIO
     else:

@@ -21,6 +21,7 @@ from exchange_adapter import ExchangeAdapter
 from market_intelligence import MarketIntelligenceService
 from strategy_engine import (
     StrategyPolicy,
+    calculate_market_breadth,
     classify_btc_macro_regime,
     classify_btc_regime,
     classify_listing_maturity,
@@ -49,6 +50,57 @@ def resolve_strategy_input_prefetch_ttl(
     return min(max(1.0, float(configured_ttl)), cap_seconds)
 
 
+class RegimeHysteresisFilter:
+    """비긴급 단기 레짐 전환에 연속 N회 확인(히스테리시스)을 적용해 단발성 휩소 플립을 억제한다.
+
+    - CRASH / macro_shock / V자 반등 조기 해제는 지연 없이 즉시 전환한다.
+    - 초기 기동 첫 판정은 즉시 확정한다.
+    """
+
+    def __init__(self, confirm_count: int | None = None):
+        self._confirm_count = max(
+            1,
+            int(confirm_count if confirm_count is not None else StrategyPolicy.REGIME_HYSTERESIS_CONFIRM_COUNT),
+        )
+        self._state: dict[str, dict[str, Any]] = {}
+
+    def apply(
+        self,
+        scope: str,
+        candidate_regime: str,
+        *,
+        immediate: bool = False,
+        confirm_count: int | None = None,
+    ) -> tuple[str, bool, str]:
+        """(확정 레짐, 전환 보류 여부, 보조 사유)를 반환한다."""
+        sc = str(scope or "global").strip().lower()
+        cand = str(candidate_regime or "NORMAL").upper()
+        req = max(1, int(confirm_count if confirm_count is not None else self._confirm_count))
+
+        entry = self._state.get(sc)
+        if entry is None or immediate or req <= 1:
+            self._state[sc] = {"regime": cand, "pending": None, "count": 0}
+            return cand, False, ""
+
+        current = str(entry["regime"])
+        if cand == current:
+            entry["pending"] = None
+            entry["count"] = 0
+            return current, False, ""
+
+        if entry.get("pending") == cand:
+            new_count = int(entry.get("count", 0)) + 1
+        else:
+            new_count = 1
+        if new_count >= req:
+            self._state[sc] = {"regime": cand, "pending": None, "count": 0}
+            return cand, False, f"히스테리시스 {new_count}회 확정 전환({current}->{cand})"
+
+        entry["pending"] = cand
+        entry["count"] = new_count
+        return current, True, f"히스테리시스 대기({current} 유지, 후보 {cand} {new_count}/{req})"
+
+
 class TradingOrchestrator:
     """Common orchestration operations used by both five-minute cycles."""
 
@@ -65,6 +117,9 @@ class TradingOrchestrator:
         # 스크리너가 이미 조회한 ticker를 같은 사이클 prefetch가 재사용한다.
         self._last_screener_ticker_seed: dict[str, dict[str, Any]] = {}
         self._strategy_input_prefetch_ttl_seconds = DEFAULT_STRATEGY_INPUT_PREFETCH_TTL_SEC
+        # 비긴급 단기 레짐 잦은 플립 억제용 히스테리시스 및 직전 사이클 시장 폭(Breadth) 상태
+        self.regime_hysteresis = RegimeHysteresisFilter()
+        self.last_market_breadth: dict[str, Any] = {}
 
     def configure_strategy_input_prefetch_ttl(self, interval_minutes: int) -> None:
         """사이클 시작 시 interval 기반 prefetch TTL을 갱신한다."""
@@ -503,11 +558,21 @@ class TradingOrchestrator:
                         swing_candidates = screener.scan_swing_markets(**swing_kwargs)
                         if swing_candidates:
                             screened.extend(swing_candidates)
+                        if swing_only_mode:
+                            swing_tickers = getattr(screener, "last_scan_tickers", None) or []
+                            for ticker in swing_tickers:
+                                if isinstance(ticker, dict) and isinstance(ticker.get("market"), str):
+                                    self._last_screener_ticker_seed[ticker["market"]] = ticker
                 except TypeError:
                     try:
                         swing_candidates = screener.scan_swing_markets(top_count=1, held_markets=held, btc_regime=btc_regime)
                         if swing_candidates:
                             screened.extend(swing_candidates)
+                        if swing_only_mode:
+                            swing_tickers = getattr(screener, "last_scan_tickers", None) or []
+                            for ticker in swing_tickers:
+                                if isinstance(ticker, dict) and isinstance(ticker.get("market"), str):
+                                    self._last_screener_ticker_seed[ticker["market"]] = ticker
                     except Exception as exc:
                         self.logger.debug("스윙 후보 스크리닝 폴백: %s", exc)
                 except Exception as exc:
@@ -1041,6 +1106,41 @@ class TradingOrchestrator:
                         self.logger.debug("AI 매크로 진단 폴백: %s", exc)
                 except Exception as exc:
                     self.logger.debug("AI 매크로 진단 폴백: %s", exc)
+
+            # [4순위] 업비트 시장 폭(Market Breadth) 보조 판정 (직전 사이클 티커 캐시 재사용, 추가 API 0회)
+            if StrategyPolicy.is_market_breadth_enabled(scope):
+                cached_tickers = list(self._last_screener_ticker_seed.values())
+                if cached_tickers:
+                    breadth = calculate_market_breadth(cached_tickers)
+                    self.last_market_breadth = breadth
+                    b_regime = breadth.get("breadth_regime", "NEUTRAL")
+                    if b_regime == "BROAD_WEAKNESS" and regime == "NORMAL":
+                        regime = "RISK_OFF"
+                        reason = f"{reason} | Breadth: {breadth.get('reason')}"
+                    elif b_regime in ("ALT_SEASON", "BTC_DOMINANCE"):
+                        reason = f"{reason} | Breadth: {breadth.get('reason')}"
+                else:
+                    self.last_market_breadth = {}
+
+            # [5순위] 비긴급 단기 레짐 연속 2봉 히스테리시스 (CRASH/매크로 쇼크/V자 반등 해제는 즉시 전환)
+            is_immediate = (
+                regime == "CRASH"
+                or bool(result.get("macro_shock", False))
+                or "V자 반등" in reason
+            )
+            if StrategyPolicy.is_regime_hysteresis_enabled(scope):
+                final_regime, held_back, h_note = self.regime_hysteresis.apply(
+                    scope,
+                    regime,
+                    immediate=is_immediate,
+                )
+                if h_note:
+                    reason = f"{reason} | {h_note}"
+                if held_back:
+                    self.logger.info("⚖️ [%s] %s", scope.upper(), h_note)
+                regime = final_regime
+            else:
+                self.regime_hysteresis.apply(scope, regime, immediate=True)
 
             return regime == "CRASH", regime, reason
         except Exception as exc:

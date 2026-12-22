@@ -19,6 +19,7 @@ from position_guard import is_exit_allowed
 from risk_manager import DailyRiskManager, TrailingStopTracker, get_kst_now_str
 from strategy_engine import (
     StrategyPolicy,
+    calculate_partial_tp_limit_price,
     calculate_position_stop,
     calculate_realtime_severe_drop_threshold,
     is_major_market,
@@ -247,6 +248,63 @@ class RealtimeRiskEngine:
                                 if isinstance(created_ts, (int, float)) and created_ts > 0:
                                     order_age = now_ts - float(created_ts)
                                 break
+
+                orig_order = self.order_journal.get_order_by_uuid(order_uuid) or {}
+                orig_exit_reason = str(orig_order.get("exit_reason") or "")
+                ord_type_str = str(order.get("ord_type") or orig_order.get("ord_type") or "").lower()
+                is_partial_tp_limit = (
+                    order.get("side") == "ask"
+                    and ord_type_str == "limit"
+                    and "PARTIAL_TP" in orig_exit_reason.upper()
+                )
+                tp_ttl_sec = int(getattr(StrategyPolicy, "PARTIAL_TP_LIMIT_TTL_SEC", 30))
+
+                if is_partial_tp_limit and order_age >= tp_ttl_sec:
+                    logger.info(
+                        "⏱️ [분할익절 지정가 TTL 만료 폴백] %s %s 주문 (경과: %.1f초 >= %d초) 취소·대사 후 잔여분 시장가 폴백 진행",
+                        market, side, order_age, tp_ttl_sec,
+                    )
+                    exchange.cancel_order(order_uuid)
+                    self._reconcile_canceled_order(exchange, order_uuid)
+                    canceled_count += 1
+                    reconciled_order = self.order_journal.get_order_by_uuid(order_uuid)
+                    if not reconciled_order or reconciled_order.get("status") != OrderStatus.CANCELED:
+                        logger.info(
+                            "[%s] 분할익절 취소 후 상태(%s)가 CANCELED가 아니므로 시장가 폴백을 생략합니다.",
+                            market, (reconciled_order or {}).get("status"),
+                        )
+                        continue
+                    orig_vol = float(reconciled_order.get("requested_volume", 0.0) or order.get("volume", 0.0) or 0.0)
+                    filled_vol = float(reconciled_order.get("processed_executed_volume", 0.0) or 0.0)
+                    remain_vol = max(0.0, orig_vol - filled_vol)
+                    if hasattr(exchange, "round_volume") and callable(getattr(exchange, "round_volume")):
+                        remain_vol = float(exchange.round_volume(market, remain_vol))
+                    ref_price = float(exchange.get_current_price(market) or order.get("price", 0.0) or 0.0)
+                    if remain_vol <= 0.0 or (ref_price > 0 and remain_vol * ref_price < self.min_order_krw):
+                        continue
+                    if self.order_journal.has_active_exit_order(market):
+                        continue
+                    if not self.trailing_tracker.acquire_exit_lock(market):
+                        continue
+                    try:
+                        avg_buy_p = float(reconciled_order.get("avg_buy_price") or 0.0)
+                        fallback_reason = f"{orig_exit_reason} (지정가 TTL 만료 시장가 폴백)"
+                        self.order_executor.submit(
+                            exchange,
+                            market=market,
+                            side="ask",
+                            volume=remain_vol,
+                            ord_type="market",
+                            position_id=market,
+                            expected_price=ref_price if ref_price > 0 else None,
+                            exit_reason=fallback_reason,
+                            avg_buy_price=avg_buy_p if avg_buy_p > 0 else None,
+                            exchange_name=self._resolve_exchange_name(exchange),
+                        )
+                        self._invalidate_balance_cache()
+                    finally:
+                        self.trailing_tracker.release_exit_lock(market)
+                    continue
 
                 if order_age >= max_age_seconds:
                     logger.info(f"🧹 [장기 미체결 봇 주문 청소] {market} {side} 주문 (경과: {order_age/60:.1f}분) 취소 진행")
@@ -540,6 +598,9 @@ class RealtimeRiskEngine:
             is_major = is_major_market(market)
 
             # 진입 직후 털림 방지: 손절선은 평단가 대비 레짐/전략별 기본 손절 이하로 안전 마진 보장
+            is_ai_tightened_sl_hit = False
+            get_swing_prof = getattr(self.trailing_tracker, "get_position_risk_profile", None)
+            swing_profile = get_swing_prof(market) if (is_swing and callable(get_swing_prof)) else None
             if is_mr:
                 get_dyn_sl = getattr(self.trailing_tracker, "get_dynamic_stop_loss", None)
                 mr_sl = float(get_dyn_sl(market) or 0.0) if callable(get_dyn_sl) else 0.0
@@ -548,23 +609,48 @@ class RealtimeRiskEngine:
                 base_stop_loss = mr_sl if (0 < mr_sl < avg_buy_price) else (avg_buy_price * (1.0 - StrategyPolicy.MR_MAX_SL_PCT))
                 effective_stop_loss = base_stop_loss
             else:
-                base_stop_loss = calculate_position_stop(avg_buy_price, is_swing, is_new_listing, is_bull_regime)
+                if is_swing and isinstance(swing_profile, dict) and float(swing_profile.get("stop_dist_pct", 0.0) or 0.0) > 0:
+                    base_stop_loss = avg_buy_price * (1.0 - float(swing_profile["stop_dist_pct"]))
+                else:
+                    base_stop_loss = calculate_position_stop(avg_buy_price, is_swing, is_new_listing, is_bull_regime)
                 # 신규 진입 분석의 임시 가격을 기존 포지션 손절선으로 재사용하지 않는다.
                 effective_stop_loss = base_stop_loss
+                # AI TIGHTEN_STOP 동적 상향 손절선은 실시간 틱에서도 즉시 반영해 5분 사이클 지연을 해소한다.
+                get_dyn_sl = getattr(self.trailing_tracker, "get_dynamic_stop_loss", None)
+                raw_dyn_sl = get_dyn_sl(market) if callable(get_dyn_sl) else None
+                if isinstance(raw_dyn_sl, (int, float)) and not isinstance(raw_dyn_sl, bool):
+                    dyn_sl_val = float(raw_dyn_sl)
+                    if math.isfinite(dyn_sl_val) and dyn_sl_val > effective_stop_loss:
+                        effective_stop_loss = dyn_sl_val
+                        is_ai_tightened_sl_hit = True
 
             # 🛡️ [수익 보존 브레이크이븐]: MEAN_REVERSION은 전용 목표/손절을 유지하므로 건너뛴다.
-            # (알트 스윙: 1차 익절 전 +0.5% / 1차 익절 후 +1.5%, 메이저 스윙: +0.5%, 단타: +0.5%)
+            # 스윙 동적 프로필 존재 시 R-배수 본전선(pre/post TP1)을 우선 사용한다.
             if (not is_mr) and self.trailing_tracker.is_breakeven_active(market, avg_buy_price=avg_buy_price):
                 get_tp_stage = getattr(self.trailing_tracker, "get_tp_stage", None)
                 tp_stage = int(get_tp_stage(market) or 0) if callable(get_tp_stage) else 0
-                be_pct = StrategyPolicy.get_breakeven_stop_pct(is_swing, is_major, tp_stage=tp_stage)
+                if is_swing and isinstance(swing_profile, dict):
+                    be_pct = float(
+                        swing_profile.get("breakeven_stop_post_tp1_pct", 0.0)
+                        if tp_stage >= 1
+                        else swing_profile.get("breakeven_stop_pre_tp1_pct", 0.0)
+                    )
+                    if be_pct <= 0:
+                        be_pct = StrategyPolicy.get_breakeven_stop_pct(is_swing, is_major, tp_stage=tp_stage)
+                else:
+                    be_pct = StrategyPolicy.get_breakeven_stop_pct(is_swing, is_major, tp_stage=tp_stage)
                 breakeven_sl = avg_buy_price * (1.0 + be_pct)
-                effective_stop_loss = max(effective_stop_loss, breakeven_sl)
+                if breakeven_sl > effective_stop_loss:
+                    effective_stop_loss = breakeven_sl
+                    is_ai_tightened_sl_hit = False
             now_str = get_kst_now_str()
 
-            # 0. 단일 종목 절대 손실 하드 스탑 (스윙 -8.0%, 평균회귀 -6.5%, 신규상장 -4.0%, 단타 -4.5% 도달 시 즉각 청산)
+            # 0. 단일 종목 절대 손실 하드 스탑 (동적 스윙 프로필 우선, 미존재 시 전략 기본 하드스탑)
             if is_swing:
-                hard_stop_pct = StrategyPolicy.SWING_HARD_STOP_PCT
+                if isinstance(swing_profile, dict) and float(swing_profile.get("hard_stop_pct", 0.0) or 0.0) > 0:
+                    hard_stop_pct = float(swing_profile["hard_stop_pct"])
+                else:
+                    hard_stop_pct = StrategyPolicy.SWING_HARD_STOP_PCT
             elif is_mr:
                 hard_stop_pct = StrategyPolicy.MR_HARD_STOP_PCT
             elif is_new_listing:
@@ -585,7 +671,10 @@ class RealtimeRiskEngine:
                 with self._lock:
                     first_hit = self._sl_first_hit_time.setdefault(market, now_ts)
                     self._sl_hit_count[market] = self._sl_hit_count.get(market, 0) + 1
-                    severe_drop_threshold = calculate_realtime_severe_drop_threshold(is_swing, is_bull_regime)
+                    if is_swing and isinstance(swing_profile, dict) and float(swing_profile.get("severe_drop_pct", 0.0) or 0.0) > 0:
+                        severe_drop_threshold = 1.0 - float(swing_profile["severe_drop_pct"])
+                    else:
+                        severe_drop_threshold = calculate_realtime_severe_drop_threshold(is_swing, is_bull_regime)
                     is_severe_drop = current_price <= (avg_buy_price * severe_drop_threshold)
                     hit_duration = now_ts - first_hit
 
@@ -621,6 +710,11 @@ class RealtimeRiskEngine:
                     )
 
                     ex_name = self._resolve_exchange_name(exchange)
+                    sl_exit_reason = (
+                        "AI_TIGHTENED_STOP: 0.1초 실시간 웹소켓 AI 상향 손절선 도달 실행"
+                        if (not is_hard_stop and is_ai_tightened_sl_hit)
+                        else f"0.1초 실시간 웹소켓 {stop_type} 실행"
+                    )
                     order_res = self.order_executor.submit(
                         exchange,
                         market=market,
@@ -629,7 +723,7 @@ class RealtimeRiskEngine:
                         ord_type="market",
                         position_id=market,
                         expected_price=current_price,
-                        exit_reason=f"0.1초 실시간 웹소켓 {stop_type} 실행",
+                        exit_reason=sl_exit_reason,
                         avg_buy_price=avg_buy_price,
                         exchange_name=ex_name,
                     )
@@ -737,26 +831,45 @@ class RealtimeRiskEngine:
                                 if is_stage2
                                 else f"1차 +{StrategyPolicy.PARTIAL_TP_1_PCT*100:.1f}%({int(StrategyPolicy.PARTIAL_TP_1_RATIO*100)}%)"
                             )
+                        tp_ob = None
+                        try:
+                            if hasattr(exchange, "get_orderbook") and callable(getattr(exchange, "get_orderbook")):
+                                tp_ob = exchange.get_orderbook(market)
+                        except Exception:
+                            tp_ob = None
+                        tp_limit_price = calculate_partial_tp_limit_price(
+                            tp_ob,
+                            avg_buy_price=avg_buy_price,
+                            adjust_price_fn=getattr(exchange, "adjust_price_to_tick", None),
+                        )
+                        tp_ord_type = "limit" if tp_limit_price is not None else "market"
+                        tp_mode_label = (
+                            f"최우선 매도호가 지정가({tp_limit_price:,.2f}원, TTL {int(StrategyPolicy.PARTIAL_TP_LIMIT_TTL_SEC)}초)"
+                            if tp_limit_price is not None
+                            else "시장가(호가 미확보 폴백)"
+                        )
                         logger.info(
-                            f"⚡ [실시간 {stage_label} 분할익절] {korean_name}({market}) 현재가 {current_price:,.2f}원(+{realized_profit_pct:.2f}%). 시장가 분할 익절!"
+                            f"⚡ [실시간 {stage_label} 분할익절] {korean_name}({market}) 현재가 {current_price:,.2f}원(+{realized_profit_pct:.2f}%). {tp_mode_label} 분할 익절!"
                         )
                         self.cancel_bot_open_orders(market)
 
                         ex_name = self._resolve_exchange_name(exchange)
-                        order_res = self.order_executor.submit(
-                            exchange,
-                            market=market,
-                            side="ask",
-                            volume=sell_vol,
-                            ord_type="market",
-                            position_id=market,
-                            expected_price=current_price,
+                        submit_kwargs: dict[str, Any] = {
+                            "market": market,
+                            "side": "ask",
+                            "volume": sell_vol,
+                            "ord_type": tp_ord_type,
+                            "position_id": market,
+                            "expected_price": tp_limit_price if tp_limit_price is not None else current_price,
                             # OrderFillProcessor가 확인 체결에서 단계 전진을 식별할 수 있도록
                             # 표시 문구와 별개로 안정적인 익절 단계 코드를 저널에 남긴다.
-                            exit_reason=f"PARTIAL_TP_{stage}: 0.1초 실시간 {stage_label} 도달 분할 익절",
-                            avg_buy_price=avg_buy_price,
-                            exchange_name=ex_name,
-                        )
+                            "exit_reason": f"PARTIAL_TP_{stage}: 0.1초 실시간 {stage_label} 도달 분할 익절",
+                            "avg_buy_price": avg_buy_price,
+                            "exchange_name": ex_name,
+                        }
+                        if tp_limit_price is not None:
+                            submit_kwargs["price"] = tp_limit_price
+                        order_res = self.order_executor.submit(exchange, **submit_kwargs)
                         self._invalidate_balance_cache()
 
                         self._confirm_and_record_exit(

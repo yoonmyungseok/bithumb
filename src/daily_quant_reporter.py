@@ -723,6 +723,20 @@ class DailyQuantReportGenerator:
                     needs_retry = True
                     retry_delay = 30  # 1차 재시도: 30분 후
 
+        # BUY 2중 합의(Shadow) 관찰 기록이 있으면 자동 성과·실체결 조인 요약을 첨부한다(Fail-Open).
+        try:
+            from buy_consensus_shadow import format_shadow_summary_markdown, generate_shadow_daily_summary
+
+            shadow_summary = generate_shadow_daily_summary(
+                str(DATA_DIR / "upbit" / "buy_consensus_shadow.jsonl"),
+                str(UPBIT_DB),
+                fetch_outcomes=bool(os.getenv("SHADOW_DAILY_FETCH_OUTCOMES", "true").strip().lower() in ("true", "1", "yes")),
+            )
+            if shadow_summary:
+                content = content.rstrip() + "\n" + format_shadow_summary_markdown(shadow_summary)
+        except Exception as shadow_exc:
+            logger.debug("일일 리포트 Shadow 요약 첨부 생략: %s", shadow_exc)
+
         # 리포트 파일 원자적(Atomic) 저장
         filename = f"daily_quant_report_{end_dt.strftime('%Y%m%d')}.md"
         filepath = self.output_dir / filename

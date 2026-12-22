@@ -161,28 +161,29 @@ class SwingRuntimeExitTests(unittest.TestCase):
 
     def test_ai_stop_actions_share_profit_gap_and_price_bounds(self):
         self.inputs.analyzer = Mock()
-        for action in ("TIGHTEN_STOP", "RUNNER_HOLD"):
-            self.inputs.analyzer.evaluate_holding_position.return_value = {
-                "action": action, "adjusted_stop_loss": 102.9, "adjusted_target_price": 108.0,
-            }
-            for price, gap in ((101.99, 0.015), (102.0, 0.015), (103.0, 0.03)):
-                with self.subTest(action=action, price=price, gap=gap):
-                    self.inputs.current_price = price
-                    self.tracker.update_dynamic_exit.reset_mock()
-                    with patch.object(StrategyPolicy, "MIN_TRAILING_GAP_PCT", gap):
-                        self.assertFalse(self.engine.process_priority_exits(self.inputs))
-                    self.tracker.update_dynamic_exit.assert_not_called()
+        with patch.dict(os.environ, {"UPBIT_EVENT_DRIVEN_HOLDING_EVAL_ENABLED": "false"}):
+            for action in ("TIGHTEN_STOP", "RUNNER_HOLD"):
+                self.inputs.analyzer.evaluate_holding_position.return_value = {
+                    "action": action, "adjusted_stop_loss": 102.9, "adjusted_target_price": 108.0,
+                }
+                for price, gap in ((101.99, 0.015), (102.0, 0.015), (103.0, 0.03)):
+                    with self.subTest(action=action, price=price, gap=gap):
+                        self.inputs.current_price = price
+                        self.tracker.update_dynamic_exit.reset_mock()
+                        with patch.object(StrategyPolicy, "MIN_TRAILING_GAP_PCT", gap):
+                            self.assertFalse(self.engine.process_priority_exits(self.inputs))
+                        self.tracker.update_dynamic_exit.assert_not_called()
 
-            self.inputs.current_price = 103.0
-            for proposed, expected in ((102.9, 103.0 * 0.985), (99.0, 100.0 * 1.005)):
-                with self.subTest(action=action, proposed=proposed):
-                    self.inputs.analyzer.evaluate_holding_position.return_value["adjusted_stop_loss"] = proposed
-                    self.tracker.update_dynamic_exit.reset_mock()
-                    self.assertFalse(self.engine.process_priority_exits(self.inputs))
-                    self.tracker.update_dynamic_exit.assert_called_once_with(
-                        "KRW-TEST", target_price=108.0, stop_loss=expected,
-                        runner_mode=(action == "RUNNER_HOLD"),
-                    )
+                self.inputs.current_price = 103.0
+                for proposed, expected in ((102.9, 103.0 * 0.985), (99.0, 100.0 * 1.005)):
+                    with self.subTest(action=action, proposed=proposed):
+                        self.inputs.analyzer.evaluate_holding_position.return_value["adjusted_stop_loss"] = proposed
+                        self.tracker.update_dynamic_exit.reset_mock()
+                        self.assertFalse(self.engine.process_priority_exits(self.inputs))
+                        self.tracker.update_dynamic_exit.assert_called_once_with(
+                            "KRW-TEST", target_price=108.0, stop_loss=expected,
+                            runner_mode=(action == "RUNNER_HOLD"),
+                        )
         self.order_executor.submit.assert_not_called()
 
     def test_blocked_runner_does_not_disable_existing_stop(self):

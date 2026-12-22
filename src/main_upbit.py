@@ -375,13 +375,14 @@ def _create_upbit_screener(exchange: ExchangeAdapter) -> MarketScreener:
 
 
 def _get_upbit_portfolio_tiers(total_equity: float) -> tuple[int, float, int]:
-    """런타임 동적 설정(MAX_OPEN_POSITIONS, MAX_POSITION_PCT)을 최우선 존중하는 업비트 자산 티어 도출"""
+    """런타임 동적 설정(MAX_OPEN_POSITIONS, MAX_POSITION_PCT)과 스윙 전용 티어를 반영하는 업비트 자산 티어 도출"""
     custom_positions = getattr(risk_guard, "max_open_positions", None)
     custom_pos_pct = getattr(risk_guard, "max_position_pct", None)
     return get_dynamic_portfolio_tiers(
         total_equity,
         custom_max_positions=custom_positions,
         custom_max_position_pct=custom_pos_pct,
+        swing_only=StrategyPolicy.is_swing_only_mode("upbit"),
     )
 
 
