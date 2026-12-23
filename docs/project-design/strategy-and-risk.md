@@ -82,6 +82,7 @@
 - **BTC 1D EMA100 거시 레짐 스위치 및 1H 과매도 평균회귀(MEAN_REVERSION) 관찰/소액 모드**:
   - `UpbitAPI.get_daily_candles()`와 `classify_btc_macro_regime()`으로 BTC 확정 일봉 종가와 `1D EMA100`을 비교해 사이클당 1회 거시 레짐을 판정한다(`MACRO_BULL` / `MACRO_BEAR` / `MACRO_UNKNOWN`).
   - 일봉 캐시는 `(market, "1d", count)`별로 최대 3,600초 동안 재사용하며 09:00 KST(UTC 자정)에 만료된다. 전환 뒤 첫 판단은 `/v1/candles/days`에서 다시 조회하며, 전환 전 요청의 응답이 전환 후 도착하면 폐기한다. 조회 실패·확정봉 100개 미만 시 `MACRO_UNKNOWN`으로 처리해 신규 추세 스윙 BUY를 차단하고 기존 포지션 보호 청산을 유지한다.
+  - 감사 기록의 시작 시각은 종가와 EMA100 계산에 사용한 최신 확정봉의 시작 필드에서 읽으며, 마감은 그 시각으로부터 24시간 뒤다. 시작 필드를 읽을 수 없으면 두 시각을 비운다.
   - 기본 활성화(`MACRO_REGIME_SWITCH_ENABLED=true`, `UPBIT_MACRO_REGIME_SWITCH_ENABLED=false`로 해제 가능) 상태에서 `MACRO_BEAR`/`MACRO_UNKNOWN` 구간이면 신규 추세 스윙 진입을 `MACRO_BEAR_SWING_BLOCK`으로 차단한다.
   - `MR_ENABLED=true`일 때 하락장에서 `mean_reversion_signal_1h()`(1H 확정봉 Wilder RSI(14) ≤ 25, BB(20) z-score ≤ -2.0, 횡보장 `|BTC 7d| ≤ 8.0%`, 확정 양봉 반등, 호가 매도벽 및 BTC CRASH/매크로 쇼크 차단, 손절 `clamp(2.0 × ATR_1H, 1.5%, 6.0%)`, 목표 `1.5R`)를 평가한다. 기본은 **관찰/Shadow 모드(`MR_ENFORCEMENT_ENABLED=false`)**로 `strategy_decisions` 감사 DB에 `SHADOW_MR_BUY`만 기록하고 실주문을 막으며, `UPBIT_MR_ENFORCEMENT_ENABLED=true` 명시 승인 시에만 최대 비중 `10%`(`MR_MAX_ALLOC_PCT`)·최대 `2`슬롯(`MR_MAX_OPEN_POSITIONS`) 소액 실주문과 전용 청산(`MR_TP` 전량 익절, `MR_TIME_STOP` 30시간 타임스탑, `-6.5%` 하드스탑)이 동작한다.
   - 사후 성과는 읽기 전용 CLI `scripts/mr_shadow_report.py`로 `SHADOW_MR_BUY` 이후 1H/4H/12H/24H/30H 수익률 및 MFE/MAE를 점검한다.

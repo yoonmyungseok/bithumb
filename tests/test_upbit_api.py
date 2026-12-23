@@ -198,19 +198,19 @@ class UpbitAPITests(unittest.TestCase):
 
         with patch("upbit_api.time") as clock, patch.object(self.api, "_request", side_effect=fetch) as request:
             clock.time.return_value = rollover - 1
-            worker = threading.Thread(target=lambda: old_result.append(self.api.get_daily_candles()))
+            worker = threading.Thread(target=lambda: old_result.append(self.api.get_daily_candles_with_cache_status()))
             worker.start()
             try:
                 self.assertTrue(started.wait(timeout=1))
                 clock.time.return_value = rollover
-                self.assertEqual(self.api.get_daily_candles(), new_candles)
+                self.assertEqual(self.api.get_daily_candles_with_cache_status(), (new_candles, "REFRESHED"))
             finally:
                 release.set()
                 worker.join(timeout=2)
 
             self.assertFalse(worker.is_alive())
-            self.assertEqual(old_result, [[]])
-            self.assertEqual(self.api.get_daily_candles(), new_candles)
+            self.assertEqual(old_result, [([], "UNAVAILABLE")])
+            self.assertEqual(self.api.get_daily_candles_with_cache_status(), (new_candles, "REUSED"))
             self.assertEqual(request.call_count, 2)
 
     def test_get_candles_reuses_cache_and_force_refresh_bypasses(self):

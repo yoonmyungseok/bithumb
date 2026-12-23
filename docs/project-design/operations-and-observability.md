@@ -16,6 +16,8 @@
 
 - API·Gemini 텔레메트리는 거래소별 호출량, 쿼터, 실패, 폴백, 캐시 적중을 분리해 기록하며(`GeminiAnalyzer._record_cache_hit()`가 `GeminiTelemetry`와 설정된 `AIProviderTelemetry` 양쪽에 동기 반영), 일일 쿼터 안전선은 95%(평시) 및 98%(긴급 탈출)로 관리한다. 쿼터 소진으로 등록된 쿨다운은 임계치 상향이나 PT 자정 롤오버 시 자동 해제된다. 대시보드 UI는 구글 콘솔(Google AI Studio)의 RPD 집계 기준과 직관적으로 일치하도록 성공한 유효 호출량(`api_success`)을 주 지표로 표기하며, 구글 429 방어를 위한 총 HTTP 시도량과 오류 건수를 별도로 투명하게 병기한다.
 - 사이클 관측성은 REST 대사, 포트폴리오, 후보 탐색, 캔들 조회, AI 분석, 주문 처리의 지연을 집계한다.
+- `logs/trading_upbit.log`의 `[거시 레짐 감사]`는 판정 사이클마다 확정 일봉의 `btc_1d_candle_start`·`btc_1d_candle_end`(KST, ISO 8601), `btc_1d_close`, `btc_1d_ema100`, `btc_1d_cache_status`를 남긴다. 추세 스윙 차단과 평균회귀 판단에는 같은 값을 `strategy_decisions` 페이로드에 저장한다.
+- 일봉 캐시 상태는 캐시에서 읽은 `REUSED`, 응답으로 캐시를 채운 `REFRESHED`, 캐시를 사용하지 않는 과거 시각 조회의 `BYPASSED`, 사용할 응답을 받지 못한 `UNAVAILABLE`, 소스에서 상태를 제공하지 않은 `UNKNOWN`으로 구분한다. 캐시 갱신 성공과 레짐 판정에 필요한 봉 확보 여부는 각각 기록한다.
 - Provider 키 누락·AI 실패·스키마 실패는 신규 BUY만 차단하고, 기존 포지션 보호와 REST 대사는 계속한다.
 - 업비트 Gemini 대시보드의 진입 안전 표시는 매매 엔진과 동일한 계측 인스턴스의 상태를 사용한다.
 - 실거래 안전 상태(`safety`)는 거래소별로 `신규 BUY 허용/차단`, `REST 대사(reconciliation_state)`, `Private WebSocket(private_ws)` 및 `Public WebSocket(feed)` 상태를 분리해 노출한다. `BasePrivateWebSocketClient.get_health_status()`는 자격 증명을 노출하지 않고 연결 상태·재연결 횟수·대기 이벤트 수를 제공하며, 통합 대시보드는 거래소별 상태를 보존한 채 요약한다.

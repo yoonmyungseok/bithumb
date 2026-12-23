@@ -944,12 +944,20 @@ class TradingOrchestrator:
         """BTC 일봉 확정봉 EMA100 기반 거시 추세 레짐을 판정한다(기존 3원소 classify_market_regime 계약 보존)."""
         period = StrategyPolicy.MACRO_BTC_EMA_PERIOD
         buf = StrategyPolicy.MACRO_BTC_BULL_BUFFER_RATIO
+        count = max(120, period + 20)
+        cache_status = "UNAVAILABLE"
         try:
-            get_daily = getattr(exchange, "get_daily_candles", None)
-            if not callable(get_daily):
-                return classify_btc_macro_regime([], period=period, buffer_ratio=buf)
-            candles_1d = get_daily(count=max(120, period + 20), market="KRW-BTC")
-            return classify_btc_macro_regime(candles_1d, period=period, buffer_ratio=buf)
+            fetch_with_status = getattr(exchange, "get_daily_candles_with_cache_status", None)
+            if callable(fetch_with_status):
+                candles_1d, cache_status = fetch_with_status(count=count, market="KRW-BTC")
+            else:
+                get_daily = getattr(exchange, "get_daily_candles", None)
+                candles_1d = get_daily(count=count, market="KRW-BTC") if callable(get_daily) else []
+                if candles_1d:
+                    cache_status = "UNKNOWN"
+            result = classify_btc_macro_regime(candles_1d, period=period, buffer_ratio=buf)
+            result["btc_1d_cache_status"] = cache_status
+            return result
         except Exception as exc:
             self.logger.warning("BTC 일봉 거시 레짐 조회 실패(Fail-Closed): %s", exc)
             return {
@@ -957,6 +965,7 @@ class TradingOrchestrator:
                 "btc_close": 0.0,
                 "ema100": 0.0,
                 "gap_pct": 0.0,
+                "btc_1d_cache_status": cache_status,
                 "allow_trend_swing": False,
                 "reason": f"BTC 일봉 조회 실패(Fail-Closed): {exc}",
             }

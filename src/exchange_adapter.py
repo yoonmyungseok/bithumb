@@ -72,6 +72,14 @@ class ExchangeAdapter:
         except TypeError:
             return fn(count=count, market=market)
 
+    def get_daily_candles_with_cache_status(self, count: int, market: str) -> tuple[list[dict[str, Any]], str]:
+        """가능한 클라이언트에서는 일봉 응답의 캐시 상태를 함께 전달한다."""
+        fetch = getattr(self.client, "get_daily_candles_with_cache_status", None)
+        if callable(fetch):
+            return fetch(count=count, market=market)
+        candles = self.get_daily_candles(count=count, market=market)
+        return candles, "UNKNOWN" if candles else "UNAVAILABLE"
+
     def get_orderbook(self, market: str = "KRW-BTC") -> dict[str, Any]:
         return self.client.get_orderbook(market=market)
 

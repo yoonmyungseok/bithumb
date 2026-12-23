@@ -836,6 +836,17 @@ class TradingCycleEngine:
                     macro_state.get("allow_trend_swing"),
                     macro_state.get("reason"),
                 )
+            logger.info(
+                "[거시 레짐 감사] 거래소=%s 레짐=%s btc_1d_candle_start=%s btc_1d_candle_end=%s "
+                "btc_1d_close=%s btc_1d_ema100=%s btc_1d_cache_status=%s",
+                ex_scope,
+                macro_state.get("macro_regime"),
+                macro_state.get("btc_1d_candle_start"),
+                macro_state.get("btc_1d_candle_end"),
+                macro_state.get("btc_close"),
+                macro_state.get("ema100"),
+                macro_state.get("btc_1d_cache_status", "UNKNOWN"),
+            )
         if is_btc_crashing:
             logger.warning(
                 f"⚠️ [{profile.btc_crash_label}] 레짐: {btc_regime} ({btc_status_msg}) "
@@ -1802,6 +1813,15 @@ class TradingCycleEngine:
             and not is_holding_for_macro
         ):
             macro_reason = str(macro_state.get("reason") or "BTC 일봉 하락 레짐")
+            macro_audit = {
+                "btc_regime": btc_regime,
+                "macro_regime": macro_state.get("macro_regime"),
+                "btc_1d_candle_start": macro_state.get("btc_1d_candle_start"),
+                "btc_1d_candle_end": macro_state.get("btc_1d_candle_end"),
+                "btc_1d_close": macro_state.get("btc_close"),
+                "btc_1d_ema100": macro_state.get("ema100"),
+                "btc_1d_cache_status": macro_state.get("btc_1d_cache_status", "UNKNOWN"),
+            }
             mr_enabled = StrategyPolicy.is_mr_enabled(entry_profile.signal_exchange)
             if mr_enabled and candles_1h:
                 is_shock_now, _, _ = StrategyPolicy.is_macro_shock_active(self.exchange_scope)
@@ -1816,10 +1836,7 @@ class TradingCycleEngine:
                 )
                 if mr_sig.get("allow_buy"):
                     mr_payload = {
-                        "btc_regime": btc_regime,
-                        "macro_regime": macro_state.get("macro_regime"),
-                        "btc_1d_close": macro_state.get("btc_close"),
-                        "btc_1d_ema100": macro_state.get("ema100"),
+                        **macro_audit,
                         "current_price": current_price,
                         "mr_signal": mr_sig,
                     }
@@ -1878,12 +1895,7 @@ class TradingCycleEngine:
                     "BLOCKED",
                     "MACRO_BEAR_SWING_BLOCK",
                     [f"거시 하락 레짐 추세 스윙 차단: {macro_reason}"],
-                    {
-                        "btc_regime": btc_regime,
-                        "macro_regime": macro_state.get("macro_regime"),
-                        "btc_1d_close": macro_state.get("btc_close"),
-                        "btc_1d_ema100": macro_state.get("ema100"),
-                    },
+                    macro_audit,
                 )
                 return EntryGatingResult(should_continue=True)
 

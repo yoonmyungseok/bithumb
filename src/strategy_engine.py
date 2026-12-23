@@ -1127,12 +1127,28 @@ def classify_btc_macro_regime(
         btc_7d_change_pct = round((closes[0] / closes[7]) - 1.0, 6)
     is_bull = btc_close >= ema_val * buf
     macro_regime = "MACRO_BULL" if is_bull else "MACRO_BEAR"
+    candle_start = candle_end = None
+    # 거래 시각(timestamp) 대신 계산에 사용한 봉의 실제 시작 필드를 사용한다.
+    for key, source_tz in (("candle_date_time_utc", timezone.utc), ("candle_date_time_kst", KST)):
+        raw_start = completed[0].get(key)
+        if isinstance(raw_start, str):
+            try:
+                parsed = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+                start_kst = parsed.replace(tzinfo=parsed.tzinfo or source_tz).astimezone(KST)
+                end_kst = start_kst + timedelta(days=1)
+            except (ValueError, OverflowError):
+                continue
+            candle_start = start_kst.isoformat(timespec="seconds")
+            candle_end = end_kst.isoformat(timespec="seconds")
+            break
     return {
         "macro_regime": macro_regime,
         "btc_close": _round_indicator_value(btc_close, btc_close),
         "ema100": _round_indicator_value(ema_val, ema_val),
         "gap_pct": round(gap_pct, 2),
         "btc_7d_change_pct": btc_7d_change_pct,
+        "btc_1d_candle_start": candle_start,
+        "btc_1d_candle_end": candle_end,
         "allow_trend_swing": is_bull,
         "reason": (
             f"BTC 일봉 확정 종가 {btc_close:,.0f}원 "

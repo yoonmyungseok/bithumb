@@ -138,6 +138,16 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
         self.assertEqual(res_bear["macro_regime"], "MACRO_BEAR")
         self.assertFalse(res_bear["allow_trend_swing"])
 
+        bear_days[1].pop("candle_date_time_utc")
+        bear_days[1]["candle_date_time_kst"] = "2026-12-21T09:00:00"
+        self.assertEqual(classify_btc_macro_regime(bear_days, period=100), res_bear)
+        bear_days[1]["candle_date_time_kst"] = "잘못된 시각"
+        missing_time = classify_btc_macro_regime(bear_days, period=100)
+        self.assertIsNone(missing_time["btc_1d_candle_start"])
+        self.assertIsNone(missing_time["btc_1d_candle_end"])
+        self.assertEqual(missing_time["btc_close"], res_bear["btc_close"])
+        self.assertEqual(missing_time["allow_trend_swing"], res_bear["allow_trend_swing"])
+
         # 확정봉 100개 미만 -> Fail-Closed
         res_short = classify_btc_macro_regime(_make_daily_candles([100.0] * 50), period=100)
         self.assertEqual(res_short["macro_regime"], "MACRO_UNKNOWN")
@@ -223,6 +233,9 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
                 "macro_regime": "MACRO_BEAR",
                 "btc_close": 61_000_000.0,
                 "ema100": 80_000_000.0,
+                "btc_1d_candle_start": "2026-12-21T09:00:00+09:00",
+                "btc_1d_candle_end": "2026-12-22T09:00:00+09:00",
+                "btc_1d_cache_status": "REUSED",
                 "allow_trend_swing": False,
                 "reason": "BTC 일봉 하락",
             },
@@ -249,6 +262,16 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
         self.assertTrue(res_blk.should_continue)
         self.assertEqual(audit_calls[-1][1], "BLOCKED")
         self.assertEqual(audit_calls[-1][2], "MACRO_BEAR_SWING_BLOCK")
+        expected_audit = {
+            "btc_1d_candle_start": "2026-12-21T09:00:00+09:00",
+            "btc_1d_candle_end": "2026-12-22T09:00:00+09:00",
+            "btc_1d_close": 61_000_000.0,
+            "btc_1d_ema100": 80_000_000.0,
+            "btc_1d_cache_status": "REUSED",
+        }
+        for _, action, _, _, payload in audit_calls:
+            with self.subTest(action=action):
+                self.assertEqual({key: payload[key] for key in expected_audit}, expected_audit)
 
     def test_mean_reversion_exit_isolation_tp_and_timestop(self):
         tracker = TrailingStopTracker(data_dir=self.temp_dir)
@@ -328,21 +351,36 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
             previous = orchestrator.classify_macro_trend_regime(adapter)
             self.assertEqual(previous["btc_close"], 10_000.0)
             self.assertEqual(previous["ema100"], 10_000.0)
+            self.assertEqual(previous["btc_1d_candle_start"], "2026-12-21T09:00:00+09:00")
+            self.assertEqual(previous["btc_1d_candle_end"], "2026-12-22T09:00:00+09:00")
+            self.assertEqual(previous["btc_1d_cache_status"], "REFRESHED")
             clock.time.return_value = rollover - 1
-            self.assertEqual(orchestrator.classify_macro_trend_regime(adapter), previous)
+            self.assertEqual(
+                orchestrator.classify_macro_trend_regime(adapter),
+                {**previous, "btc_1d_cache_status": "REUSED"},
+            )
             self.assertEqual(request.call_count, 1)
 
             clock.time.return_value = rollover
             unavailable = orchestrator.classify_macro_trend_regime(adapter)
             self.assertEqual(unavailable["macro_regime"], "MACRO_UNKNOWN")
             self.assertFalse(unavailable["allow_trend_swing"])
+            self.assertEqual(unavailable["btc_1d_cache_status"], "UNAVAILABLE")
+            self.assertIsNone(unavailable.get("btc_1d_candle_start"))
+            self.assertIsNone(unavailable.get("btc_1d_candle_end"))
             self.assertEqual(request.call_count, 2)
 
             clock.time.return_value = rollover + 1
             current = orchestrator.classify_macro_trend_regime(adapter)
             self.assertEqual(current["btc_close"], 10_200.0)
             self.assertEqual(current["ema100"], 10_003.96)
-            self.assertEqual(orchestrator.classify_macro_trend_regime(adapter), current)
+            self.assertEqual(current["btc_1d_candle_start"], "2026-12-22T09:00:00+09:00")
+            self.assertEqual(current["btc_1d_candle_end"], "2026-12-23T09:00:00+09:00")
+            self.assertEqual(current["btc_1d_cache_status"], "REFRESHED")
+            self.assertEqual(
+                orchestrator.classify_macro_trend_regime(adapter),
+                {**current, "btc_1d_cache_status": "REUSED"},
+            )
             self.assertEqual(request.call_count, 3)
 
         # Wilder RSI 범위 Sanity Check (최신순: index 0 = 최저 -> 연속 하락)

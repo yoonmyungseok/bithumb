@@ -27,6 +27,7 @@
 - DB 연결 수명과 요청 스레드 종료 후 자원 회수는 [운영 및 관측성](docs/project-design/operations-and-observability.md)의 SQLite 연결 관리 절차를 따른다.
 - 스윙 손절 경로 일관성 및 계획 진입가 상한은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
 - BTC 거시 레짐의 확정 일봉 선택과 09:00 KST 캐시 갱신은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
+- BTC 거시 레짐의 일봉 시각과 캐시 상태는 [운영 및 관측성](docs/project-design/operations-and-observability.md#상태-및-관측-데이터)의 감사 로그에서 확인한다.
 - 4시간 확정봉 장애 시간과 AI 동적 손절의 공통 보호 기준은 [전략 및 리스크의 진입·청산·리스크](docs/project-design/strategy-and-risk.md#진입청산리스크)를 따른다.
 - 백테스트의 합성 4시간봉과 운영 재현 한계는 [운영 및 관측성](docs/project-design/operations-and-observability.md)을 따른다.
 - `docs/agent-rules/`는 작업 규칙의 단일 원본이고, 이 문서 묶음은 실제 구현 구조와 동작 흐름을 설명한다.

@@ -597,14 +597,25 @@ class UpbitAPI:
         to: str | None = None,
         force_refresh: bool = False,
     ) -> list[dict[str, Any]]:
+        """일봉 목록을 반환한다."""
+        candles, _ = self.get_daily_candles_with_cache_status(count, market, to, force_refresh)
+        return candles
+
+    def get_daily_candles_with_cache_status(
+        self,
+        count: int = 120,
+        market: str = "KRW-BTC",
+        to: str | None = None,
+        force_refresh: bool = False,
+    ) -> tuple[list[dict[str, Any]], str]:
         """
-        일봉(/v1/candles/days) 데이터 조회 (최신순 정렬 반환, BTC 1D EMA100 거시 레짐 판정용).
+        최신순 일봉과 해당 응답의 캐시 처리 결과를 함께 반환한다.
         - 캐시는 최대 3,600초 동안 같은 일봉 구간(09:00 KST 경계)에서 재사용한다.
         - 조회 실패 시 빈 리스트를 반환해 호출부가 Fail-Closed로 처리하도록 보장한다.
         """
         valid_set = self._get_valid_markets_set()
         if valid_set and market not in valid_set:
-            return []
+            return [], "UNAVAILABLE"
 
         cache_key = (market, "1d", count)
         request_day = int(time.time() // _SECONDS_PER_UTC_DAY)
@@ -631,7 +642,7 @@ class UpbitAPI:
             with self._shared_candle_cache_lock:
                 cached = read_cached()
                 if cached:
-                    return cached
+                    return cached, "REUSED"
                 self._shared_runtime_metrics["candle_cache_misses"] += 1
                 wait_event = self._shared_candle_inflight.get(inflight_key)
                 if wait_event is None:
@@ -644,7 +655,8 @@ class UpbitAPI:
             if not cache_owner:
                 wait_event.wait(timeout=12.0)
                 with self._shared_candle_cache_lock:
-                    return read_cached()
+                    cached = read_cached()
+                    return (cached, "REUSED") if cached else ([], "UNAVAILABLE")
 
         params: dict[str, Any] = {"market": market, "count": min(200, max(1, int(count)))}
         if to:
@@ -657,13 +669,14 @@ class UpbitAPI:
                         received_at = time.time()
                         # 전환 전 요청의 늦은 응답이 새 일봉 캐시나 현재 판단에 쓰이지 않게 한다.
                         if received_at // _SECONDS_PER_UTC_DAY != request_day:
-                            return []
+                            return [], "UNAVAILABLE"
                         self._candle_cache[cache_key] = (received_at, list(data))
-                return data
-            return []
+                    return data, "REFRESHED"
+                return data, "BYPASSED"
+            return [], "UNAVAILABLE"
         except Exception as exc:
             logger.debug("일봉 조회 실패(%s): %s", market, exc)
-            return []
+            return [], "UNAVAILABLE"
         finally:
             if cache_owner and wait_event is not None:
                 with self._shared_candle_cache_lock:

@@ -270,7 +270,28 @@ class TradingRuntimePrefixTests(unittest.TestCase):
             btc_crash_label="비트코인 급락 위험 감지",
         )
         engine = self._build_engine(profile)
-        prefix = engine.run_cycle_prefix()
+        macro = {
+            "macro_regime": "MACRO_BULL",
+            "allow_trend_swing": True,
+            "btc_1d_candle_start": "2026-12-21T09:00:00+09:00",
+            "btc_1d_candle_end": "2026-12-22T09:00:00+09:00",
+            "btc_close": 110_000_000.0,
+            "ema100": 100_000_000.0,
+            "btc_1d_cache_status": "REFRESHED",
+        }
+        with (
+            patch.object(engine.context.orchestrator, "classify_macro_trend_regime", return_value=macro),
+            self.assertLogs(engine.context.logger, level="INFO") as audit_log,
+        ):
+            prefix = engine.run_cycle_prefix()
+
+        self.assertIn(
+            "[거시 레짐 감사] 거래소=upbit 레짐=MACRO_BULL "
+            "btc_1d_candle_start=2026-12-21T09:00:00+09:00 "
+            "btc_1d_candle_end=2026-12-22T09:00:00+09:00 "
+            "btc_1d_close=110000000.0 btc_1d_ema100=100000000.0 btc_1d_cache_status=REFRESHED",
+            "\n".join(audit_log.output),
+        )
 
         self.assertEqual(prefix.exchange.key, "upbit")
         self.assertEqual(prefix.target_markets, ["KRW-BTC", "KRW-XRP"])
