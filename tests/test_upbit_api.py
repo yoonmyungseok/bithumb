@@ -4,6 +4,7 @@ import sys
 import threading
 import unittest
 import urllib.parse
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import jwt
@@ -178,6 +179,39 @@ class UpbitAPITests(unittest.TestCase):
 
             self.api.get_candles(unit=5, count=30, market="KRW-BTC", force_refresh=True)
             self.assertEqual(mock_request.call_count, 2)
+
+    def test_daily_request_from_before_rollover_cannot_overwrite_new_cache(self):
+        self.api._valid_markets_cache = {"KRW-BTC"}
+        rollover = datetime(2026, 12, 23, tzinfo=timezone.utc).timestamp()
+        old_candles = [{"trade_price": 100.0}]
+        new_candles = [{"trade_price": 110.0}]
+        started = threading.Event()
+        release = threading.Event()
+        old_result = []
+
+        def fetch(*args, **kwargs):
+            if not started.is_set():
+                started.set()
+                release.wait(timeout=2)
+                return old_candles
+            return new_candles
+
+        with patch("upbit_api.time") as clock, patch.object(self.api, "_request", side_effect=fetch) as request:
+            clock.time.return_value = rollover - 1
+            worker = threading.Thread(target=lambda: old_result.append(self.api.get_daily_candles()))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(timeout=1))
+                clock.time.return_value = rollover
+                self.assertEqual(self.api.get_daily_candles(), new_candles)
+            finally:
+                release.set()
+                worker.join(timeout=2)
+
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(old_result, [[]])
+            self.assertEqual(self.api.get_daily_candles(), new_candles)
+            self.assertEqual(request.call_count, 2)
 
     def test_get_candles_reuses_cache_and_force_refresh_bypasses(self):
         # 4시간봉(unit=240) 등 긴 주기의 캔들은 캐시되어 429를 방지한다.

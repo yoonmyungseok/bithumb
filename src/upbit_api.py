@@ -36,6 +36,10 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+# 업비트 일봉 경계는 UTC 자정(09:00 KST)이므로 시스템 시간대와 무관하게 계산한다.
+_SECONDS_PER_UTC_DAY = 86_400
+_DAILY_CANDLE_CACHE_TTL = 3_600.0
+
 # 수동 매매 전용 관리 제외 종목 (기본값: KRW-HOLO, HOLO)
 DEFAULT_UPBIT_EXCLUDED: set[str] = {"KRW-HOLO", "HOLO"}
 
@@ -59,10 +63,10 @@ class UpbitAPI:
     _shared_rate_limit_next_at: dict[str, float] = {}
     _shared_rate_limit_blocked_until: dict[str, float] = {}
     _shared_rate_limit_remaining: dict[str, int] = {}
-    # 60분봉/240분봉은 계정 정보와 무관한 공개 데이터이므로 프로세스 내부에서만 안전하게 재사용한다.
+    # 캔들은 계정 정보와 무관한 공개 데이터이므로 프로세스 내부에서 재사용한다.
     _shared_candle_cache_lock = threading.RLock()
-    _shared_candle_cache: dict[tuple[str, int, int], tuple[float, list[dict[str, Any]]]] = {}
-    _shared_candle_inflight: dict[tuple[str, int, int], threading.Event] = {}
+    _shared_candle_cache: dict[tuple[str, int | str, int], tuple[float, list[dict[str, Any]]]] = {}
+    _shared_candle_inflight: dict[tuple[str, int, int] | tuple[str, str, int, int], threading.Event] = {}
     _shared_runtime_metrics: dict[str, float] = {
         "rate_limit_wait_seconds": 0.0,
         "rate_limit_wait_count": 0.0,
@@ -595,7 +599,7 @@ class UpbitAPI:
     ) -> list[dict[str, Any]]:
         """
         일봉(/v1/candles/days) 데이터 조회 (최신순 정렬 반환, BTC 1D EMA100 거시 레짐 판정용).
-        - 캐시 키를 분봉과 분리((market, "1d", count))하고 TTL 3,600초를 적용해 공개 API 호출을 최소화한다.
+        - 캐시는 최대 3,600초 동안 같은 일봉 구간(09:00 KST 경계)에서 재사용한다.
         - 조회 실패 시 빈 리스트를 반환해 호출부가 Fail-Closed로 처리하도록 보장한다.
         """
         valid_set = self._get_valid_markets_set()
@@ -603,22 +607,36 @@ class UpbitAPI:
             return []
 
         cache_key = (market, "1d", count)
-        ttl = 3600.0
-        cache_owner = False
+        request_day = int(time.time() // _SECONDS_PER_UTC_DAY)
+        inflight_key = (*cache_key, request_day)
         wait_event: threading.Event | None = None
+
+        def read_cached() -> list[dict[str, Any]]:
+            # 캐시 잠금 안에서만 호출하며 대기를 마친 뒤에도 현재 일봉 경계로 재검증한다.
+            cached = self._candle_cache.get(cache_key)
+            if cached:
+                ts, data = cached
+                now = time.time()
+                if (
+                    ts // _SECONDS_PER_UTC_DAY == now // _SECONDS_PER_UTC_DAY
+                    and 0 <= now - ts < _DAILY_CANDLE_CACHE_TTL
+                    and data
+                ):
+                    self._shared_runtime_metrics["candle_cache_hits"] += 1
+                    return list(data)
+            return []
+
+        cache_owner = False
         if not to and not force_refresh:
             with self._shared_candle_cache_lock:
-                cached = self._candle_cache.get(cache_key)
+                cached = read_cached()
                 if cached:
-                    ts, data = cached
-                    if (time.time() - ts) < ttl and data:
-                        self._shared_runtime_metrics["candle_cache_hits"] += 1
-                        return list(data)
+                    return cached
                 self._shared_runtime_metrics["candle_cache_misses"] += 1
-                wait_event = self._shared_candle_inflight.get(cache_key)
+                wait_event = self._shared_candle_inflight.get(inflight_key)
                 if wait_event is None:
                     wait_event = threading.Event()
-                    self._shared_candle_inflight[cache_key] = wait_event
+                    self._shared_candle_inflight[inflight_key] = wait_event
                     cache_owner = True
                 else:
                     self._shared_runtime_metrics["candle_coalesced_waits"] += 1
@@ -626,13 +644,7 @@ class UpbitAPI:
             if not cache_owner:
                 wait_event.wait(timeout=12.0)
                 with self._shared_candle_cache_lock:
-                    cached = self._candle_cache.get(cache_key)
-                    if cached:
-                        ts, data = cached
-                        if (time.time() - ts) < ttl and data:
-                            self._shared_runtime_metrics["candle_cache_hits"] += 1
-                            return list(data)
-                return []
+                    return read_cached()
 
         params: dict[str, Any] = {"market": market, "count": min(200, max(1, int(count)))}
         if to:
@@ -642,7 +654,11 @@ class UpbitAPI:
             if isinstance(data, list) and data:
                 if not to:
                     with self._shared_candle_cache_lock:
-                        self._candle_cache[cache_key] = (time.time(), list(data))
+                        received_at = time.time()
+                        # 전환 전 요청의 늦은 응답이 새 일봉 캐시나 현재 판단에 쓰이지 않게 한다.
+                        if received_at // _SECONDS_PER_UTC_DAY != request_day:
+                            return []
+                        self._candle_cache[cache_key] = (received_at, list(data))
                 return data
             return []
         except Exception as exc:
@@ -651,7 +667,7 @@ class UpbitAPI:
         finally:
             if cache_owner and wait_event is not None:
                 with self._shared_candle_cache_lock:
-                    self._shared_candle_inflight.pop(cache_key, None)
+                    self._shared_candle_inflight.pop(inflight_key, None)
                     wait_event.set()
 
     def get_orderbooks(self, markets: list[str]) -> list[dict[str, Any]]:

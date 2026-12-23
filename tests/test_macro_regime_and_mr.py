@@ -305,6 +305,46 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
         self.assertEqual(macro["macro_regime"], "MACRO_UNKNOWN")
         self.assertFalse(macro["allow_trend_swing"])
 
+    def test_macro_regime_refreshes_daily_candles_at_0900_kst(self):
+        UpbitAPI.reset_shared_runtime_state_for_test()
+        self.addCleanup(UpbitAPI.reset_shared_runtime_state_for_test)
+        api = UpbitAPI()
+        adapter = ExchangeAdapter(api, ExchangeProfile("upbit", "업비트", self.temp_dir, 5001))
+        orchestrator = TradingOrchestrator(logger=MagicMock())
+        rollover = datetime(2026, 12, 23, tzinfo=timezone.utc).timestamp()
+        before = _make_daily_candles([10_200.0] + [10_000.0] * 119)
+        after = [{
+            **before[0],
+            "candle_date_time_utc": "2026-12-23T00:00:00",
+            "trade_price": 5_000.0,
+        }, *before[:-1]]
+
+        with (
+            patch("upbit_api.time") as clock,
+            patch.object(api, "_get_valid_markets_set", return_value={"KRW-BTC"}),
+            patch.object(api, "_request", side_effect=[before, [], after]) as request,
+        ):
+            clock.time.return_value = rollover - 60
+            previous = orchestrator.classify_macro_trend_regime(adapter)
+            self.assertEqual(previous["btc_close"], 10_000.0)
+            self.assertEqual(previous["ema100"], 10_000.0)
+            clock.time.return_value = rollover - 1
+            self.assertEqual(orchestrator.classify_macro_trend_regime(adapter), previous)
+            self.assertEqual(request.call_count, 1)
+
+            clock.time.return_value = rollover
+            unavailable = orchestrator.classify_macro_trend_regime(adapter)
+            self.assertEqual(unavailable["macro_regime"], "MACRO_UNKNOWN")
+            self.assertFalse(unavailable["allow_trend_swing"])
+            self.assertEqual(request.call_count, 2)
+
+            clock.time.return_value = rollover + 1
+            current = orchestrator.classify_macro_trend_regime(adapter)
+            self.assertEqual(current["btc_close"], 10_200.0)
+            self.assertEqual(current["ema100"], 10_003.96)
+            self.assertEqual(orchestrator.classify_macro_trend_regime(adapter), current)
+            self.assertEqual(request.call_count, 3)
+
         # Wilder RSI 범위 Sanity Check (최신순: index 0 = 최저 -> 연속 하락)
         self.assertLess(calculate_rsi_wilder([float(70 + i) for i in range(30)], 14), 20.0)
 
