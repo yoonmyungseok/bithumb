@@ -750,10 +750,11 @@ class StrategyPolicy:
         if not recent_lows:
             return False, {}
 
-        trough = min(recent_lows)
-        # 저점 갱신 저장
-        if trough < recorded_trough or recorded_trough <= 0:
-            entry["trough_price"] = trough
+        with cls._MACRO_SHOCK_LOCK:
+            trough = min(recent_lows)
+            # 저점 갱신 저장
+            if trough < recorded_trough or recorded_trough <= 0:
+                entry["trough_price"] = trough
 
         rebound_ratio = (cur_p - trough) / trough if trough > 0 else 0.0
 
@@ -946,7 +947,7 @@ class StrategyPolicy:
 
     # 5. 거시 시장 리스크 및 거래소 비용
     BTC_CRASH_THRESHOLD_PCT: float = 0.015  # BTC 15분 -1.5% 급락 시 차단
-    FEE_RATE: float = 0.0004             # 편도 수수료 0.04%
+    FEE_RATE: float = 0.0005             # 편도 수수료 0.05% (업비트 KRW 마켓 표준)
     SLIPPAGE_RATE: float = 0.001         # 편도 슬리피지 0.10%
     MIN_ORDER_KRW: float = 5000.0        # 최소 주문금액
     MAX_DAILY_LOSS_PCT: float = 0.05     # 일일 손실 한도 5%
@@ -1567,10 +1568,14 @@ def evaluate_shakeout_sweep_setup(
     return passed, reason, low_0, details
 
 
-def get_time_stop_bars_5m(btc_regime: str = "NORMAL", is_night: bool | None = None) -> tuple[int, int]:
+def get_time_stop_bars_5m(
+    btc_regime: str = "NORMAL",
+    is_night: bool | None = None,
+    eval_dt: datetime | None = None,
+) -> tuple[int, int]:
     """백테스트용 레짐·심야별 타임스탑 봉 수 (profit_bars, max_hold_bars) 반환."""
     regime_upper = str(btc_regime or "NORMAL").upper()
-    night_active = is_night if is_night is not None else is_night_session()
+    night_active = is_night if is_night is not None else is_night_session(eval_dt)
 
     if night_active:
         profit_bars = max(1, int(StrategyPolicy.NIGHT_TIME_STOP_SECONDS / 300))
@@ -3061,6 +3066,7 @@ def entry_signal(
     relative_strength: float = 0.0,
     candles_4h: list[dict[str, Any]] | None = None,
     btc_candles_4h: list[dict[str, Any]] | None = None,
+    eval_dt: datetime | None = None,
 ) -> dict[str, Any]:
     """
     결정론적 퀀트 진입 신호 생성기 (Deterministic Entry Engine)
@@ -3094,8 +3100,8 @@ def entry_signal(
     if regime_upper in ("CRASH", "BEAR_VOLATILE"):
         return {"allow_buy": False, "reason": f"BTC 시장 레짐 경보 ({btc_regime})"}
 
-    # 한 번 확정한 심야 상태를 점수 계산과 최종 주문 게이트에 함께 전달한다.
-    night_active = is_night if is_night is not None else is_night_session()
+    # 한 번 확정한 심야 상태를 점수 계산과 최종 주문 게이트에 함께 전달한다 (백테스트는 eval_dt로 벽시계 의존 차단).
+    night_active = is_night if is_night is not None else is_night_session(eval_dt)
     normalized_entry_type_pre = (entry_type or "CONFIRMED").upper()
     use_swing_mtf_alpha = (
         normalized_entry_type_pre == "SWING"
@@ -3312,7 +3318,7 @@ def entry_signal(
         average_volume = (sum(previous_volumes) / len(previous_volumes)) if previous_volumes else 0.0
         current_volume = float(candles[0].get("candle_acc_trade_volume", 0.0) or 0.0)
         current_open = float(candles[0].get("opening_price", current) or current)
-        is_weekend = is_weekend_session()
+        is_weekend = is_weekend_session(eval_dt)
         vol_ratio_required = (
             StrategyPolicy.WEEKEND_VOLUME_RATIO_MIN
             if is_weekend
@@ -3407,7 +3413,7 @@ def entry_signal(
         swing_not_dumping = current >= (open_0 * 0.992)
         swing_rs_ok = True
         swing_entry_style = "PULLBACK_SUPPORT"
-        us_session_active = is_us_volatility_session()
+        us_session_active = is_us_volatility_session(eval_dt)
         adaptive_session_active = (
             us_session_active and StrategyPolicy.is_swing_adaptive_session_filter_enabled(exchange)
         )

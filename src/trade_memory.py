@@ -383,8 +383,9 @@ class TradeMemoryManager:
         with self._lock:
             self._load_memory()
             positions: dict[str, dict[str, Any]] = {}
-            for t in self.trades:
-                pos_id = t.get("position_id") or t.get("market") or "unknown"
+            for idx, t in enumerate(self.trades):
+                # position_id 누락 시 market만으로 병합하면 과거 모든 거래가 1개 포지션으로 왜곡되므로 개별 건으로 격리한다.
+                pos_id = t.get("position_id") or t.get("trade_id") or f"{t.get('market') or 'unknown'}:{t.get('exit_time') or t.get('timestamp') or idx}"
                 if pos_id not in positions:
                     positions[pos_id] = {
                         "market": t.get("market"),

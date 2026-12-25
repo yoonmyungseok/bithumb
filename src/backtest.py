@@ -188,6 +188,7 @@ class QuantBacktester:
 
         in_position = False
         entry_price = 0.0
+        unit_cost = 0.0
         position_vol = 0.0
         partial_tp_done = False
         peak_price = 0.0
@@ -270,6 +271,7 @@ class QuantBacktester:
 
                         if trade_budget >= StrategyPolicy.MIN_ORDER_KRW:
                             position_vol = (trade_budget * (1.0 - self.fee_rate)) / entry_price
+                            unit_cost = trade_budget / position_vol
                             capital -= trade_budget
                             in_position = True
                             partial_tp_done = False
@@ -306,7 +308,7 @@ class QuantBacktester:
                     exit_p = min(open_price, active_stop) * (1.0 - self.slippage_rate)
                     loss_pct = ((exit_p - entry_price) / entry_price) * 100.0
                     proceeds = position_vol * exit_p * (1.0 - self.fee_rate)
-                    loss_krw = proceeds - (position_vol * entry_price)
+                    loss_krw = proceeds - (position_vol * unit_cost)
                     capital += proceeds
                     in_position = False
                     cooldown_until_idx = i + int(StrategyPolicy.COOLDOWN_STOP_LOSS_SEC / 300.0)  # 30분 쿨다운
@@ -334,7 +336,7 @@ class QuantBacktester:
                     sell_vol = position_vol * StrategyPolicy.PARTIAL_TP_1_RATIO
                     exit_price = active_target * (1.0 - self.slippage_rate)
                     realized_val = sell_vol * exit_price * (1.0 - self.fee_rate)
-                    realized_profit = realized_val - (sell_vol * entry_price)
+                    realized_profit = realized_val - (sell_vol * unit_cost)
                     capital += realized_val
                     position_vol -= sell_vol
                     pnl_pct = ((exit_price - entry_price) / entry_price) * 100.0
@@ -361,7 +363,7 @@ class QuantBacktester:
                         exit_p = trail_stop_price * (1.0 - self.slippage_rate)
                         pnl_pct = ((exit_p - entry_price) / entry_price) * 100.0
                         proceeds = position_vol * exit_p * (1.0 - self.fee_rate)
-                        profit_krw = proceeds - (position_vol * entry_price)
+                        profit_krw = proceeds - (position_vol * unit_cost)
                         capital += proceeds
                         in_position = False
                         cooldown_until_idx = i + int(StrategyPolicy.COOLDOWN_TP_SEC / 300.0)  # 5분 쿨다운
@@ -383,11 +385,20 @@ class QuantBacktester:
                         position_vol = 0.0
                         continue
 
-                # D. 동적 본전 보장 타임스탑 (레짐별 profit/max_hold 봉 수 — StrategyPolicy SSOT)
+                # D. 동적 본전 보장 타임스탑 (SWING 모드는 단타 타임스탑 미적용, eval_dt로 벽시계 의존 제거)
+                cur_eval_dt = None
+                raw_kst = c_candle.get("candle_date_time_kst")
+                if raw_kst:
+                    try:
+                        cur_eval_dt = datetime.fromisoformat(str(raw_kst))
+                        if cur_eval_dt.tzinfo is None:
+                            cur_eval_dt = cur_eval_dt.replace(tzinfo=timezone.utc)
+                    except ValueError:
+                        cur_eval_dt = None
                 be_pct = StrategyPolicy.TIME_STOP_BREAKEVEN_MIN_PNL_PCT * 100.0
                 cur_unrealized_pct = ((cur_price - entry_price) / entry_price) * 100.0
-                profit_stop_bars, max_hold_bars = get_time_stop_bars_5m(curr_btc_regime)
-                should_time_stop = (
+                profit_stop_bars, max_hold_bars = get_time_stop_bars_5m(curr_btc_regime, eval_dt=cur_eval_dt)
+                should_time_stop = (not is_swing_mode) and (
                     (bars_held >= profit_stop_bars and cur_unrealized_pct >= be_pct)
                     or (bars_held >= max_hold_bars)
                 )
@@ -395,7 +406,7 @@ class QuantBacktester:
                     exit_p = cur_price * (1.0 - self.slippage_rate)
                     pnl_pct = ((exit_p - entry_price) / entry_price) * 100.0
                     proceeds = position_vol * exit_p * (1.0 - self.fee_rate)
-                    profit_krw = proceeds - (position_vol * entry_price)
+                    profit_krw = proceeds - (position_vol * unit_cost)
                     capital += proceeds
                     in_position = False
                     cooldown_until_idx = i + int(StrategyPolicy.COOLDOWN_TIME_STOP_SEC / 300.0)
@@ -434,6 +445,13 @@ class QuantBacktester:
                     )
                     if not swing_ok:
                         continue
+                sig_eval_dt = None
+                raw_sig_kst = c_candle.get("candle_date_time_kst")
+                if raw_sig_kst:
+                    try:
+                        sig_eval_dt = datetime.fromisoformat(str(raw_sig_kst))
+                    except ValueError:
+                        sig_eval_dt = None
                 signal = entry_signal(
                     completed_window,
                     candles_1h=candles_1h_synth,
@@ -443,6 +461,7 @@ class QuantBacktester:
                     entry_type=normalized_entry_type,
                     candles_4h=candles_4h_synth,
                     btc_candles_4h=btc_4h_synth,
+                    eval_dt=sig_eval_dt,
                 )
                 if signal["allow_buy"]:
                     # 익봉 시가에 진입하기 위해 예약
@@ -891,7 +910,7 @@ class QuantBacktester:
 
             # 시가 매수에는 같은 봉에서 나중에 발생한 매도 대금을 쓸 수 없다.
             # 1. 예약된 익봉 시가 진입 처리 (공유 현금 + 최대 포지션 수 제한)
-            if pending_entries:
+            if pending_entries and curr_btc_regime != "CRASH":
                 for cand in sorted(pending_entries, key=lambda x: (-x.get("score", 0.0), x["market"])):
                     if len(positions) >= max_positions or cash < StrategyPolicy.MIN_ORDER_KRW:
                         break
@@ -1197,6 +1216,13 @@ class QuantBacktester:
                         allowed, _ = evaluate_swing_trend_entry(four_hour, float(s_candles[i].get("trade_price", 0.0)), candles_1h=candles_1h_synth, require_1h=True)
                         if not allowed:
                             continue
+                    sig_eval_dt = None
+                    raw_sig_kst = s_candles[i].get("candle_date_time_kst")
+                    if raw_sig_kst:
+                        try:
+                            sig_eval_dt = datetime.fromisoformat(str(raw_sig_kst))
+                        except ValueError:
+                            sig_eval_dt = None
                     sig = entry_signal(
                         completed_window,
                         candles_1h=candles_1h_synth,
@@ -1206,6 +1232,7 @@ class QuantBacktester:
                         entry_type="SWING" if is_swing_mode else "CONFIRMED",
                         candles_4h=four_hour,
                         btc_candles_4h=btc_four_hour,
+                        eval_dt=sig_eval_dt,
                     )
                     if sig.get("allow_buy"):
                         next_candidates.append({

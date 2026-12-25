@@ -53,7 +53,7 @@ def kst_datetime_from_ts(ts: float) -> str:
 
 def load_order_journal_orders(journal_path: str) -> tuple[list[dict[str, Any]], str]:
     """order_journal.json을 읽기 전용으로 로드한다. 파일이 없으면 빈 목록."""
-    data = load_json_with_backup_recovery(journal_path, default=[])
+    data = load_json_with_backup_recovery(journal_path, default=[], allow_repair=False)
     exchange_scope = ""
     if isinstance(data, dict):
         exchange_scope = str(data.get("exchange_scope", "")).lower()
@@ -69,7 +69,7 @@ def load_order_journal_orders(journal_path: str) -> tuple[list[dict[str, Any]], 
 
 def load_daily_stats_snapshot(stats_path: str) -> dict[str, Any]:
     """daily_stats.json을 읽기 전용으로 로드한다."""
-    data = load_json_with_backup_recovery(stats_path, default={})
+    data = load_json_with_backup_recovery(stats_path, default={}, allow_repair=False)
     return dict(data) if isinstance(data, dict) else {}
 
 
@@ -848,11 +848,11 @@ def get_24h_quant_summary(
         )
         trades = [dict(r) for r in cur.fetchall()]
 
-        # 시작 자산 조회
+        # 시작 자산 조회 (하드코딩 1,200,000원 폴백을 제거해 미확보 시 None으로 명시)
         date_part = start_str.split()[0]
         cur.execute("SELECT start_equity FROM daily_stats WHERE date = ?", (date_part,))
         row_eq = cur.fetchone()
-        start_equity = float(row_eq[0]) if (row_eq and row_eq[0]) else 1200000.0
+        start_equity = float(row_eq[0]) if (row_eq and row_eq[0] and float(row_eq[0]) > 0) else None
 
         conn.close()
 
@@ -862,10 +862,11 @@ def get_24h_quant_summary(
 
         win_trades = [t for t in trades if (t.get("pnl_krw") or 0.0) > 0.0]
         loss_trades = [t for t in trades if (t.get("pnl_krw") or 0.0) < 0.0]
+        even_trades = [t for t in trades if (t.get("pnl_krw") or 0.0) == 0.0]
 
         total_pnl = sum(float(t.get("pnl_krw") or 0.0) for t in trades)
         win_rate = (len(win_trades) / len(trades) * 100.0) if trades else 0.0
-        pnl_pct_equity = (total_pnl / start_equity * 100.0) if start_equity > 0 else 0.0
+        pnl_pct_equity = (total_pnl / start_equity * 100.0) if (start_equity and start_equity > 0) else None
 
         # MDD 계산
         cum_pnl = 0.0
@@ -878,7 +879,7 @@ def get_24h_quant_summary(
             dd = peak_pnl - cum_pnl
             if dd > max_dd_krw:
                 max_dd_krw = dd
-        mdd_pct = (max_dd_krw / start_equity * 100.0) if start_equity > 0 else 0.0
+        mdd_pct = (max_dd_krw / start_equity * 100.0) if (start_equity and start_equity > 0) else None
 
         # 수수료 및 수수료 잠식 분석
         total_fee = 0.0
@@ -921,14 +922,15 @@ def get_24h_quant_summary(
             "total_trades": len(trades),
             "win_trades": len(win_trades),
             "loss_trades": len(loss_trades),
+            "even_trades": len(even_trades),
             "win_rate_pct": round(win_rate, 1),
             "realized_pnl_krw": round(total_pnl, 1),
-            "pnl_pct": round(pnl_pct_equity, 2),
+            "pnl_pct": round(pnl_pct_equity, 2) if pnl_pct_equity is not None else None,
             "total_fee_krw": round(total_fee, 1),
             "fee_erosion_pct": fee_erosion_pct,
             "fee_erosion_warning": fee_erosion_warning,
             "fee_eroded_markets": fee_eroded_mkts,
-            "mdd_pct": round(mdd_pct, 2),
+            "mdd_pct": round(mdd_pct, 2) if mdd_pct is not None else None,
             "mdd_krw": round(max_dd_krw, 1),
             "whipsaw_count": len(whipsaw_mkts),
             "whipsaw_markets": whipsaw_mkts,
@@ -957,13 +959,15 @@ def format_24h_quant_telegram_block(summary: dict[str, Any]) -> str:
 
     pnl_sign = "+" if pnl > 0 else ""
     pnl_color = "🟢" if pnl > 0 else ("🔴" if pnl < 0 else "⚪")
+    pct_str = f"{pct:+.2f}%" if pct is not None else "기준 자산 미확보"
+    mdd_str = f"{mdd:.2f}%" if mdd is not None else "기준 자산 미확보"
 
     lines = [
         "\n📊 <b>[직전 24시간 롤링 퀀트 성과 결산]</b>",
-        f"• <b>실현 손익:</b> {pnl_color} <b>{pnl_sign}{pnl:,.0f} KRW</b> ({pct:+.2f}%)",
+        f"• <b>실현 손익:</b> {pnl_color} <b>{pnl_sign}{pnl:,.0f} KRW</b> ({pct_str})",
         f"• <b>체결 전적:</b> {total}전 {wins}승 {losses}패 (승률 <b>{wr:.1f}%</b>)",
         f"• <b>차감 수수료:</b> {fee:,.0f} KRW (잠식률: {erosion:.1f}%)",
-        f"• <b>최대 낙폭(MDD):</b> {mdd:.2f}%",
+        f"• <b>최대 낙폭(MDD):</b> {mdd_str}",
     ]
 
     # 경고 섹션

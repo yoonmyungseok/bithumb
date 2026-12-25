@@ -16,8 +16,11 @@ CONFIG_TO_POLICY_MAP: dict[str, str] = {
     "TRAILING_STOP_PCT": "TRAILING_DROP_PCT",
     "MAX_ALT_ALLOC_PCT": "MAX_ALT_ALLOC_PCT",
     "MIN_ALT_ALLOC_PCT": "MIN_ALT_ALLOC_PCT",
-    "MAX_TOTAL_EXPOSURE_PCT": "MAX_EXPOSURE_NORMAL",
+    "MAX_TOTAL_EXPOSURE_PCT": "REGIME_MAX_EXPOSURE.NORMAL",
 }
+
+# 전역 StrategyPolicy 임시 오버라이드는 단일 락으로 직렬화해 동시 변이 오염을 방지한다.
+_GLOBAL_POLICY_OVERRIDE_LOCK = threading.Lock()
 
 
 class BacktestRunner:
@@ -55,6 +58,24 @@ class BacktestRunner:
             return previous
         for cfg_key, val in params.items():
             policy_attr = CONFIG_TO_POLICY_MAP.get(str(cfg_key), str(cfg_key))
+            # dict 중첩 키 지원 (예: REGIME_MAX_EXPOSURE.NORMAL)
+            if "." in policy_attr:
+                parent_attr, dict_key = policy_attr.split(".", 1)
+                if not hasattr(StrategyPolicy, parent_attr):
+                    continue
+                orig_map = getattr(StrategyPolicy, parent_attr)
+                if not isinstance(orig_map, dict):
+                    continue
+                try:
+                    cast_val = float(val)
+                except (TypeError, ValueError):
+                    continue
+                if parent_attr not in previous:
+                    previous[parent_attr] = dict(orig_map)
+                new_map = dict(orig_map)
+                new_map[dict_key] = cast_val
+                setattr(StrategyPolicy, parent_attr, new_map)
+                continue
             if not hasattr(StrategyPolicy, policy_attr):
                 continue
             orig = getattr(StrategyPolicy, policy_attr)
@@ -187,7 +208,9 @@ class BacktestRunner:
                 fee_rate=fee_rate,
                 api_client=api_client,
             )
-            candle_count = min(2000, max(120, days * 288))
+            # SWING 모드는 4H 확정봉 20개 워밍업(약 1,008봉)을 확보하기 위해 조회 봉 수를 가산한다.
+            warmup_bars = 1008 if entry_type == "SWING" else 0
+            candle_count = min(3000, max(120, days * 288 + warmup_bars))
             btc_candles = backtester.fetch_candles_paged("KRW-BTC", unit=5, total_count=candle_count)
             market_candles: dict[str, list[dict[str, Any]]] = {}
             for m in markets:
@@ -221,19 +244,21 @@ class BacktestRunner:
                 raise RuntimeError("시뮬레이션에 필요한 과거 캔들 데이터를 조회하지 못했습니다.")
 
             self._update_job(job_id, progress=45, message="현재 설정 기준 시뮬레이션 실행 중...")
-            prev_base = self._apply_policy_overrides(current_params)
-            try:
-                base_raw = backtester.run_portfolio_backtest(market_candles=market_candles, unit=5, btc_candles=btc_candles, entry_type=entry_type)
-            finally:
-                self._restore_policy_overrides(prev_base)
+            with _GLOBAL_POLICY_OVERRIDE_LOCK:
+                prev_base = self._apply_policy_overrides(current_params)
+                try:
+                    base_raw = backtester.run_portfolio_backtest(market_candles=market_candles, unit=5, btc_candles=btc_candles, entry_type=entry_type)
+                finally:
+                    self._restore_policy_overrides(prev_base)
             baseline = self._summarize_result(base_raw)
 
             self._update_job(job_id, progress=75, message="변경안 기준 시뮬레이션 실행 중...")
-            prev_cand = self._apply_policy_overrides(candidate_params)
-            try:
-                cand_raw = backtester.run_portfolio_backtest(market_candles=market_candles, unit=5, btc_candles=btc_candles, entry_type=entry_type)
-            finally:
-                self._restore_policy_overrides(prev_cand)
+            with _GLOBAL_POLICY_OVERRIDE_LOCK:
+                prev_cand = self._apply_policy_overrides(candidate_params)
+                try:
+                    cand_raw = backtester.run_portfolio_backtest(market_candles=market_candles, unit=5, btc_candles=btc_candles, entry_type=entry_type)
+                finally:
+                    self._restore_policy_overrides(prev_cand)
             candidate = self._summarize_result(cand_raw)
 
             delta = {
