@@ -85,13 +85,13 @@ class TestMacroShockAndAIGuards(unittest.TestCase):
         self.assertFalse(is_bithumb_shock)
 
     def test_ai_direct_entry_blocks_over_8_pct_gain(self):
-        """당일 +8.0% 초과 급등 종목은 AI 단독 자율 승인을 차단 (SOON 휩소 방지)"""
-        # 85점 높은 알파 점수여도 당일 변동률 +11.89%이면 차단
+        """현행 당일 상승률 캡(AI_DIRECT_ENTRY_MAX_24H_GAIN_PCT=+20%) 초과 급등 종목은 AI 단독 자율 승인을 차단"""
+        # 85점 높은 알파 점수여도 당일 변동률 +25%이면 차단
         eligible = is_ai_direct_entry_eligible(
             alpha_score=85,
             btc_regime="BULL_TREND",
             is_night=False,
-            change_rate_24h=0.1189,  # +11.89%
+            change_rate_24h=0.25,
         )
         self.assertFalse(eligible)
 

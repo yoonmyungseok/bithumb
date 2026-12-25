@@ -34,8 +34,13 @@ class MomentumEntryEnhancementTests(unittest.TestCase):
 
     def test_momentum_breakout_allows_higher_rsi_up_to_78(self):
         """기존 72 상한에서 차단되던 RSI 75 모멘텀 돌파 후보가 완화된 78 상한으로 정상 승인된다."""
-        approved_alpha = {"total_score": 75, "allow_buy": True, "factor_breakdown": {}}
-        with patch("strategy_engine.calculate_composite_alpha_score", return_value=approved_alpha), \
+        approved_alpha = {
+            "total_score": 75,
+            "allow_buy": True,
+            "factor_breakdown": {"macd_slope": 0.05, "macd_is_accelerating": True},
+        }
+        with patch("strategy_engine.is_weekend_session", return_value=False), \
+             patch("strategy_engine.calculate_composite_alpha_score", return_value=approved_alpha), \
              patch("strategy_engine.calculate_rsi", return_value=75.0), \
              patch("strategy_engine.calculate_bollinger_bands", return_value={"middle": 100.0, "upper": 105.0, "lower": 95.0, "pct_b": 0.70, "width_pct": 0.1}):
             res = entry_signal(
@@ -57,8 +62,13 @@ class MomentumEntryEnhancementTests(unittest.TestCase):
             "low_price": 100.5,
             "candle_acc_trade_volume": 1500.0,
         }
-        approved_alpha = {"total_score": 75, "allow_buy": True, "factor_breakdown": {}}
-        with patch("strategy_engine.calculate_composite_alpha_score", return_value=approved_alpha), \
+        approved_alpha = {
+            "total_score": 75,
+            "allow_buy": True,
+            "factor_breakdown": {"macd_slope": 0.05, "macd_is_accelerating": True},
+        }
+        with patch("strategy_engine.is_weekend_session", return_value=False), \
+             patch("strategy_engine.calculate_composite_alpha_score", return_value=approved_alpha), \
              patch("strategy_engine.calculate_rsi", return_value=68.0), \
              patch("strategy_engine.calculate_bollinger_bands", return_value={"middle": 100.0, "upper": 105.0, "lower": 95.0, "pct_b": 0.85, "width_pct": 0.1}):
             res = entry_signal(
@@ -75,7 +85,11 @@ class MomentumEntryEnhancementTests(unittest.TestCase):
         candles_1h_dip = list(self.candles_1h)
         candles_1h_dip[0] = {"trade_price": 98.5, "high_price": 100.0, "low_price": 97.0, "opening_price": 99.0}
 
-        approved_alpha = {"total_score": 75, "allow_buy": True, "factor_breakdown": {}}
+        approved_alpha = {
+            "total_score": 75,
+            "allow_buy": True,
+            "factor_breakdown": {"macd_slope": 0.05, "macd_is_accelerating": True},
+        }
         with patch("strategy_engine.calculate_composite_alpha_score", return_value=approved_alpha), \
              patch("strategy_engine.calculate_rsi", return_value=58.0), \
              patch("strategy_engine.calculate_bollinger_bands", return_value={"middle": 100.0, "upper": 105.0, "lower": 95.0, "pct_b": 0.55, "width_pct": 0.1}), \

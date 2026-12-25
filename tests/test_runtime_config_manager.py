@@ -192,6 +192,8 @@ class TestBotControllerRuntimeConfig(unittest.TestCase):
             max_swing_positions=1,
             max_new_listing_positions=1,
         )
+        from strategy_engine import StrategyPolicy
+        self._orig_max_alt_alloc_pct = StrategyPolicy.MAX_ALT_ALLOC_PCT
         self.controller = BotController(
             exchange_factory=MagicMock(),
             order_executor=MagicMock(),
@@ -208,7 +210,7 @@ class TestBotControllerRuntimeConfig(unittest.TestCase):
 
     def tearDown(self):
         from strategy_engine import StrategyPolicy
-        StrategyPolicy.MAX_ALT_ALLOC_PCT = 0.15
+        StrategyPolicy.MAX_ALT_ALLOC_PCT = self._orig_max_alt_alloc_pct
 
     def test_get_runtime_config_reflects_live_objects(self):
         res = self.controller.get_runtime_config()
@@ -278,17 +280,17 @@ class TestRuntimePortfolioTiers(unittest.TestCase):
         self.assertEqual(top, 12)
 
     def test_screener_creation_reads_live_env(self):
-        """환경 변수 MOMENTUM_BREAKOUT_ENABLED 런타임 변경 시 스크리너에 즉시 반영되는지 검증"""
-        import main
+        """환경 변수 MOMENTUM_BREAKOUT_ENABLED 런타임 변경 시 업비트 스크리너에 즉시 반영되는지 검증"""
+        import main_upbit
         from exchange_adapter import ExchangeAdapter
 
         mock_exchange = MagicMock(spec=ExchangeAdapter)
         os.environ["MOMENTUM_BREAKOUT_ENABLED"] = "false"
-        screener1 = main._create_bithumb_screener(mock_exchange)
+        screener1 = main_upbit._create_upbit_screener(mock_exchange)
         self.assertFalse(screener1.enable_early_breakout)
 
         os.environ["MOMENTUM_BREAKOUT_ENABLED"] = "true"
-        screener2 = main._create_bithumb_screener(mock_exchange)
+        screener2 = main_upbit._create_upbit_screener(mock_exchange)
         self.assertTrue(screener2.enable_early_breakout)
 
 

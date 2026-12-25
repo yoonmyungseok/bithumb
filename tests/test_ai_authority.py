@@ -20,10 +20,20 @@ class AIAuthorityTests(unittest.TestCase):
     """
 
     def setUp(self):
+        self._swing_only_patcher = patch.object(StrategyPolicy, "SWING_ONLY_MODE", False)
+        self._swing_only_patcher.start()
+        self.addCleanup(self._swing_only_patcher.stop)
         self.mock_exchange = MagicMock()
         self.mock_exchange.min_order_krw = 5000.0
         self.mock_analyzer = MagicMock()
         self.mock_ctx = MagicMock()
+        self.mock_ctx.trailing_tracker.is_new_listing_position.return_value = False
+        self.mock_ctx.trailing_tracker.is_swing_position.return_value = False
+        self.mock_ctx.order_journal.has_active_exit_order.return_value = False
+        self.mock_ctx.order_journal.has_active_bot_position.return_value = True
+        self.mock_ctx.order_journal.orders = [
+            {"market": "KRW-TEST", "side": "bid", "status": "FILLED", "processed_executed_volume": 10.0}
+        ]
         self.mock_ctx.cooldown_manager.check_reentry_allowed.return_value = (True, "재진입 허용")
         self.mock_ctx.order_journal.has_active_exit_order.return_value = False
         self.mock_ctx.trailing_tracker.check_position.return_value = ("NONE", 1000.0, 0.0, 0.0, 0.0)
@@ -274,6 +284,7 @@ class AIAuthorityTests(unittest.TestCase):
         self.mock_ctx.ws_client.get_health_status.return_value = {"is_healthy": True}
         self.mock_ctx.decision_db.has_recovery_entry_since.return_value = False
         with patch("trading_runtime.select_completed_candles", side_effect=lambda c, **kw: c), \
+             patch("strategy_engine.calculate_macd_acceleration", return_value={"slope": 0.05, "momentum_state": "ACCELERATING_BULL", "is_accelerating": True}), \
              patch("trading_runtime.entry_signal", return_value={
                 "allow_buy": True, "reason": "확정봉 돌파 통과", "alpha_score": 69,
                  "entry_price": 1000.0, "target_price": 1040.0, "stop_loss": 980.0,
@@ -288,7 +299,7 @@ class AIAuthorityTests(unittest.TestCase):
         self.mock_analyzer.analyze.return_value = {
             "status": "ACTIVE", "action": "BUY", "entry_price": 1000.0,
             "target_price": 1040.0, "stop_loss": 980.0, "alloc_pct": 0.1,
-            "reason": "[gemini-3.5-flash-lite] 확정봉 추격 조건 확인", "alpha_score": 70,
+            "reason": "[gemini-3.5-flash-lite] 확정봉 추격 조건 확인", "alpha_score": 72,
         }
         inputs = MarketEntryInputs(
             exchange=self.mock_exchange, market="KRW-TEST", korean_name="테스트",
@@ -307,9 +318,23 @@ class AIAuthorityTests(unittest.TestCase):
         self.mock_ctx.ws_client.get_health_status.return_value = {"is_healthy": True}
         self.mock_ctx.decision_db.has_recovery_entry_since.return_value = False
         with patch("trading_runtime.select_completed_candles", side_effect=lambda c, **kw: c), \
+             patch("strategy_engine.is_weekend_session", return_value=False), \
              patch("trading_runtime.entry_signal", return_value={
-                "allow_buy": True, "reason": "확정봉 돌파 통과", "alpha_score": 70,
+                "allow_buy": True, "reason": "확정봉 돌파 통과", "alpha_score": 72,
                  "entry_price": 1000.0, "target_price": 1040.0, "stop_loss": 980.0,
+                 "indicators": {
+                     "macd_slope": 0.05,
+                     "macd_is_accelerating": True,
+                     "macd_momentum_state": "ACCELERATING_BULL",
+                 },
+                 "strategy_snapshot": {
+                     "indicators": {
+                         "macd_slope": 0.05,
+                         "macd_is_accelerating": True,
+                         "macd_momentum_state": "ACCELERATING_BULL",
+                     },
+                     "macd_acceleration": {"slope": 0.05, "momentum_state": "ACCELERATING_BULL", "is_accelerating": True}
+                 },
              }):
             result = self.runtime.process_entry_gating(inputs)
 
@@ -346,6 +371,7 @@ class AIAuthorityTests(unittest.TestCase):
         )
         self.mock_ctx.ws_client.get_health_status.return_value = {"is_healthy": True}
         with patch("trading_runtime.select_completed_candles", side_effect=lambda c, **kw: c), \
+             patch("strategy_engine.calculate_macd_acceleration", return_value={"slope": 0.05, "momentum_state": "ACCELERATING_BULL", "is_accelerating": True}), \
              patch("trading_runtime.entry_signal", return_value={
                  "allow_buy": True, "reason": "확정봉 돌파 통과", "alpha_score": 90,
                  "entry_price": 1000.0, "target_price": 1040.0, "stop_loss": 980.0,
@@ -398,6 +424,7 @@ class AIAuthorityTests(unittest.TestCase):
         self.mock_ctx.decision_db.has_recovery_entry_since.return_value = False
         self.mock_ctx.risk_off_loss_reentry_guard = None
         with patch("trading_runtime.select_completed_candles", side_effect=lambda c, **kw: c), \
+             patch("strategy_engine.calculate_macd_acceleration", return_value={"slope": 0.05, "momentum_state": "ACCELERATING_BULL", "is_accelerating": True}), \
              patch("trading_runtime.entry_signal", return_value={
                  "allow_buy": True, "reason": "확정봉 돌파 통과", "alpha_score": 90,
                  "entry_price": 1000.0, "target_price": 1040.0, "stop_loss": 980.0,
@@ -445,6 +472,11 @@ class AIAuthorityTests(unittest.TestCase):
             analyzer=self.mock_analyzer,
         )
 
+        self.mock_ctx.order_journal.has_active_exit_order.return_value = False
+        self.mock_ctx.order_journal.has_active_bot_position.return_value = True
+        self.mock_ctx.order_journal.orders = [
+            {"market": "KRW-TEST", "side": "bid", "status": "FILLED", "processed_executed_volume": 10.0}
+        ]
         self.mock_ctx.risk_manager.entry_times = {"KRW-TEST": entry_ts}
         self.mock_ctx.trailing_tracker.get_entry_time.return_value = entry_ts
         self.mock_ctx.trailing_tracker.acquire_exit_lock.return_value = True
@@ -492,6 +524,11 @@ class AIAuthorityTests(unittest.TestCase):
             analyzer=self.mock_analyzer,
         )
 
+        self.mock_ctx.order_journal.has_active_exit_order.return_value = False
+        self.mock_ctx.order_journal.has_active_bot_position.return_value = True
+        self.mock_ctx.order_journal.orders = [
+            {"market": "KRW-TEST", "side": "bid", "status": "FILLED", "processed_executed_volume": 10.0}
+        ]
         self.mock_ctx.risk_manager.entry_times = {"KRW-TEST": entry_ts}
         self.mock_ctx.trailing_tracker.get_entry_time.return_value = entry_ts
         self.mock_ctx.trailing_tracker.acquire_exit_lock.return_value = True

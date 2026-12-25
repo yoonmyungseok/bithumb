@@ -107,7 +107,7 @@ class MarketScreenerTests(unittest.TestCase):
                 return [
                     {"market": "KRW-BTC", "trade_price": "100000", "signed_change_rate": "0.039", "acc_trade_price_24h": "0"},
                     {"market": "KRW-EARLY5", "trade_price": "1000", "signed_change_rate": "0.055", "acc_trade_price_24h": "5000000000"},
-                    {"market": "KRW-EXT", "trade_price": "1000", "signed_change_rate": "0.130", "acc_trade_price_24h": "5000000000"},
+                    {"market": "KRW-EXT", "trade_price": "1000", "signed_change_rate": "0.165", "acc_trade_price_24h": "5000000000"},
                 ]
 
             def get_orderbook(self, market):
@@ -115,7 +115,7 @@ class MarketScreenerTests(unittest.TestCase):
 
         selected = MarketScreener(
             ExtendedMomentumAPI(), min_trade_value_krw=1, min_change_rate=0.01,
-            max_change_rate=0.15, enable_early_breakout=True,
+            max_change_rate=0.20, enable_early_breakout=True,
         ).scan_markets(top_count=2)
         early5 = next(item for item in selected if item["market"] == "KRW-EARLY5")
         self.assertEqual(early5["candidate_type"], "MOMENTUM_BREAKOUT")
@@ -144,6 +144,27 @@ class MarketScreenerTests(unittest.TestCase):
                     "KRW-WARN": {"market": "KRW-WARN", "trade_price": "2000", "signed_change_rate": "0.10", "acc_trade_price_24h": "100000000000"},
                 }
                 return [data[m] for m in markets if m in data]
+
+            def get_candles(self, unit=240, count=25, market="KRW-BTC"):
+                base = 100000000.0 if market == "KRW-BTC" else (4800.0 if market == "KRW-SWING1" else 950.0)
+                return [{"trade_price": base} for _ in range(count)]
+
+            def get_orderbooks(self, markets):
+                price_map = {"KRW-SWING1": 5000.0, "KRW-SWING2": 1000.0}
+                return [
+                    {
+                        "market": m,
+                        "orderbook_units": [
+                            {
+                                "ask_price": price_map.get(m, 5000.0) * 1.001,
+                                "bid_price": price_map.get(m, 5000.0),
+                                "ask_size": 300_000.0,
+                                "bid_size": 300_000.0,
+                            }
+                        ],
+                    }
+                    for m in markets
+                ]
 
         api = SwingOnlyAPI()
         # get_ticker attribute should not exist

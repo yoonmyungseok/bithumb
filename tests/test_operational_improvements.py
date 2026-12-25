@@ -47,13 +47,13 @@ class TestOperationalImprovements(unittest.TestCase):
         )
         self.assertEqual(res_alt, 'NONE')
 
-        # 알트코인은 +3.5% 도달 시 1차 분할 익절 발생
-        res_alt_35, _, _, _, _ = tracker.check_position(
+        # 알트코인 1차 분할 익절 기준(+6.0% 초과) 도달 시 PARTIAL_TP_1 발생
+        res_alt_61, _, _, _, _ = tracker.check_position(
             market='KRW-GRVT',
-            current_price=254.0,
+            current_price=260.0,
             avg_buy_price=245.0,
         )
-        self.assertEqual(res_alt_35, 'PARTIAL_TP_1')
+        self.assertEqual(res_alt_61, 'PARTIAL_TP_1')
 
     def test_major_coin_dynamic_target_in_entry_signal(self):
         candles = [{'trade_price': 3400000.0, 'high_price': 3410000.0, 'low_price': 3390000.0, 'opening_price': 3400000.0, 'candle_acc_trade_volume': 100.0} for _ in range(30)]

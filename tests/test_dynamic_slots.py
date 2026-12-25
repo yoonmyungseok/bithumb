@@ -14,17 +14,17 @@ class TestDynamicSlotsPolicy:
 
     def test_default_values(self):
         assert StrategyPolicy.DYNAMIC_SLOT_SAFETY_MAX_POSITIONS == 8
-        assert StrategyPolicy.get_regime_max_exposure("BULL_TREND") == 0.85
-        assert StrategyPolicy.get_regime_max_exposure("NORMAL") == 0.55
-        assert StrategyPolicy.get_regime_max_exposure("RISK_OFF") == 0.50
+        assert StrategyPolicy.get_regime_max_exposure("BULL_TREND") == 0.90
+        assert StrategyPolicy.get_regime_max_exposure("NORMAL") == 0.80
+        assert StrategyPolicy.get_regime_max_exposure("RISK_OFF") == 0.70
         assert StrategyPolicy.get_regime_max_exposure("CRASH") == 0.00
-        assert StrategyPolicy.RISK_OFF_MAX_ALT_ALLOC_PCT == 0.12
-        assert StrategyPolicy.RISK_OFF_MAX_ALT_BUDGET_KRW == 200000.0
+        assert StrategyPolicy.RISK_OFF_MAX_ALT_ALLOC_PCT == 0.25
+        assert StrategyPolicy.RISK_OFF_MAX_ALT_BUDGET_KRW == 400000.0
 
     def test_regime_swing_caps(self):
-        assert StrategyPolicy.get_regime_swing_cap("BULL_TREND") >= 3
-        assert StrategyPolicy.get_regime_swing_cap("NORMAL") == 1
-        assert StrategyPolicy.get_regime_swing_cap("RISK_OFF") == 0
+        assert StrategyPolicy.get_regime_swing_cap("BULL_TREND") == 8
+        assert StrategyPolicy.get_regime_swing_cap("NORMAL") == 4
+        assert StrategyPolicy.get_regime_swing_cap("RISK_OFF") == 2
         assert StrategyPolicy.get_regime_swing_cap("CRASH") == 0
 
 
@@ -88,14 +88,14 @@ class TestDynamicRiskGuard:
         assert ok is True, f"3번째 스윙이 승인되어야 함: {msg}"
 
     def test_normal_regime_swing_cap_one(self, guard):
-        """NORMAL 횡보장에서는 스윙 1개까지만 허용되고 2번째 스윙은 차단되지만 단타는 허용된다."""
+        """NORMAL 횡보장에서는 현행 스윙 캡(4개) 도달 시 5번째 스윙은 차단되지만 단타는 허용된다."""
         guard.set_current_regime("NORMAL")
         total_equity = 1_000_000.0
         order_krw = 150_000.0
 
-        # 이미 스윙 1종목 보유 중
-        held = ["KRW-BTC"]
-        held_swing = ["KRW-BTC"]
+        # 이미 스윙 4종목 보유 중 (현행 NORMAL 스윙 캡=4)
+        held = ["KRW-BTC", "KRW-SOL", "KRW-XRP", "KRW-ADA"]
+        held_swing = list(held)
 
         # 추가 스윙 시도 -> 차단
         ok, msg = guard.validate_buy(
@@ -112,7 +112,7 @@ class TestDynamicRiskGuard:
 
         # 같은 상황에서 단타 시도 -> 정상 승인
         ok, msg = guard.validate_buy(
-            market="KRW-XRP",
+            market="KRW-DOGE",
             order_krw=order_krw,
             available_krw=850_000.0,
             total_equity=total_equity,
@@ -123,24 +123,25 @@ class TestDynamicRiskGuard:
         assert ok is True, f"NORMAL에서 단타는 승인되어야 함: {msg}"
 
     def test_risk_off_blocks_swing_and_limits_exposure(self, guard):
-        """RISK_OFF 약세장에서는 스윙이 전면 차단되고 총 노출도 50% 초과 시 단타도 차단된다."""
+        """RISK_OFF 약세장에서는 스윙 캡(2개) 및 총 노출도 70% 한도가 적용된다."""
         guard.set_current_regime("RISK_OFF")
         total_equity = 1_000_000.0
         order_krw = 200_000.0  # 20%
 
-        # 스윙 시도 -> 즉시 차단
+        # 스윙 캡(2개) 도달 시 3번째 스윙 차단
         ok, msg = guard.validate_buy(
             market="KRW-BTC",
             order_krw=order_krw,
-            available_krw=1_000_000.0,
+            available_krw=600_000.0,
             total_equity=total_equity,
-            held_markets=[],
+            held_markets=["KRW-ETH", "KRW-SOL"],
+            held_swing_markets=["KRW-ETH", "KRW-SOL"],
             strategy_mode="SWING",
         )
         assert ok is False
-        assert "스윙 신규 진입이 차단" in msg
+        assert "스윙" in msg and "한도" in msg
 
-        # 1번째 단타 시도 (20% <= 50%) -> 승인
+        # 1번째 단타 시도 (20% <= 70%) -> 승인
         ok, msg = guard.validate_buy(
             market="KRW-XRP",
             order_krw=order_krw,
@@ -151,30 +152,30 @@ class TestDynamicRiskGuard:
         )
         assert ok is True
 
-        # 2번째 단타 시도 (누적 노출 40% <= 50% 한도) -> 적극 매수 승인!
+        # 2번째 단타 시도 (누적 노출 40% <= 70% 한도) -> 승인
         ok, msg = guard.validate_buy(
             market="KRW-DOGE",
             order_krw=order_krw,
-            available_krw=800_000.0,  # 200,000 이미 매수됨
+            available_krw=800_000.0,
             total_equity=total_equity,
             held_markets=["KRW-XRP"],
             strategy_mode="SCALP",
         )
-        assert ok is True, f"50% 한도 내 2번째 단타는 승인되어야 함: {msg}"
+        assert ok is True, f"70% 한도 내 2번째 단타는 승인되어야 함: {msg}"
 
-        # 3번째 단타 시도 (누적 노출 60% > 50% 한도) -> 50% 한도 초과 차단
+        # 4번째 단타 시도 (누적 노출 80% > 70% 한도) -> 70% 한도 초과 차단
         ok, msg = guard.validate_buy(
             market="KRW-SOL",
             order_krw=order_krw,
-            available_krw=600_000.0,  # 400,000 이미 매수됨
+            available_krw=400_000.0,  # 600,000 이미 매수됨
             total_equity=total_equity,
-            held_markets=["KRW-XRP", "KRW-DOGE"],
+            held_markets=["KRW-XRP", "KRW-DOGE", "KRW-ADA"],
             strategy_mode="SCALP",
         )
         assert ok is False
         assert "총 투자 비중 한도 초과" in msg
         assert "RISK_OFF" in msg
-        assert "50%" in msg
+        assert "70%" in msg
 
     def test_crash_regime_blocks_all(self, guard):
         """CRASH 급락장에서는 모든 매수 진입이 차단된다."""

@@ -35,16 +35,16 @@ class RSLeaderStrategyTests(unittest.TestCase):
         self.assertEqual(StrategyPolicy.get_momentum_early_max_change_rate(relative_strength=0.025), 0.150)
 
     def test_momentum_breakout_alpha_threshold_relaxation(self):
-        """RISK_OFF 레짐에서 현행 모멘텀 돌파 알파 기준(주간 72점, 심야 78점)이 일관되게 적용되는지 검증"""
+        """RISK_OFF 레짐에서 현행 평일 모멘텀 돌파 알파 기준(주간 72점, 심야 78점)이 일관되게 적용되는지 검증"""
         # 주간 RISK_OFF
-        threshold_normal = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=False, relative_strength=0.01)
-        threshold_leader = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=False, relative_strength=0.04)
+        threshold_normal = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=False, relative_strength=0.01, is_weekend=False)
+        threshold_leader = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=False, relative_strength=0.04, is_weekend=False)
         self.assertEqual(threshold_normal, 72)
         self.assertEqual(threshold_leader, 72)
 
         # 심야 RISK_OFF
-        threshold_night_normal = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=True, relative_strength=0.01)
-        threshold_night_leader = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=True, relative_strength=0.04)
+        threshold_night_normal = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=True, relative_strength=0.01, is_weekend=False)
+        threshold_night_leader = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=True, relative_strength=0.04, is_weekend=False)
         self.assertEqual(threshold_night_normal, 78)
         self.assertEqual(threshold_night_leader, 78)
 

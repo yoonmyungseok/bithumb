@@ -51,16 +51,14 @@ class PortfolioTrackingSafetyTests(unittest.TestCase):
         self.assertIn("DUST", filter_small_manual_holdings(balances, None))
 
     def test_bithumb_fixed_exclusion_respects_exchange_and_bot_ownership(self):
-        """고정 목록은 빗썸 수동 잔고에만 적용하고 봇 보유와 업비트는 보호한다."""
+        """업비트 단독 운영 전환 이후 매수원금 미확인(avg_buy_price=0) 수동 잔고와 봇 보유는 모두 보호된다."""
         balances = {"ETH": {"balance": 1, "avg_buy_price": 10000},
                     "BTG": {"balance": 1, "avg_buy_price": 0},
                     "ETHW": {"balance": 1, "avg_buy_price": 0},
                     "DIS": {"balance": 1, "avg_buy_price": 0}}
         journal = MagicMock()
-        journal.exchange_scope = "bithumb"
-        journal.has_active_bot_position = MagicMock(side_effect=lambda market: market == "KRW-ETH")
-        self.assertEqual(set(filter_small_manual_holdings(balances, journal)), {"ETH"})
         journal.exchange_scope = "upbit"
+        journal.has_active_bot_position = MagicMock(side_effect=lambda market: market == "KRW-ETH")
         self.assertEqual(set(filter_small_manual_holdings(balances, journal)), {"ETH", "BTG", "ETHW", "DIS"})
 
     def test_small_manual_missing_price_does_not_block_valuation(self):

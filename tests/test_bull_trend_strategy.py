@@ -39,14 +39,14 @@ class TestBullTrendStrategy(unittest.TestCase):
         self.assertIn("BTC 강력 상승 추세", result["reason"])
 
     def test_alpha_thresholds_bull_trend(self):
-        """BULL_TREND 레짐에서 현행 알파·모멘텀 진입 점수(주간 72/75, 심야 75/78)가 적용되는지 검증"""
+        """BULL_TREND 레짐에서 현행 평일 알파·모멘텀 진입 점수(주간 72/75, 심야 75/78)가 적용되는지 검증"""
         # 주간 BULL_TREND
         self.assertEqual(get_alpha_buy_threshold("BULL_TREND", is_night=False), 72)
-        self.assertEqual(get_momentum_breakout_alpha_threshold("BULL_TREND", is_night=False), 75)
+        self.assertEqual(get_momentum_breakout_alpha_threshold("BULL_TREND", is_night=False, is_weekend=False), 75)
 
         # 심야 BULL_TREND
         self.assertEqual(get_alpha_buy_threshold("BULL_TREND", is_night=True), 75)
-        self.assertEqual(get_momentum_breakout_alpha_threshold("BULL_TREND", is_night=True), 78)
+        self.assertEqual(get_momentum_breakout_alpha_threshold("BULL_TREND", is_night=True, is_weekend=False), 78)
 
     def test_entry_signal_bull_trend_dynamic_stops(self):
         """BULL_TREND 시 진입 신호에서 손절선(-2.0%) 및 목표가(+3.0%)가 정확히 반영되는지 검증"""

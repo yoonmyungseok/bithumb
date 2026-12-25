@@ -29,17 +29,24 @@ class DbConcurrencyResilienceTests(unittest.TestCase):
 
     def test_wait_for_db_unlocked_retries_and_succeeds(self):
         """이전 프로세스의 잔여 락으로 인한 disk I/O error 발생 시 재시도 후 성공한다."""
+        real_connect = sqlite3.connect
+        attempts = {"count": 0}
+        succeed_conn = MagicMock()
+
+        def _fake_connect(path, *args, **kwargs):
+            # 백그라운드 스레드나 다른 DB 파일 연결은 건드리지 않고 upbit trading.db만 모사한다.
+            if str(path).endswith("data/upbit/trading.db"):
+                attempts["count"] += 1
+                if attempts["count"] <= 2:
+                    raise sqlite3.OperationalError("disk I/O error")
+                return succeed_conn
+            return real_connect(path, *args, **kwargs)
+
         with patch("process_manager.os.path.exists", return_value=True), \
-             patch("sqlite3.connect") as mock_conn:
-            succeed_conn = MagicMock()
-            mock_conn.side_effect = [
-                sqlite3.OperationalError("disk I/O error"),
-                sqlite3.OperationalError("disk I/O error"),
-                succeed_conn,
-            ]
+             patch("sqlite3.connect", side_effect=_fake_connect):
             result = process_manager._wait_for_db_unlocked("upbit", timeout=3.0)
             self.assertTrue(result)
-            self.assertEqual(mock_conn.call_count, 3)
+            self.assertEqual(attempts["count"], 3)
 
     def test_wait_for_db_unlocked_timeout(self):
         """타임아웃 동안 락이 풀리지 않으면 False를 반환한다."""

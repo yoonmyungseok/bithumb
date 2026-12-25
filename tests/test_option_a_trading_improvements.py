@@ -16,14 +16,14 @@ from trading_runtime import validate_emergency_exit_safety
 class TestOptionATradingImprovements(unittest.TestCase):
     def test_ssot_parameters(self):
         """1. SSOT 파라미터 무결성 검증"""
-        # 약세장 개미털기 스윕 알파 임계치 70점 확인
-        self.assertEqual(StrategyPolicy.SHAKEOUT_SWEEP_ALPHA_THRESHOLD_RISK_OFF, 70)
+        # 약세장 개미털기 스윕 알파 임계치 75점 확인
+        self.assertEqual(StrategyPolicy.SHAKEOUT_SWEEP_ALPHA_THRESHOLD_RISK_OFF, 75)
         self.assertEqual(StrategyPolicy.SHAKEOUT_SWEEP_VOLUME_RATIO_MIN_RISK_OFF, 1.8)
         self.assertEqual(StrategyPolicy.SHAKEOUT_SWEEP_MIN_LOWER_SHADOW_RATIO_RISK_OFF, 0.60)
         
-        # 런타임 리스크 설정 트레일링 시작점 3.5% 확인
+        # 런타임 리스크 설정 트레일링 시작점 5.0% 확인
         settings = load_runtime_risk_settings()
-        self.assertEqual(settings.trailing_start_pct, 0.035)
+        self.assertEqual(settings.trailing_start_pct, 0.05)
 
     def test_ai_direct_entry_option_a_weak_market_block(self):
         """2. 옵션 A: 약세장(RISK_OFF / CRASH / BEAR_VOLATILE)에서 AI 단독 진입 전면 차단 검증"""
@@ -86,10 +86,10 @@ class TestOptionATradingImprovements(unittest.TestCase):
             "opening_price": 101.0,
             "trade_price": 102.0,
             "low_price": 95.0,  # 아랫꼬리 = 101 - 95 = 6. 진폭 = 9. 6/9 = 66.7% (60% 통과)
-            "candle_acc_trade_volume": 150.0,  # 1.5배
+            "candle_acc_trade_volume": 165.0,  # 1.65배 (NORMAL 1.60배 통과, RISK_OFF 1.80배 차단)
         }
         candles.append(c0)
-        for _ in range(24):
+        for _ in range(29):
             candles.append({
                 "high_price": 103.0,
                 "opening_price": 101.0,

@@ -21,7 +21,7 @@ from trading_runtime import MarketEntryInputs, TradingCycleEngine
 def test_strategy_policy_local_autonomous_buy_defaults_and_env():
     """StrategyPolicy 자율 매수 기본값 및 환경변수 오버라이드 동작 검증."""
     assert StrategyPolicy.is_local_autonomous_buy_enabled() is True
-    assert StrategyPolicy.get_local_autonomous_buy_min_alpha() == 55
+    assert StrategyPolicy.get_local_autonomous_buy_min_alpha() == 75
     assert StrategyPolicy.get_local_autonomous_buy_alloc_ratio() == 1.00
 
     with patch.dict(os.environ, {"LOCAL_AUTONOMOUS_BUY_ENABLED": "false"}):
@@ -171,7 +171,8 @@ def test_local_autonomous_buy_triggers_when_ai_disabled_and_high_alpha(mock_sele
         allow_ai=False, local_allow_buy=True, alpha_score=75
     )
 
-    with patch("trading_runtime.entry_signal", return_value=dummy_signal):
+    with patch.object(StrategyPolicy, "SWING_ONLY_MODE", False), \
+         patch("trading_runtime.entry_signal", return_value=dummy_signal):
         result = runtime.process_entry_gating(market_inputs)
 
     assert result.should_continue is False
@@ -182,14 +183,14 @@ def test_local_autonomous_buy_triggers_when_ai_disabled_and_high_alpha(mock_sele
     assert pytest.approx(result.alloc_pct, 0.001) == 0.20
     assert result.called_ai is False
 
-    # 알파 60점(55점 이상 75점 미만): 전역 알파 비중 규칙(0.70)에 따라 0.14로 자율 BUY 발동
+    # 알파 70점(현행 기준 75점 미만): 자율 BUY 차단 및 관망
     runtime2, market_inputs2, dummy_signal2 = _build_dummy_runtime_and_inputs(
-        allow_ai=False, local_allow_buy=True, alpha_score=60
+        allow_ai=False, local_allow_buy=True, alpha_score=70
     )
-    with patch("trading_runtime.entry_signal", return_value=dummy_signal2):
+    with patch.object(StrategyPolicy, "SWING_ONLY_MODE", False), \
+         patch("trading_runtime.entry_signal", return_value=dummy_signal2):
         result2 = runtime2.process_entry_gating(market_inputs2)
-    assert result2.action == "BUY"
-    assert pytest.approx(result2.alloc_pct, 0.001) == 0.14
+    assert result2.action == "HOLD"
 
 
 @patch("trading_runtime.has_confirmed_swing_trend_candles", return_value=True)
@@ -200,7 +201,8 @@ def test_local_autonomous_buy_blocked_when_alpha_below_threshold(mock_select, mo
         allow_ai=False, local_allow_buy=True, alpha_score=50
     )
 
-    with patch("trading_runtime.entry_signal", return_value=dummy_signal):
+    with patch.object(StrategyPolicy, "SWING_ONLY_MODE", False), \
+         patch("trading_runtime.entry_signal", return_value=dummy_signal):
         result = runtime.process_entry_gating(market_inputs)
 
     assert result.action == "HOLD"
@@ -216,7 +218,8 @@ def test_local_autonomous_buy_disabled_by_policy(mock_select, mock_has_swing):
         allow_ai=False, local_allow_buy=True, alpha_score=85
     )
 
-    with patch.dict(os.environ, {"LOCAL_AUTONOMOUS_BUY_ENABLED": "false"}), \
+    with patch.object(StrategyPolicy, "SWING_ONLY_MODE", False), \
+         patch.dict(os.environ, {"LOCAL_AUTONOMOUS_BUY_ENABLED": "false"}), \
          patch("trading_runtime.entry_signal", return_value=dummy_signal):
         result = runtime.process_entry_gating(market_inputs)
 

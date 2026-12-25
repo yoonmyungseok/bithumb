@@ -114,8 +114,9 @@ class TestTradeImprovementGuards(unittest.TestCase):
         self.assertEqual(res["alloc_pct"], 0.0)
         self.assertIn("과열 가드레일 작동", res["reason"])
 
+    @patch("strategy_engine.is_weekend_session", return_value=False)
     @patch("requests.post")
-    def test_gemini_prompt_uses_current_policy_context(self, mock_post):
+    def test_gemini_prompt_uses_current_policy_context(self, mock_post, _mock_weekend):
         """Gemini 요청 프롬프트가 현재 레짐·경로 정책과 JSON 스키마를 함께 전달하는지 검증"""
         analyzer = GeminiAnalyzer(api_key="fake_test_key")
         analyzer.get_candidate_models = MagicMock(return_value=["gemini-3.5-flash-lite"])

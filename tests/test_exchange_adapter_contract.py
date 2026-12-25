@@ -75,19 +75,23 @@ class ExchangeAdapterContractTests(unittest.TestCase):
         self.assertEqual(journal.get_order("uuid-1")["uuid"], "uuid-1")
 
     def test_shared_market_selection_merges_manual_and_held_markets(self):
+        from unittest.mock import patch
+        from strategy_engine import StrategyPolicy
+
         class Screener:
             def scan_markets(self, **kwargs): return [{"market": "KRW-XRP"}, {"market": "KRW-HOLO"}]
 
         orchestrator = TradingOrchestrator(__import__("logging").getLogger("test"))
         adapter = UpbitAdapter(FakeExchangeClient())
-        manual = orchestrator.select_target_markets(
-            adapter, held_markets=["KRW-BTC"], is_auto_mode=False, raw_markets="KRW-ETH,KRW-HOLO",
-            max_positions=2, top_count=3, create_screener=Screener,
-        )
-        automated = orchestrator.select_target_markets(
-            adapter, held_markets=[], is_auto_mode=True, raw_markets="AUTO",
-            max_positions=2, top_count=3, create_screener=Screener,
-        )
+        with patch.object(StrategyPolicy, "SWING_ONLY_MODE", False):
+            manual = orchestrator.select_target_markets(
+                adapter, held_markets=["KRW-BTC"], is_auto_mode=False, raw_markets="KRW-ETH,KRW-HOLO",
+                max_positions=2, top_count=3, create_screener=Screener,
+            )
+            automated = orchestrator.select_target_markets(
+                adapter, held_markets=[], is_auto_mode=True, raw_markets="AUTO",
+                max_positions=2, top_count=3, create_screener=Screener,
+            )
         self.assertEqual(manual, ["KRW-BTC", "KRW-ETH"])
         self.assertEqual(automated, ["KRW-XRP"])
 

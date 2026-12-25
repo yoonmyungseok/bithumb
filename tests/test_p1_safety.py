@@ -101,11 +101,11 @@ class TestP1Safety(unittest.TestCase):
 
     def test_05_strategy_policy_unification(self):
         """5. 실거래와 백테스트 공통 StrategyPolicy 일원화 검증 (P1-3)"""
-        # 타임스탑: 실거래 7200초 (120분), 백테스트 24개 5분봉 (120분)
-        self.assertEqual(StrategyPolicy.TIME_STOP_SECONDS, 7200)
-        self.assertEqual(StrategyPolicy.TIME_STOP_BARS_5M, 24)
+        # 타임스탑: 실거래 14400초 (240분), 백테스트 48개 5분봉 (240분)
+        self.assertEqual(StrategyPolicy.TIME_STOP_SECONDS, 14400)
+        self.assertEqual(StrategyPolicy.TIME_STOP_BARS_5M, 48)
         self.assertEqual(StrategyPolicy.TIME_STOP_BARS_5M * 5 * 60, StrategyPolicy.TIME_STOP_SECONDS)
-        self.assertEqual(StrategyPolicy.PARTIAL_TP_PCT, 0.035)
+        self.assertEqual(StrategyPolicy.PARTIAL_TP_PCT, 0.05)
         self.assertEqual(StrategyPolicy.MAX_DAILY_LOSS_PCT, 0.05)
 
     def test_06_timestop_uninitialized_entry_time_protection(self):
@@ -130,12 +130,12 @@ class TestP1Safety(unittest.TestCase):
         self.assertLess(hold_duration, 5.0)
         self.assertFalse(hold_duration >= StrategyPolicy.TIME_STOP_SECONDS)
 
-        # 3) 120분(7200초) 이상 실제로 경과한 경우에만 타임스탑 조건 충족
-        past_ts = time.time() - 7250
+        # 3) TIME_STOP_SECONDS(14400초) 이상 실제로 경과한 경우에만 타임스탑 조건 충족
+        past_ts = time.time() - (StrategyPolicy.TIME_STOP_SECONDS + 50)
         tracker.set_entry_time(market, past_ts)
-        entry_ts_120m = tracker.get_entry_time(market)
-        hold_duration_120m = time.time() - entry_ts_120m
-        self.assertGreaterEqual(hold_duration_120m, StrategyPolicy.TIME_STOP_SECONDS)
+        entry_ts_elapsed = tracker.get_entry_time(market)
+        hold_duration_elapsed = time.time() - entry_ts_elapsed
+        self.assertGreaterEqual(hold_duration_elapsed, StrategyPolicy.TIME_STOP_SECONDS)
 
 
 if __name__ == "__main__":

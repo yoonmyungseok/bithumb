@@ -78,11 +78,10 @@ class NewListingPolicyTests(unittest.TestCase):
             self.assertFalse(StrategyPolicy.is_new_listing_enforcement_enabled("upbit"))
         with patch.dict(os.environ, {
             "NEW_LISTING_ENFORCEMENT": "false",
-            "BITHUMB_NEW_LISTING_ENFORCEMENT": "true",
-            "UPBIT_NEW_LISTING_ENFORCEMENT": "false",
+            "UPBIT_NEW_LISTING_ENFORCEMENT": "true",
         }, clear=True):
-            self.assertTrue(StrategyPolicy.is_new_listing_enforcement_enabled("bithumb"))
-            self.assertFalse(StrategyPolicy.is_new_listing_enforcement_enabled("upbit"))
+            self.assertFalse(StrategyPolicy.is_new_listing_enforcement_enabled("bithumb"))
+            self.assertTrue(StrategyPolicy.is_new_listing_enforcement_enabled("upbit"))
 
     def test_exit_and_alloc_policy_defaults(self):
         self.assertEqual(StrategyPolicy.NEW_LISTING_ALLOC_RATIO, 0.15)
@@ -440,7 +439,7 @@ class NewListingEligibilityTests(unittest.TestCase):
         return {
             "maturity": "NEW_LISTING",
             "acc_trade_price_24h": 3_100_000_000.0,
-            "change_rate": 0.0615,
+            "change_rate": 0.04,
             "relative_strength": 0.069,
             "btc_regime": "NORMAL",
         }

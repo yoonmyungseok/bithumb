@@ -49,10 +49,15 @@ class TestQuotaCompression(unittest.TestCase):
         self.assertFalse(budget["is_critical"])
         self.assertTrue(GeminiTelemetry.can_make_api_call(for_emergency_exit=False))
 
-        # 3. 900회 도달 (90%): is_critical 활성화 (신규 매수 AI 차단, 긴급 탈출은 허용)
+        # 3. 900회 도달 (90%): is_critical 활성화 (현행 95% 예산 가드 기준 신규 매수 허용)
         GeminiTelemetry._api_calls = 900
         budget = GeminiTelemetry.get_daily_quota_budget()
         self.assertTrue(budget["is_critical"])
+        self.assertTrue(GeminiTelemetry.can_make_api_call(for_emergency_exit=False))
+        self.assertTrue(GeminiTelemetry.can_make_api_call(for_emergency_exit=True))
+
+        # 3-1. 950회 도달 (95%): 신규 매수 AI 차단, 긴급 탈출은 허용
+        GeminiTelemetry._api_calls = 950
         self.assertFalse(GeminiTelemetry.can_make_api_call(for_emergency_exit=False))
         self.assertTrue(GeminiTelemetry.can_make_api_call(for_emergency_exit=True))
 
@@ -117,10 +122,10 @@ class TestQuotaCompression(unittest.TestCase):
         )
         self.assertEqual(res1["reason"], "횡보 캐시 유지")  # 5분 지났어도 15분 이내이므로 캐시 재사용!
 
-        # 2. 급락 상태 (손익률 -2.0%): 60초 초과 시 캐시 만료되어 재평가 시도
+        # 2. 급락 상태 (손익률 -2.0%): LOSS_ALERT 단기 TTL(300초) 초과 시 캐시 만료되어 재평가 시도
         with patch.object(analyzer, "_call_gemini_json", return_value={"ACTION": "EMERGENCY_EXIT", "REASON": "덤핑 감지"}):
             analyzer._holding_eval_cache[f"HOLDING:{market}"] = {
-                "cached_at": time.time() - 100.0,  # 100초 전 캐시
+                "cached_at": time.time() - 350.0,  # 350초 전 캐시 (300초 TTL 초과)
                 "result": {"action": "HOLD", "reason": "이전 캐시"}
             }
             res2 = analyzer.evaluate_holding_position(

@@ -31,7 +31,7 @@ class TestNightSessionAndMajorFilter(unittest.TestCase):
             {
                 "trade_price": price,
                 "opening_price": price - 0.5,
-                "high_price": price + 1.0,
+                "high_price": price + 0.3,
                 "low_price": price - 1.0,
                 "candle_acc_trade_volume": 100.0,
             }
@@ -106,17 +106,19 @@ class TestNightSessionAndMajorFilter(unittest.TestCase):
         self.assertEqual(get_alpha_buy_threshold("RISK_OFF", is_night=False), StrategyPolicy.ALPHA_BUY_THRESHOLD_RISK_OFF)
         self.assertEqual(get_alpha_buy_threshold("NORMAL", is_night=True), StrategyPolicy.ALPHA_BUY_THRESHOLD_NIGHT)
         self.assertEqual(get_alpha_buy_threshold("RISK_OFF", is_night=True), StrategyPolicy.ALPHA_BUY_THRESHOLD_NIGHT_RISK_OFF)
-        self.assertEqual(get_momentum_breakout_alpha_threshold("NORMAL", is_night=False), StrategyPolicy.MOMENTUM_BREAKOUT_ALPHA_THRESHOLD_NORMAL)
-        self.assertEqual(get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=False), StrategyPolicy.MOMENTUM_BREAKOUT_ALPHA_THRESHOLD_RISK_OFF)
-        self.assertEqual(get_momentum_breakout_alpha_threshold("NORMAL", is_night=True), StrategyPolicy.MOMENTUM_BREAKOUT_ALPHA_THRESHOLD_NIGHT)
-        self.assertEqual(get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=True), StrategyPolicy.MOMENTUM_BREAKOUT_ALPHA_THRESHOLD_NIGHT_RISK_OFF)
+        self.assertEqual(get_momentum_breakout_alpha_threshold("NORMAL", is_night=False, is_weekend=False), StrategyPolicy.MOMENTUM_BREAKOUT_ALPHA_THRESHOLD_NORMAL)
+        self.assertEqual(get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=False, is_weekend=False), 72)
+        self.assertEqual(get_momentum_breakout_alpha_threshold("NORMAL", is_night=True, is_weekend=False), StrategyPolicy.MOMENTUM_BREAKOUT_ALPHA_THRESHOLD_NIGHT)
+        self.assertEqual(get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=True, is_weekend=False), StrategyPolicy.MOMENTUM_BREAKOUT_ALPHA_THRESHOLD_NIGHT_RISK_OFF)
 
     def test_ai_direct_entry_requires_score_and_uses_night_threshold(self):
-        """AI 단독 진입은 점수 누락을 차단하고 심야 공통 임계값을 적용해야 한다."""
-        self.assertFalse(is_ai_direct_entry_eligible(0, "RISK_OFF", is_night=True))
-        self.assertFalse(is_ai_direct_entry_eligible(None, "RISK_OFF", is_night=True))
-        self.assertFalse(is_ai_direct_entry_eligible(74, "RISK_OFF", is_night=True))
-        self.assertTrue(is_ai_direct_entry_eligible(75, "RISK_OFF", is_night=True))
+        """AI 단독 진입은 약세장(RISK_OFF)에서 차단되고 정상장 심야 공통 임계값(75점)을 적용해야 한다."""
+        self.assertFalse(is_ai_direct_entry_eligible(0, "NORMAL", is_night=True))
+        self.assertFalse(is_ai_direct_entry_eligible(None, "NORMAL", is_night=True))
+        self.assertFalse(is_ai_direct_entry_eligible(74, "NORMAL", is_night=True))
+        self.assertTrue(is_ai_direct_entry_eligible(75, "NORMAL", is_night=True))
+        # 옵션 A: RISK_OFF에서는 고알파여도 AI 단독 진입 전면 차단
+        self.assertFalse(is_ai_direct_entry_eligible(90, "RISK_OFF", is_night=True))
 
     def test_entry_signal_enforces_night_alpha_boundaries(self):
         """최종 진입 게이트도 심야 레짐별 공격형 알파 경계값을 그대로 적용해야 한다."""
@@ -138,7 +140,11 @@ class TestNightSessionAndMajorFilter(unittest.TestCase):
             with self.subTest(btc_regime=btc_regime, alpha_score=approved_score):
                 with patch(
                     "strategy_engine.calculate_composite_alpha_score",
-                    return_value={"total_score": approved_score, "allow_buy": True, "factor_breakdown": {}},
+                    return_value={
+                        "total_score": approved_score,
+                        "allow_buy": True,
+                        "factor_breakdown": {"macd_slope": 0.05, "macd_is_accelerating": True},
+                    },
                 ):
                     approved = entry_signal(candles, btc_regime=btc_regime, is_night=True)
                 self.assertTrue(approved["allow_buy"])
