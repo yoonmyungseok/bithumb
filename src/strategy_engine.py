@@ -178,9 +178,9 @@ class StrategyPolicy:
     SWING_PULLBACK_SUPPORT_MAX_PCT_B: float = 0.65       # 눌림목 지지 판별 최대 5m %B
     SWING_PULLBACK_SUPPORT_MIN_DROP_FROM_HIGH: float = 0.005  # 눌림목 지지 판별 직전 12봉 고점 대비 최소 눌림(0.5%)
 
-    # 1-3-4. BTC 1D EMA100 거시 레짐 스위치 및 1H 과매도 평균회귀(MEAN_REVERSION) 정책
-    MACRO_REGIME_SWITCH_ENABLED: bool = True             # BTC 1D EMA100 거시 레짐 스위치 (하락장 추세 스윙 차단)
-    MACRO_BTC_EMA_PERIOD: int = 100                      # 거시 추세 판정 일봉 확정 EMA 기간
+    # 1-3-4. BTC 1D EMA60 거시 레짐 스위치 및 1H 과매도 평균회귀(MEAN_REVERSION) 정책
+    MACRO_REGIME_SWITCH_ENABLED: bool = True             # BTC 1D EMA60 거시 레짐 스위치 (하락장 추세 스윙 차단)
+    MACRO_BTC_EMA_PERIOD: int = 60                       # 거시 추세 판정 일봉 확정 EMA 기간 (3.8년 연도별 검증 기반)
     MACRO_BTC_BULL_BUFFER_RATIO: float = 1.000           # 상승/회복장 판정 EMA 대비 버퍼 비율
     MACRO_REGIME_BEAR_BLOCK_SWING: bool = True           # MACRO_BEAR/UNKNOWN 시 신규 추세 스윙 진입 차단
     MR_ENABLED: bool = True                              # 하락장 1H 과매도 평균회귀 신호 평가·감사 기록 활성
@@ -213,7 +213,7 @@ class StrategyPolicy:
 
     @classmethod
     def is_macro_regime_switch_enabled(cls, exchange: str | None = None) -> bool:
-        """BTC 1D EMA100 거시 레짐 스위치 활성화 여부."""
+        """BTC 1D 거시 레짐 스위치 활성화 여부."""
         return cls._get_bool_env_flag("MACRO_REGIME_SWITCH_ENABLED", cls.MACRO_REGIME_SWITCH_ENABLED, exchange)
 
     @classmethod
@@ -1093,7 +1093,7 @@ def classify_btc_macro_regime(
     buffer_ratio: float | None = None,
 ) -> dict[str, Any]:
     """
-    BTC 일봉 확정봉 EMA100 기반 거시 레짐 판정 (SSOT).
+    BTC 일봉 확정봉 EMA(기본 60) 기반 거시 레짐 판정 (SSOT).
     - 진행 중인 당일 일봉을 제외(`select_completed_candles`)해 재페인트·위상차 휩소를 차단한다.
     - 확정봉이 period 미만이면 Fail-Closed(`MACRO_UNKNOWN`, `allow_trend_swing=False`)를 반환한다.
     """

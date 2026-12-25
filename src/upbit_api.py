@@ -592,7 +592,7 @@ class UpbitAPI:
 
     def get_daily_candles(
         self,
-        count: int = 120,
+        count: int = 200,
         market: str = "KRW-BTC",
         to: str | None = None,
         force_refresh: bool = False,
@@ -603,7 +603,7 @@ class UpbitAPI:
 
     def get_daily_candles_with_cache_status(
         self,
-        count: int = 120,
+        count: int = 200,
         market: str = "KRW-BTC",
         to: str | None = None,
         force_refresh: bool = False,

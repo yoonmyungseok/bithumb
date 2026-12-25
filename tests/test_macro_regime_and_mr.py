@@ -1,4 +1,4 @@
-"""BTC 1D EMA100 거시 레짐 스위치 및 1H 과매도 평균회귀(관찰/소액) 회귀 테스트."""
+"""BTC 1D EMA60 거시 레짐 스위치 및 1H 과매도 평균회귀(관찰/소액) 회귀 테스트."""
 
 import os
 import shutil
@@ -336,11 +336,17 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
 
         # 미구현 클라이언트는 ExchangeAdapter에서 빈 리스트 -> 오케스트레이터 Fail-Closed
         adapter = ExchangeAdapter(SimpleNamespace(), ExchangeProfile("upbit", "업비트", self.temp_dir, 5001))
-        self.assertEqual(adapter.get_daily_candles(count=120, market="KRW-BTC"), [])
+        self.assertEqual(adapter.get_daily_candles(count=200, market="KRW-BTC"), [])
         orch = TradingOrchestrator(logger=MagicMock())
         macro = orch.classify_macro_trend_regime(adapter)
         self.assertEqual(macro["macro_regime"], "MACRO_UNKNOWN")
         self.assertFalse(macro["allow_trend_swing"])
+
+        # EMA 워밍업 확보를 위해 최소 200봉으로 일봉을 요청하는지 검증
+        mock_exchange = MagicMock()
+        mock_exchange.get_daily_candles_with_cache_status.return_value = ([], "UNAVAILABLE")
+        orch.classify_macro_trend_regime(mock_exchange)
+        mock_exchange.get_daily_candles_with_cache_status.assert_called_once_with(count=200, market="KRW-BTC")
 
     def test_macro_regime_refreshes_daily_candles_at_0900_kst(self):
         UpbitAPI.reset_shared_runtime_state_for_test()
@@ -387,7 +393,7 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
             clock.time.return_value = rollover + 1
             current = orchestrator.classify_macro_trend_regime(adapter)
             self.assertEqual(current["btc_close"], 10_200.0)
-            self.assertEqual(current["ema100"], 10_003.96)
+            self.assertEqual(current["ema100"], 10_006.56)
             self.assertEqual(current["btc_1d_candle_start"], "2026-12-22T09:00:00+09:00")
             self.assertEqual(current["btc_1d_candle_end"], "2026-12-23T09:00:00+09:00")
             self.assertEqual(current["btc_1d_cache_status"], "REFRESHED")
@@ -399,6 +405,13 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
 
         # Wilder RSI 범위 Sanity Check (최신순: index 0 = 최저 -> 연속 하락)
         self.assertLess(calculate_rsi_wilder([float(70 + i) for i in range(30)], 14), 20.0)
+
+    def test_macro_ema_period_and_system_instruction_sync(self):
+        """StrategyPolicy.MACRO_BTC_EMA_PERIOD와 Gemini 시스템 지침이 일치하는지 검증한다."""
+        from ai_provider import GeminiProvider
+
+        self.assertEqual(StrategyPolicy.MACRO_BTC_EMA_PERIOD, 60)
+        self.assertIn("BTC 1D 확정 EMA60", GeminiProvider.SYSTEM_INSTRUCTION)
 
     def test_trailing_tracker_persists_dynamic_targets_stops_and_runners(self):
         """재시작 후에도 dynamic_targets / dynamic_stop_losses / runner_markets가 복원되어야 한다."""

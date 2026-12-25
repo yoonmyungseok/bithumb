@@ -1,5 +1,14 @@
 # 변경 이력
 
+## 2026-12-25 거시 레짐 1D EMA60 전환, 워밍업 200봉 교정, Groq/대시보드 정합화, 평균회귀 관측성 개선
+
+- `StrategyPolicy.MACRO_BTC_EMA_PERIOD`를 `100` → `60`으로 변경했다(2022~2026 `KRW-BTC` 확정 일봉 1,599개 연도별 검증 기반: `EMA60` 4년 연속 플러스, 전체 `+315.8%`, MDD `-18.3%`, Calmar `2.48`). 기존 DB·로그·테스트 계약 호환을 위해 `ema100`/`btc_1d_ema100` 키 이름은 보존하고 `macro_regime.ema_period`로 실제 기간을 명시한다.
+- `GeminiProvider.SYSTEM_INSTRUCTION`과 Groq `MarketIntelligenceService` 프롬프트를 `1D EMA60`/동적 `EMA{period}`로 동기화했다.
+- 일봉 조회 워밍업을 `count=120` → `count=200`(업비트 단일 요청 상한)으로 상향해 초기 SMA 시드 오차(`+4.47%` → `-0.64%`)를 교정했다.
+- `MarketIntelligenceService` 프롬프트에 BTC 1D 거시 레짐 상태를 주입하고 `market_intelligence.json`의 선택 필드 `macro_regime`을 통해 대시보드 카드에 `1D MACRO_BEAR · 스윙 차단` 배지 및 종가 비교 문구를 표시한다.
+- `MACRO_BEAR_SWING_BLOCK` 감사 페이로드에 `mr_evaluated`, `mr_reject_reason`, `mr_rsi_wilder`, `mr_bb_z`, `mr_btc_7d_change_pct`를 기록하고, `mean_reversion_signal_1h()` 차단 시에도 1H 확정봉이 충분하면 관찰용 지표를 선계산한다.
+- `EXCLUDED_STABLE_MARKETS`에 `KRW-USDS`, `KRW-RLUSD`를 추가하고, `scan_mean_reversion_markets()`의 `major_bonus`(10→1)·거래대금 가중(2.0→0.5) 완화 및 스캔 완료 로그를 추가했다.
+
 ## 2026-12-23 BTC 거시 레짐 감사
 
 - 거시 레짐 판정에 사용한 확정 일봉의 시작·마감 시각, 종가, EMA100과 캐시 재사용·갱신 여부를 로그와 관련 전략 판단에 기록한다.

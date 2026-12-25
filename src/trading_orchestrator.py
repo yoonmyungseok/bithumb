@@ -941,10 +941,11 @@ class TradingOrchestrator:
             return FourHourHistoryResult([], "UNAVAILABLE")
 
     def classify_macro_trend_regime(self, exchange: ExchangeAdapter) -> dict[str, Any]:
-        """BTC 일봉 확정봉 EMA100 기반 거시 추세 레짐을 판정한다(기존 3원소 classify_market_regime 계약 보존)."""
+        """BTC 일봉 확정봉 EMA(MACRO_BTC_EMA_PERIOD, 기본 60) 기반 거시 추세 레짐을 판정한다(기존 3원소 classify_market_regime 계약 보존)."""
         period = StrategyPolicy.MACRO_BTC_EMA_PERIOD
         buf = StrategyPolicy.MACRO_BTC_BULL_BUFFER_RATIO
-        count = max(120, period + 20)
+        # 워밍업 초기 SMA 시드 오차를 줄이기 위해 업비트 단일 요청 상한(200봉)으로 일봉을 확보한다.
+        count = max(200, period + 20)
         cache_status = "UNAVAILABLE"
         try:
             fetch_with_status = getattr(exchange, "get_daily_candles_with_cache_status", None)

@@ -298,7 +298,9 @@ class TestMarketIntelligence(unittest.TestCase):
 
         self.assertIsNotNone(result)
         prompt_sent = service.groq_provider.complete_json.call_args.args[0]
-        self.assertIn("일봉 거시 레짐 스위치 (1D EMA100)", prompt_sent)
+        from strategy_engine import StrategyPolicy
+        ema_period = StrategyPolicy.MACRO_BTC_EMA_PERIOD
+        self.assertIn(f"일봉 거시 레짐 스위치 (1D EMA{ema_period})", prompt_sent)
         self.assertIn("MACRO_BEAR (신규 추세 스윙 차단)", prompt_sent)
         self.assertIn("66,164,000원", prompt_sent)
         self.assertIn("90,247,367원", prompt_sent)

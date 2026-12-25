@@ -1,5 +1,12 @@
 # 변경 이력
 
+## 2026-12-25
+
+- `StrategyPolicy.MACRO_BTC_EMA_PERIOD`를 `100` → `60`으로 전환하고 `GeminiProvider.SYSTEM_INSTRUCTION`, Groq 거시 분석 프롬프트, 설계 문서, 회귀 테스트를 동기화했다(기존 `ema100`/`btc_1d_ema100` 키는 호환 보존).
+- BTC 일봉 워밍업 캔들 수를 `120` → `200`(업비트 단일 요청 상한)으로 상향해 초기 시드 오차를 줄였다.
+- Groq `market_intelligence.json`에 선택 필드 `macro_regime`을 저장해 대시보드 거시 시장 인텔리전스 카드에 실제 `1D MACRO_BEAR/BULL · 스윙 차단/허용` 배지와 종가 비교를 표시한다.
+- `MACRO_BEAR_SWING_BLOCK` 감사 페이로드에 평균회귀 탈락 사유·관찰 지표(`rsi_wilder`, `bb_z`, `atr_1h`, `btc_7d_change_pct`)를 기록하고, `KRW-USDS`/`KRW-RLUSD` 스테이블 제외 및 평균회귀 스크리너 메이저 편향 완화·스캔 요약 로그를 추가했다.
+
 ## 2026-12-23
 
 - BTC 거시 레짐 감사 기록에 확정 일봉 시작·마감 시각, 종가, EMA100과 일봉 캐시 처리 상태를 남긴다.

@@ -1,6 +1,6 @@
 """Groq API 기반 주기적 거시 시장 분석 및 리스크 레짐 관리 서비스입니다.
 
-- 15분 주기로 BTC 다중 타임프레임(1H, 4H), BTC 일봉(1D EMA100) 거시 레짐 스위치, 공포/탐욕 지수, 거래소 동향을 종합 분석합니다.
+- 15분 주기로 BTC 다중 타임프레임(1H, 4H), BTC 일봉(1D EMA) 거시 레짐 스위치, 공포/탐욕 지수, 거래소 동향을 종합 분석합니다.
 - 초저지연 Groq Llama 모델을 활용하여 거시 레짐 및 위험도를 산출하고 영속 캐싱합니다.
 - 업비트 전용 격리(upbit)를 준수하며, 메인 루프를 방해하지 않도록 백그라운드 비동기 실행을 지원합니다.
 """
@@ -101,7 +101,7 @@ class MarketIntelligenceService:
 
     @staticmethod
     def _format_macro_regime_desc(macro_regime_state: dict[str, Any] | None) -> str:
-        """BTC 1D EMA100 거시 레짐 상태를 프롬프트용 한 줄 요약으로 변환합니다."""
+        """BTC 1D EMA 거시 레짐 상태를 프롬프트용 한 줄 요약으로 변환합니다."""
         if not isinstance(macro_regime_state, dict) or not macro_regime_state:
             return "일봉 거시 레짐 데이터 없음"
 
@@ -198,13 +198,14 @@ class MarketIntelligenceService:
                     f"최근 7일 고점 대비 {dd_7d:+.2f}%, 저점 대비 반등 {rebound_7d:+.2f}%"
                 )
 
-            # 3. 일봉 거시 레짐 스위치(1D EMA100) 및 공포/탐욕 심리
+            # 3. 일봉 거시 레짐 스위치(1D EMA) 및 공포/탐욕 심리
+            ema_period = int(getattr(StrategyPolicy, "MACRO_BTC_EMA_PERIOD", 60))
             macro_regime_desc = self._format_macro_regime_desc(macro_regime_state)
             fng_desc = fng_index.get("desc", "50점 (중립)") if fng_index else "중립"
 
-            # 4. Groq 프롬프트 구성 (단기 1H/4H와 장기 일봉 EMA100 괴리를 함께 고려하도록 주입)
+            # 4. Groq 프롬프트 구성 (단기 1H/4H와 장기 일봉 EMA 괴리를 함께 고려하도록 주입)
             prompt = f"""당신은 최고 수준의 크립토 퀀트 헤지펀드 거시 시장 분석가입니다.
-제공된 비트코인(BTC) 다중 시간대 지표, 일봉 거시 레짐 스위치(1D EMA100), 시장 심리를 분석하여, 실시간 거시 레짐(Regime)과 리스크 수준을 판정하세요.
+제공된 비트코인(BTC) 다중 시간대 지표, 일봉 거시 레짐 스위치(1D EMA{ema_period}), 시장 심리를 분석하여, 실시간 거시 레짐(Regime)과 리스크 수준을 판정하세요.
 
 [시장 데이터]
 - 거래소: {self.exchange_scope.upper()}
@@ -212,7 +213,7 @@ class MarketIntelligenceService:
 - 1시간 단기 추세: EMA20={ema20_1h:,.0f} | EMA50={ema50_1h:,.0f} ({'🟢 단기 정배열(상승세)' if ema20_1h >= ema50_1h else '🔴 단기 역배열(하락세)'})
 - 최근 등락률: 1시간 {chg_1h:+.2f}% | 24시간 {chg_24h:+.2f}%
 - 4시간 중기 추세: {btc_4h_desc}
-- 일봉 거시 레짐 스위치 (1D EMA100): {macro_regime_desc}
+- 일봉 거시 레짐 스위치 (1D EMA{ema_period}): {macro_regime_desc}
 - 공포/탐욕 심리 지수: {fng_desc}
 
 [레짐 판정 기준]
@@ -223,8 +224,8 @@ class MarketIntelligenceService:
 - "CRASH": 급락 패닉셀 진행 중, 신규 매수 전면 차단 필요
 
 [거시·단기 정합성 규칙]
-- 일봉 거시 레짐 스위치가 MACRO_BEAR(1D EMA100 하회) 또는 MACRO_UNKNOWN(신규 추세 스윙 차단)이면, 1H/4H 단기 정배열이나 반등이 있더라도 이를 "BULL_TREND"로 과대 해석하지 말고 "BEAR_REGIME" 또는 "CAUTION_PULLBACK"으로 보수 판정하세요.
-- 위와 같이 단기와 거시가 괴리된 경우 market_summary에 "일봉 1D EMA100 하회(MACRO_BEAR)로 장기 하락장·신규 추세 스윙 차단 상태"와 단기 반등 맥락을 함께 명시하고, action_guideline에도 보수적 관망/방어 지침을 제시하세요.
+- 일봉 거시 레짐 스위치가 MACRO_BEAR(1D EMA{ema_period} 하회) 또는 MACRO_UNKNOWN(신규 추세 스윙 차단)이면, 1H/4H 단기 정배열이나 반등이 있더라도 이를 "BULL_TREND"로 과대 해석하지 말고 "BEAR_REGIME" 또는 "CAUTION_PULLBACK"으로 보수 판정하세요.
+- 위와 같이 단기와 거시가 괴리된 경우 market_summary에 "일봉 1D EMA{ema_period} 하회(MACRO_BEAR)로 장기 하락장·신규 추세 스윙 차단 상태"와 단기 반등 맥락을 함께 명시하고, action_guideline에도 보수적 관망/방어 지침을 제시하세요.
 
 [출력 요구사항 (JSON 필수)]
 반드시 마크다운 백틱 없이 순수 JSON 객체로만 응답하세요:

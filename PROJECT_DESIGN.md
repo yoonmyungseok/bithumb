@@ -40,4 +40,4 @@
 - 실거래와 격리된 진입 후보 병행 평가(연구 기록, 기본 비활성화)의 규칙·쿼터·조회 절차는 [운영 및 관측성](docs/project-design/operations-and-observability.md#진입-후보-병행-평가-연구-기록-기본-비활성화)을 따른다.
 - 거래 메모리 비동기 AI 사후 복기 및 레짐·전략별 교훈 선별 주입 규칙은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
 - 실거래와 격리된 Gemini + Groq BUY 전용 2중 합의 검증(관찰/Shadow 모드, 기본 비활성화)의 규칙·격리·비교 리포트 절차는 [운영 및 관측성](docs/project-design/operations-and-observability.md#buy-전용-2중-합의-검증-관찰--shadow-모드-기본-비활성화)과 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
-- BTC 1D EMA100 거시 레짐 스위치(하락장 추세 스윙 차단)와 1H 과매도 평균회귀(기본 관찰/Shadow 모드, `scripts/mr_shadow_report.py`) 규칙은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
+- BTC 1D EMA60 거시 레짐 스위치(하락장 추세 스윙 차단)와 1H 과매도 평균회귀(기본 관찰/Shadow 모드, `scripts/mr_shadow_report.py`) 규칙은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
