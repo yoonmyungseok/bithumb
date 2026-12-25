@@ -1,0 +1,43 @@
+{
+  "description": "읽기 전용 외부 거시경제 브리핑용 주요 미국 거시 일정 캘린더 (UTC ISO-8601 기준)",
+  "pre_window_minutes": 30,
+  "post_window_minutes": 15,
+  "events": [
+    {
+      "id": "us_cpi_2026_12",
+      "name": "미국 CPI(소비자물가지수) 발표",
+      "impact": "HIGH",
+      "timestamp_utc": "2026-12-10T13:30:00Z"
+    },
+    {
+      "id": "fomc_2026_12",
+      "name": "미국 FOMC 기준금리 결정",
+      "impact": "HIGH",
+      "timestamp_utc": "2026-12-16T19:00:00Z"
+    },
+    {
+      "id": "us_pce_2026_12",
+      "name": "미국 PCE 물가지수 발표",
+      "impact": "HIGH",
+      "timestamp_utc": "2026-12-23T13:30:00Z"
+    },
+    {
+      "id": "us_nfp_2027_01",
+      "name": "미국 비농업 고용지표(NFP) 발표",
+      "impact": "HIGH",
+      "timestamp_utc": "2027-01-08T13:30:00Z"
+    },
+    {
+      "id": "us_cpi_2027_01",
+      "name": "미국 CPI(소비자물가지수) 발표",
+      "impact": "HIGH",
+      "timestamp_utc": "2027-01-13T13:30:00Z"
+    },
+    {
+      "id": "fomc_2027_01",
+      "name": "미국 FOMC 기준금리 결정",
+      "impact": "HIGH",
+      "timestamp_utc": "2027-01-27T19:00:00Z"
+    }
+  ]
+}

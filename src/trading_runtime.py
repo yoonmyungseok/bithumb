@@ -6,17 +6,14 @@ The cycle prefix, priority exit, entry gating, stop-loss, buy execution, and ful
 
 from __future__ import annotations
 
-import json
-import os
 import math
+import os
 import time
-from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from dotenv import load_dotenv
 
 from cycle_observability import CycleGeminiDerivedBlockAggregator, CyclePerformanceSlice
-from exchange_adapter import ExchangeAdapter
 from gemini_analyzer import GeminiAnalyzer
 from market_intelligence import MarketIntelligenceService
 from order_safety import (
@@ -24,9 +21,37 @@ from order_safety import (
     calculate_risk_position_size,
     evaluate_buy_orderbook_impact,
 )
-from risk_manager import get_fear_and_greed_index, get_kst_now, get_kst_now_str
 from risk_controls import estimate_cost_adjusted_reward_risk
+from risk_manager import get_fear_and_greed_index, get_kst_now, get_kst_now_str
 from runtime import evaluate_swing_entry_cached
+from runtime.guards import (
+    _is_event_driven_holding_eval_enabled,
+    _load_external_macro_event_context,
+    validate_emergency_exit_safety,
+)
+from runtime.models import (
+    CyclePrefixResult,
+    EntryGatingResult,
+    MarketBuyInputs,
+    MarketEntryInputs,
+    MarketExitInputs,
+    MarketStopLossInputs,
+    TradingRuntimeConfig,
+    TradingRuntimeContext,
+    format_krw_display,
+)
+from runtime.models import (
+    ExchangeBuyProfile as ExchangeBuyProfile,
+)
+from runtime.models import (
+    ExchangeCycleProfile as ExchangeCycleProfile,
+)
+from runtime.models import (
+    ExchangeEntryProfile as ExchangeEntryProfile,
+)
+from runtime.models import (
+    ExchangeExitProfile as ExchangeExitProfile,
+)
 from runtime_config import get_exchange_env_setting, load_runtime_risk_settings
 from strategy_engine import (
     StrategyPolicy,
@@ -35,6 +60,7 @@ from strategy_engine import (
     calculate_partial_tp_limit_price,
     calculate_planned_entry_price_cap,
     calculate_portfolio_effective_btc_beta,
+    calculate_position_stop,
     calculate_relative_strength,
     calculate_swing_dynamic_exit_plan,
     calculate_vwap,
@@ -55,485 +81,7 @@ from strategy_engine import (
     select_completed_candles,
     should_block_for_minimum_candles,
     should_force_swing_data_unavailable_exit,
-    calculate_position_stop,
 )
-from trading_orchestrator import TradingOrchestrator
-
-
-def format_krw_display(amount: float) -> str:
-    """Preserve the legacy small-balance decimal formatting used in cycle logs."""
-    if (0 < amount < 100 or amount % 1 != 0) and amount < 1000:
-        return f"{amount:,.2f}원"
-    return f"{amount:,.0f}원"
-
-
-@dataclass(frozen=True)
-class ExchangeCycleProfile:
-    """Exchange-specific labels and factories that must not be mixed."""
-
-    exchange_key: str
-    reconcile_label: str
-    decision_exchange: str
-    log_prefix: str
-    extra_excluded_markets: frozenset[str] | Callable[[], frozenset[str]]
-    create_screener: Callable[[ExchangeAdapter], Any]
-    cycle_start_label: str
-    tier_label: str
-    tier_top_wording: str
-    summary_label: str
-    btc_crash_label: str
-    markets_log_prefix: str = ""
-    stale_orders_log_prefix: str = ""
-    market_analysis_log_label: str = "AI 퀀트 분석 시작"
-    skip_excluded_markets_in_loop: bool = False
-    cycle_error_log_prefix: str = ""
-    # 업비트만 사용: 스크리너 관찰 폭과 무관하게 런타임 분석·prefetch 상한
-    max_cycle_markets: int | None = None
-
-
-@dataclass(frozen=True)
-class ExchangeExitProfile:
-    """Exchange-specific exit labels and ratio overrides."""
-
-    partial_tp_log_prefix: str = ""
-    partial_tp_stage1_name: str = "1차 30%"
-    partial_tp_stage2_name: str = "2차 30%"
-    partial_tp_stage2_ratio: float = 30.0 / 70.0
-    render_trailing_chart: bool = True
-    time_stop_log_prefix: str = ""
-    time_stop_close_suffix: str = "신규 기회를 위해 시장가 전량 청산"
-    time_stop_recheck_active_exit: bool = False
-    entry_time_missing_log_template: str = (
-        "⏱️ [{market}] 진입 시점 미등록 포지션 감지 ➜ 현재 시간으로 보정 등록 ({now_str})"
-    )
-
-
-@dataclass(frozen=True)
-class ExchangeEntryProfile:
-    """Exchange-specific entry gating labels and pre-check behavior."""
-
-    signal_exchange: str
-    recovery_db_exchange: str
-    ws_unhealthy_label: str = "웹소켓"
-    hold_reason_fallback: str = ""
-    static_default_alloc_pct: float = 0.3
-    use_dynamic_default_alloc: bool = False
-    enforce_pre_entry_safety_gates: bool = False
-    block_on_reentry_denied: bool = False
-    require_minimum_candles: bool = False
-    include_candidate_metadata_in_latest: bool = True
-    whale_flow_requires_capability: bool = False
-    continue_on_inactive_status: bool = False
-    use_hold_price_fallbacks: bool = False
-
-
-@dataclass(frozen=True)
-class ExchangeBuyProfile:
-    """Exchange-specific stop-loss and buy execution behavior."""
-
-    exchange_name: str
-    enable_cycle_stop_loss: bool = False
-    render_stop_loss_chart: bool = True
-    render_buy_chart: bool = True
-    enforce_pre_buy_safety_gates: bool = False
-    block_unresolved_market: bool = False
-    block_duplicate_position: bool = False
-    block_alt_on_btc_crash: bool = False
-    use_slot_based_budget: bool = False
-    use_entry_price_guard: bool = False
-    use_simple_buy_log: bool = False
-    buy_log_prefix: str = ""
-    risk_guard_log_label: str = "리스크 가드"
-    entry_label_recovery: str = "반등 전용 축소"
-    entry_label_momentum: str = "모멘텀 돌파 소액"
-    entry_label_default: str = "AI 승인"
-    send_btc_crash_block_alert: Callable[[str, str, str], None] | None = None
-
-
-@dataclass(frozen=True)
-class TradingRuntimeConfig:
-    profile: ExchangeCycleProfile
-    exit_profile: ExchangeExitProfile
-    entry_profile: ExchangeEntryProfile
-    buy_profile: ExchangeBuyProfile
-    env_file: str | None
-    interval_minutes: int
-    gemini_api_key: str
-    is_bot_paused: Callable[[], bool]
-    min_order_krw: float
-    common_env_file: str | None = None
-    orderbook_slippage_enforcement: bool = False
-    # 빗썸만 AI 구성/분석 실패 시 전체 신규 BUY를 닫는 별도 안전 훅을 주입한다.
-    analyzer_factory: Callable[[], GeminiAnalyzer | None] | None = None
-    new_buy_block_reason: Callable[[], str] | None = None
-
-
-@dataclass
-class TradingRuntimeContext:
-    logger: Any
-    orchestrator: TradingOrchestrator
-    create_exchange_client: Callable[[], ExchangeAdapter]
-    order_journal: Any
-    fill_processor: Any
-    trailing_tracker: Any
-    realtime_engine: Any
-    risk_manager: Any
-    risk_guard: Any
-    bot_controller: Any
-    ws_client: Any
-    decision_db: Any
-    calculate_total_equity: Callable[[dict[str, Any], Any], float]
-    get_held_markets: Callable[[dict[str, Any], Any], list[str]]
-    get_portfolio_tiers: Callable[[float], tuple[int, float, int]]
-    order_executor: Any
-    chart_renderer: Any
-    cancel_bot_open_orders: Callable[[ExchangeAdapter, str | None], int]
-    cooldown_manager: Any
-    trade_memory: Any
-    latest_strategies: dict[str, dict[str, Any]]
-    strategy_cache_manager: Any
-    # 업비트 RISK_OFF 모멘텀 돌파 당일 손실 재진입 차단 (빗썸은 None).
-    risk_off_loss_reentry_guard: Any = None
-    ack_reconcile_scheduler: Any = None
-    telegram: Any = None
-
-
-@dataclass
-class MarketExitInputs:
-    exchange: ExchangeAdapter
-    market: str
-    korean_name: str
-    coin_available: float
-    avg_buy_price: float
-    current_price: float
-    coin_value: float
-    candles_5m: list[dict[str, Any]]
-    btc_regime: str
-    now_str: str
-    candles_1h: list[dict[str, Any]] | None = None
-    orderbook: dict[str, Any] | None = None
-    analyzer: GeminiAnalyzer | None = None
-    is_btc_crashing: bool = False
-    candles_4h: list[dict[str, Any]] | None = None
-
-
-@dataclass
-class MarketEntryInputs:
-    exchange: ExchangeAdapter
-    market: str
-    korean_name: str
-    candidate_type: str
-    candidate_metadata: dict[str, Any]
-    analyzer: GeminiAnalyzer | None
-    coin_available: float
-    avg_buy_price: float
-    current_price: float
-    coin_value: float
-    krw_available: float
-    candles_5m: list[dict[str, Any]]
-    candles_1h: list[dict[str, Any]]
-    orderbook: dict[str, Any]
-    btc_regime: str
-    btc_status_msg: str
-    is_btc_crashing: bool
-    is_cooldown: bool
-    is_extreme_fear: bool
-    is_bot_paused: bool
-    is_kill_switch: bool
-    is_entry_ready: bool
-    dyn_max_pos_pct: float
-    now_str: str
-    audit_decision: Callable[[str, str, str, list[str], dict[str, Any]], None]
-    allow_ai_analysis: bool = True
-    # 같은 5분 사이클의 상관된 후발 모멘텀 동시 추격을 막는 단일 신규 주문 슬롯이다.
-    momentum_entry_slot_available: bool = True
-    # 4H 데이터 부재는 모든 신규 BUY를 fail-closed로 막기 위한 별도 입력이다.
-    candles_4h: list[dict[str, Any]] = field(default_factory=list)
-    # 조회 장애와 실제 희소 상장 이력을 구분해 빈 응답이 신규상장 경로로 우회하지 못하게 한다.
-    four_hour_history_status: str | None = None
-    # 사이클 prefix에서 1회 확보한 BTC 5분봉(RS 계산 공유용). 비어 있으면 per-market REST 폴백.
-    btc_candles_5m: list[dict[str, Any]] | None = None
-    # 병행 평가 연구용 감사 기록에서 AI 예산 소진을 명시적으로 판별하기 위한 선택적 잔여 예산.
-    ai_budget_remaining: int | None = None
-    # BTC 1D EMA100 거시 추세 레짐 판정 결과(하락장 추세 스윙 차단 및 1H 평균회귀 스위치용).
-    macro_regime_state: dict[str, Any] | None = None
-    # 사이클당 1회 조회한 BTC 4H 캔들(스윙 롤링 24H/72H RS 산출용, 종목별 추가 API 호출 0회).
-    btc_candles_4h: list[dict[str, Any]] | None = None
-    # AI 포트폴리오 맥락 주입용 선택적 보유·노출·베타 상태.
-    held_markets: list[str] = field(default_factory=list)
-    current_total_equity: float = 0.0
-    portfolio_beta_state: dict[str, Any] | None = None
-
-
-@dataclass
-class EntryGatingResult:
-    should_continue: bool
-    status: str = "ACTIVE"
-    action: str = "HOLD"
-    entry_price: float = 0.0
-    target_price: float = 0.0
-    stop_loss: float = 0.0
-    alloc_pct: float = 0.0
-    reason: str = ""
-    use_recovery_rebound: bool = False
-    use_momentum_breakout: bool = False
-    use_new_listing: bool = False
-    effective_candidate_type: str = ""
-    selected_entry: dict[str, Any] = field(default_factory=dict)
-    recovery_entry: dict[str, Any] = field(default_factory=dict)
-    local_entry: dict[str, Any] = field(default_factory=dict)
-    reentry_allowed: bool = True
-    reentry_reason: str = ""
-    is_holding: bool = False
-    latest_strategy_record: dict[str, Any] = field(default_factory=dict)
-    called_ai: bool = False
-    consensus_id: str = ""
-
-
-@dataclass
-class MarketStopLossInputs:
-    exchange: ExchangeAdapter
-    market: str
-    korean_name: str
-    coin_available: float
-    avg_buy_price: float
-    current_price: float
-    coin_value: float
-    stop_loss: float
-    target_price: float
-    reason: str
-    candles_5m: list[dict[str, Any]]
-
-
-@dataclass
-class MarketBuyInputs:
-    exchange: ExchangeAdapter
-    market: str
-    korean_name: str
-    candidate_type: str
-    momentum_phase: str
-    entry_price: float
-    target_price: float
-    stop_loss: float
-    alloc_pct: float
-    reason: str
-    use_recovery_rebound: bool
-    selected_entry: dict[str, Any]
-    coin_available: float
-    coin_value: float
-    krw_available: float
-    current_price: float
-    orderbook: dict[str, Any]
-    candles_5m: list[dict[str, Any]]
-    is_bot_paused: bool
-    is_kill_switch: bool
-    is_entry_ready: bool
-    is_btc_crashing: bool
-    btc_status_msg: str
-    current_total_equity: float
-    held_markets: list[str]
-    dyn_max_positions: int
-    dyn_max_pos_pct: float
-    now_str: str
-    audit_decision: Callable[[str, str, str, list[str], dict[str, Any]], None]
-    # 주문 실행 경계는 후보 메타데이터를 다시 해석하지 않고 상위 게이트가 확정한 전략 모드만 사용한다.
-    strategy_mode: str = "SCALP"
-    btc_regime: str = "NORMAL"
-    candles_4h: list[dict[str, Any]] = field(default_factory=list)
-    candles_1h: list[dict[str, Any]] = field(default_factory=list)
-    btc_candles_4h: list[dict[str, Any]] | None = None
-    market_breadth: dict[str, Any] | None = None
-    portfolio_beta_state: dict[str, Any] | None = None
-    consensus_id: str = ""
-
-
-@dataclass
-class CyclePrefixResult:
-    exchange: ExchangeAdapter
-    analyzer: GeminiAnalyzer | None
-    now_dt: Any
-    now_str: str
-    raw_markets: str
-    is_auto_mode: bool
-    min_trade_val: float
-    min_change: float
-    max_change: float
-    btc_crash_pct: float
-    is_btc_crashing: bool
-    btc_regime: str
-    btc_status_msg: str
-    balances: dict[str, Any]
-    krw_available: float
-    current_total_equity: float
-    held_markets: list[str]
-    is_kill_switch: bool
-    daily_pnl: float
-    is_cooldown: bool
-    cd_minutes: int
-    dyn_max_positions: int
-    dyn_max_pos_pct: float
-    dyn_top_count: int
-    target_markets: list[str]
-    prefetched_market_inputs: dict[str, dict[str, Any]]
-    candle_prefetch_cache: dict[str, dict[str, Any]]
-    screened_candidate_metadata: dict[str, dict[str, Any]]
-    excluded_markets: frozenset[str]
-    cycle_id: str
-    audit_decision: Callable[[str, str, str, list[str], dict[str, Any]], None]
-    bot_state_badge: str = field(default="")
-    is_extreme_fear: bool = False
-    btc_candles_5m: list[dict[str, Any]] = field(default_factory=list)
-    # 사이클 prefix에서 판정한 BTC 1D EMA100 거시 레짐 상태를 시장 루프로 전달한다.
-    macro_regime_state: dict[str, Any] | None = None
-
-
-def validate_emergency_exit_safety(
-    market: str,
-    korean_name: str,
-    current_price: float,
-    avg_buy_price: float,
-    pnl_pct_current: float,
-    hold_duration_sec: float,
-    ai_eval: dict[str, Any],
-    candles_5m: list[dict[str, Any]] | None,
-    is_btc_crashing: bool = False,
-    is_bot_managed: bool = True,
-    candles_1h: list[dict[str, Any]] | None = None,
-    is_swing: bool = False,
-) -> tuple[bool, str, str]:
-    """AI EMERGENCY_EXIT의 과민 반응 및 성급한 털림을 방지하는 확정적 6중 안전 가드.
-
-    Returns:
-        (is_approved, guard_reason, fallback_action)
-        - is_approved: True면 긴급 탈출 시장가 매도 집행
-        - guard_reason: 승인 또는 차단/완화 상세 사유
-        - fallback_action: 차단 시 대체할 행동 ('HOLD' 또는 'TIGHTEN_STOP')
-    """
-    # [가드 1] 수동/외부 매수 포지션 보호: 봇이 진입하지 않은 종목은 자동 긴급 매도에서 완전 제외
-    if not is_bot_managed:
-        return (
-            False,
-            "수동 관리 포지션 보호: 봇 매수 이력이 없는 외부/수동 잔고는 자동 긴급 매도 대상에서 제외됩니다.",
-            "HOLD",
-        )
-
-    # [가드 1-1] 스윙(SWING) 포지션 보호: 중기 추세 추종 종목은 5분봉 단기 AI 비상탈출을 차단하고 4H 추세/정규 스윙 손절선(-5.5%) 준수
-    if is_swing:
-        return (
-            False,
-            f"스윙 포지션 보호: 중기 추세추종 종목({korean_name})은 5분봉 단기 AI 비상탈출 대상에서 제외되며 정규 스윙 손절선(-5.5%) 및 4H EMA20 추세를 따릅니다.",
-            "HOLD",
-        )
-
-    # [가드 2] AI 신뢰도(Confidence) 임계치 검증 (80점 미만 시 비상 탈출 불허)
-    confidence = int(ai_eval.get("confidence") or 70)
-    if confidence < 80 and not is_btc_crashing:
-        return (
-            False,
-            f"AI 신뢰도 부족({confidence}점 < 기준 80점)으로 긴급 탈출 보류 (정상 추세 관망)",
-            "HOLD",
-        )
-
-    # [가드 3] 진입 직후 노이즈 보호 (15분 / 900초 미만)
-    # 진입 후 15분 이내의 잔파동/스프레드에 의한 조기 털림 방지
-    if hold_duration_sec < 900.0:
-        # 손실률이 -2.0% 이하로 급락하거나 대장주(BTC) 급락 경보가 아닌 한 차단
-        if pnl_pct_current > -2.0 and not is_btc_crashing:
-            return (
-                False,
-                f"진입 초기 노이즈 보호: 보유 {hold_duration_sec / 60.0:.1f}분 (<15분) 및 경미 손익({pnl_pct_current:+.2f}% > -2.00%) 구간으로 탈출 유보",
-                "HOLD",
-            )
-
-    # [가드 4] 경미 손실/약보합 구간 시장가 투매 차단 (손익률 >= -1.20%)
-    # -1.2% 이내의 경미한 손실에서 시장가로 매도하면 슬리피지/수수료로 손실이 확정되므로 차단하고 손절선 상향으로 완화
-    if pnl_pct_current >= -1.20:
-        return (
-            False,
-            f"약보합/경미 손실 구간 보호({pnl_pct_current:+.2f}% >= -1.20%): 시장가 투매 대신 TIGHTEN_STOP(방어 손절선)으로 완화",
-            "TIGHTEN_STOP",
-        )
-
-    # [가드 5] 캔들/모멘텀 기술적 확인 (단순 호가창 일시 왜곡 필터링)
-    if candles_5m and len(candles_5m) >= 2 and pnl_pct_current > -1.5 and not is_btc_crashing:
-        latest_c = candles_5m[0]
-        o_price = float(latest_c.get("opening_price", 0.0) or 0.0)
-        c_price = float(latest_c.get("trade_price", 0.0) or 0.0)
-        # 최신 5분봉이 양봉(종가 >= 시가)인 경우 일시적 호가 왜곡으로 판단하여 탈출 유보
-        if o_price > 0 and c_price >= o_price:
-            return (
-                False,
-                f"캔들 퀀트 검증: 최신 5분봉 양봉 지지 유지(시가 {o_price:,.0f} <= 종가 {c_price:,.0f})로 탈출 유보",
-                "HOLD",
-            )
-
-    # [가드 6] MTF 1시간봉 대세 상승 지지 보호 (상위 타임프레임 추세 추종)
-    # 1시간봉이 EMA20 위에서 우상향 지지 중이고 손실이 -2.0% 이내라면, 5분봉 단기 윗꼬리/체결강도 저하에 의한 털림 방지
-    if candles_1h and len(candles_1h) >= 20 and pnl_pct_current > -2.0 and not is_btc_crashing:
-        prices_1h = [float(c.get("trade_price", 0.0) or 0.0) for c in candles_1h]
-        ema20_1h = calculate_ema(prices_1h, 20)
-        curr_1h = prices_1h[0] if prices_1h else current_price
-        if curr_1h >= ema20_1h * 0.998:
-            return (
-                False,
-                f"MTF 1H 대세 상승 지지 유지 (1H {curr_1h:,.1f} >= EMA20 {ema20_1h:,.1f}): 5분봉 단기 흔들기 투매 방지 및 TIGHTEN_STOP으로 완화",
-                "TIGHTEN_STOP",
-            )
-
-    # 모든 안전 가드 통과: 실제 급락/세력 덤핑 위험 확인
-    return (
-        True,
-        f"다층 안전 가드 통과 (손익: {pnl_pct_current:+.2f}%, 신뢰도: {confidence}점, 보유: {hold_duration_sec / 60.0:.1f}분) ➜ 긴급 탈출 승인",
-        "EMERGENCY_EXIT",
-    )
-
-
-def _load_external_macro_event_context(
-    exchange_scope: str,
-    *,
-    max_age_sec: float = 3600.0,
-) -> dict[str, Any] | None:
-    """외부 매크로 브리핑 JSON에서 김치 프리미엄·거시 이벤트 정보를 읽기 전용으로 로드한다(Fail-Open)."""
-    scope = str(exchange_scope or "upbit").strip().lower() or "upbit"
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(repo_root, "data", scope, "external_macro_briefing.json")
-    try:
-        if not os.path.exists(path):
-            return None
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-        if not isinstance(data, dict):
-            return None
-        updated_at = float(data.get("updated_at", 0.0) or 0.0)
-        if updated_at <= 0 or (time.time() - updated_at) > max_age_sec:
-            return None
-        cal = data.get("calendar") if isinstance(data.get("calendar"), dict) else {}
-        next_ev = cal.get("next_event") if isinstance(cal.get("next_event"), dict) else None
-        next_event_desc = "없음"
-        if next_ev:
-            ev_name = str(next_ev.get("name") or "").strip()
-            hours_left = cal.get("hours_to_next_event")
-            if ev_name:
-                if isinstance(hours_left, (int, float)) and math.isfinite(float(hours_left)):
-                    next_event_desc = f"{ev_name} ({float(hours_left):.1f}h 후)"
-                else:
-                    next_event_desc = ev_name
-        return {
-            "kimchi_premium_pct": data.get("kimchi_premium_pct"),
-            "kimchi_label": str(data.get("kimchi_label") or ""),
-            "event_window_active": bool(cal.get("event_window_active", False)),
-            "upcoming_24h": bool(cal.get("upcoming_24h", False)),
-            "next_event_desc": next_event_desc,
-            "mood": str(data.get("mood") or ""),
-        }
-    except Exception:
-        return None
-
-
-def _is_event_driven_holding_eval_enabled() -> bool:
-    """보유 포지션 이벤트 드리븐 AI 평가 활성 여부(롤백 토글)."""
-    raw = os.getenv("UPBIT_EVENT_DRIVEN_HOLDING_EVAL_ENABLED", "true").strip().lower()
-    return raw not in ("0", "false", "no", "off")
 
 
 class TradingCycleEngine:

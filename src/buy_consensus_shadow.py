@@ -873,6 +873,7 @@ def generate_shadow_daily_summary(
         if fetch_outcomes:
             try:
                 import requests
+
                 from parallel_entry_eval.outcomes import compute_candidate_outcome
                 from parallel_entry_eval.selector import parse_utc_timestamp
 

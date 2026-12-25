@@ -1,5 +1,16 @@
 # 변경 이력
 
+## 2026-12-25 Phase 3 P3-3 운영 위생 정비 및 P3-1 리팩터링 Step 1 설계
+
+- **임시 테스트 파일 Git 추적 제거 및 `.gitignore` 정비 (`.gitignore`, `_test.vbs`, `_wtest.txt`)**:
+  - 저장소 내 참조가 없는 Windows 임시 테스트 파일 `_test.vbs`, `_wtest.txt`를 `git rm --cached`로 추적 제거하고 `.gitignore`에 `/_test.vbs`, `/_wtest.txt` 재추적 방지 규칙을 추가했다.
+  - `config/macro_events.json`은 미국 CPI/FOMC/PCE/NFP 발표 일정만 포함된 공개 캘린더로 민감정보가 없음을 확인해 `.gitignore`에 `!config/macro_events.json` 예외 규칙을 반영했다(`config/service_account.json` 제외 유지).
+- **`src/` Ruff 잔여 7건 정리 (`ruff check src` 0 errors)**:
+  - `I001` import 정렬 5건(`src/backtest.py`, `src/backtest_runner.py`, `src/buy_consensus_shadow.py`, `src/order_safety/fill_processor.py`, `src/trading_runtime.py`)과 `F401` 미사용 import 2건(`src/bot_controller.py`의 `AIProviderTelemetry`, `src/market_context_reporter.py`의 `dataclass`)을 제거/정렬했다.
+- **P3-1 구조 리팩터링 Step 1~2 구현 완료 (`src/runtime/models.py`, `src/runtime/guards.py`, `src/trading_runtime.py`)**:
+  - Step 1: `src/trading_runtime.py` L63-L387의 순수 DTO 12종 및 `format_krw_display()`를 `src/runtime/models.py`로 분리하고(`TYPE_CHECKING`으로 순환 import 차단), `src/trading_runtime.py`에서 모든 심볼을 그대로 re-export해 기존 import 경로·외부 인터페이스·테스트 `mock.patch` 경로를 100% 보존했다.
+  - Step 2: `validate_emergency_exit_safety()`, `_load_external_macro_event_context()`(`src/runtime/guards.py` 기준 `repo_root` 3단계 상위 보정 포함), `_is_event_driven_holding_eval_enabled()`를 `src/runtime/guards.py`로 분리하고 `src/trading_runtime.py`에서 re-export했다.
+
 ## 2026-12-25 Phase 2 잔여 P2-4 리포트 시차 분산 · 실시간 잔고/청산 비동기 경계 · 핫 리로드 영속화
 
 - **09:00 KST 일일 리포트 시차 분산 및 분리 스위치 (`src/trading_bot_bootstrap.py`)**:

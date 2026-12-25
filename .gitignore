@@ -14,6 +14,8 @@
 # 구글 서비스 계정 키 파일 (JSON)
 config/*.json
 !config/.gitkeep
+# 민감정보 없는 공개 거시경제 일정 캘린더는 추적한다.
+!config/macro_events.json
 service_account.json
 credentials.json
 
@@ -73,6 +75,8 @@ reports/
 *.audit.json
 .watchdog*
 .heartbeat*
+/_test.vbs
+/_wtest.txt
 
 # SQLite 데이터베이스 및 저널 파일
 *.db
