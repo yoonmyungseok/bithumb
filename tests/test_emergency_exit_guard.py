@@ -219,23 +219,35 @@ def test_is_bot_managed_position():
     engine.context.order_journal = journal
     engine.context.trailing_tracker.get_entry_time.return_value = 0.0
 
-    # 케이스 1: 봇이 매수한 포지션
+    # 케이스 1: 봇이 매수하고 REST 대사로 체결 확정된 포지션
     journal.orders = [
-        {"market": "KRW-BTC", "side": "bid", "status": "FILLED"},
+        {"market": "KRW-BTC", "side": "bid", "status": "FILLED", "processed_executed_volume": 1.0},
     ]
     assert TradingCycleEngine._is_bot_managed_position(engine, "KRW-BTC") is True
 
     # 케이스 2: 봇이 전량 매도 완료 후 남은 잔고 (수동 매수)
     journal.orders = [
-        {"market": "KRW-TRUMP", "side": "bid", "status": "FILLED"},
-        {"market": "KRW-TRUMP", "side": "ask", "status": "FILLED", "exit_reason": "TRAILING_STOP"},
+        {"market": "KRW-TRUMP", "side": "bid", "status": "FILLED", "processed_executed_volume": 10.0},
+        {
+            "market": "KRW-TRUMP",
+            "side": "ask",
+            "status": "FILLED",
+            "processed_executed_volume": 10.0,
+            "exit_reason": "TRAILING_STOP",
+        },
     ]
     assert TradingCycleEngine._is_bot_managed_position(engine, "KRW-TRUMP") is False
 
     # 케이스 3: 봇이 분할 매도(PARTIAL_TP)한 후 남은 잔여 포지션
     journal.orders = [
-        {"market": "KRW-ETH", "side": "bid", "status": "FILLED"},
-        {"market": "KRW-ETH", "side": "ask", "status": "FILLED", "exit_reason": "PARTIAL_TP_1"},
+        {"market": "KRW-ETH", "side": "bid", "status": "FILLED", "processed_executed_volume": 2.0},
+        {
+            "market": "KRW-ETH",
+            "side": "ask",
+            "status": "FILLED",
+            "processed_executed_volume": 0.6,
+            "exit_reason": "PARTIAL_TP_1",
+        },
     ]
     assert TradingCycleEngine._is_bot_managed_position(engine, "KRW-ETH") is True
 

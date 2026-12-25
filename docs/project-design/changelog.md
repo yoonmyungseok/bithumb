@@ -1,5 +1,44 @@
 # 변경 이력
 
+## 2026-12-25 Phase 2 백테스트 결정성 · 안전 오버라이드 · KPI 정합화 (P2-1 ~ P2-2)
+
+- **P2-1 전략 벽시계 시간 누수 제거 · 락 보호 · 백테스트 정합화 (`src/strategy_engine.py`, `src/backtest.py`, `src/backtest_runner.py`)**:
+  - `entry_signal()`과 `get_time_stop_bars_5m()`에 `eval_dt: datetime | None = None`을 추가하고 `backtest.py`에서 캔들 시각을 전달해 실행 시간대에 따라 결과가 달라지는 벽시계 의존성을 제거했다.
+  - `StrategyPolicy.FEE_RATE`를 업비트 표준(`0.0005`)으로 통일하고, `check_macro_shock_v_shape_release()`의 `_MACRO_SHOCK_STATE` 쓰기에 `_MACRO_SHOCK_LOCK`을 적용했다.
+  - `QuantBacktester.run_backtest()`의 매수 수수료 누락(`unit_cost = trade_budget / position_vol`)과 SWING 모드 단타 타임스탑 오작동을 수정하고, `run_portfolio_backtest()`의 익봉 시가 체결 전 `curr_btc_regime == "CRASH"` 차단 가드를 추가했다.
+  - `BacktestRunner`의 `CONFIG_TO_POLICY_MAP["MAX_TOTAL_EXPOSURE_PCT"]`를 `REGIME_MAX_EXPOSURE.NORMAL`로 교정하고, 전역 오버라이드에 `_GLOBAL_POLICY_OVERRIDE_LOCK` 직렬화와 SWING 워밍업 봉(`+1008`) 조회를 적용했다.
+- **P2-2 KPI 단일 SSOT 정합화 (`src/confirmed_fill_performance.py`, `src/trade_memory.py`)**:
+  - `get_24h_quant_summary()`에서 `daily_stats` 미존재 시 `1,200,000원` 하드코딩 폴백을 제거해 `pnl_pct`/`mdd_pct`를 `None`으로 명시하고, 0원 손익 거래를 `even_trades`로 분리 집계하도록 수정했다.
+  - `TradeMemoryManager.get_position_level_stats()`에서 `position_id` 누락 시 `market`만으로 과거 별개 거래를 병합하지 않고 `trade_id`/개별 건 기준으로 격리했다.
+- **회귀 테스트 (`tests/test_phase2_fixes.py`)**: `FEE_RATE`, `eval_dt` 결정성, `REGIME_MAX_EXPOSURE.NORMAL` 오버라이드·원복, 24h KPI `None`/`even_trades`, `position_id` 미병합 테스트를 추가했다.
+
+## 2026-12-25 Phase 1 안정화 수정 (P1-1 ~ P1-4)
+
+- **P1-1 트레이딩 코어·리스크·WebSocket 버그 수정 (`src/trading_runtime.py`, `src/realtime_engine.py`, `src/order_safety/risk_off_loss_reentry.py`, `src/upbit_websocket.py`, `src/bot_controller.py`)**:
+  - `btc_candles_4h` 캐시 키(`"KRW-BTC"`) 및 `exchange.get_candles(unit=240, count=30, market="KRW-BTC")` 시그니처 불일치(`TypeError`)를 수정했다.
+  - `_should_run_holding_eval()`의 `select_completed_candles(..., 20)` 인자 오용과 `calculate_ema()` 역순 입력을 교정했다.
+  - 실시간 손절·하드스탑 `exit_reason`에 표준 접두어(`HARD_STOP:`/`STOP_LOSS:`/`AI_TIGHTENED_STOP:`)를 부여하고 `qualifies_risk_off_loss_reentry_record()`가 `HARD-STOP`·`SWING_TREND_STOP`·한국어 손절 사유를 인식하도록 통합했다.
+  - `realtime_engine.on_price_tick()`에 `MR_TP` 실시간 익절 분기와 `get_order_by_client_id` 우선 조회를 추가하고, `UpbitWebSocketClient._send_subscription()` 실패 시 `subscription_error`를 기록하도록 수정했다.
+  - `BotController.get_dashboard_data()`가 하드코딩 `"NORMAL"` 대신 `trailing_tracker.current_btc_regime` 실값을 반환하도록 개선했다.
+- **P1-2 리포터·인텔리전스·브리핑 런타임 버그 수정 (`src/market_intelligence.py`, `src/daily_quant_reporter.py`, `src/analysis_24h_generator.py`, `src/external_macro_briefing.py`, `src/dashboard_server.py`)**:
+  - `MarketIntelligenceService.is_available()` 괄호 누락(항상 Truthy), `DailyQuantReportGenerator.generate()` 매월 1·2일 `ValueError`(`timedelta` 전환) 및 가짜 BTC 시세 폴백 제거(`available: False`), `Analysis24hGenerator.run_with_failures()` 0종목 반환 튜플(`[], []`), `fetch_exchange_btc_krw_price()` 미정의 변수 `scope` → `exchange_scope`, `dashboard_server.py` `field_def.name` → `field_def.label`을 수정했다.
+- **P1-3 대시보드 프론트엔드·`combined`·분석 정합화 (`dashboard/src/app.js`, `dashboard/reports.html`, `dashboard/src/modules/formatters.js`, `src/dashboard_server.py`, `src/analytics_advisor.py`)**:
+  - 설정 모달 기본값 복원(`updateSlotsBreakdownDisplay` 제거 + `percent` 변환), 설정 이력(`ts_kst`/`before`/`after`), Advisor 백테스트(`baseline`), 전략 분석 새로고침 캐시 우회(`forceRefresh`), `reports.html` 빈 목록 무한 스피너를 수정했다.
+  - `combined` 집계(`feed`, `private_ws`, Gemini 한도)에서 비활성 거래소(`bithumb`)를 제외하고, `analytics_advisor`가 `CommonConfigManager` 실설정 우선 참조 및 캐시 32건 상한을 유지하도록 수정했으며, `renderFactorChips()`의 `factors` 미수신 시 임의 합성을 중단했다.
+- **P1-4 `sheets_sync` 읽기 전용 저널 재로드 및 로그 로테이션 (`src/sheets/manual_position_collector.py`, `src/sheets/sync_worker.py`, `start_sheets_sync.sh`)**:
+  - `ManualPositionCollector`가 `OrderJournal`/`trading.db` 연결 없이 매 주기 `order_journal.json`을 `allow_repair=False`로 재조회하도록 개선하고, `sheets_sync.log` 일별 로테이션(`TimedRotatingFileHandler`, 7일 보존) 및 stdout 2중 기록 분리를 적용했다.
+- **회귀 테스트 (`tests/test_phase1_fixes.py`)**: P1-1 ~ P1-4 핵심 결함 재현 및 회귀 방지 테스트를 추가했다.
+
+## 2026-12-25 Phase 0 긴급 안전·웹 보안·데드락·데이터 보호 핫픽스 (P0-1 ~ P0-7)
+
+- **P0-1 긴급 매도 수동 자산 격리 및 취소 대사 일원화 (`src/bot_controller.py`, `src/main_upbit.py`)**: `execute_panic_sell()`에 `is_exit_allowed()`·`get_bot_position_volume()` 상한·`locked` 포함 잔고 재조회·`acquire_exit_lock()`을 적용해 수동 매수 코인 투매를 차단하고, `cancel_bot_open_orders()`가 `realtime_engine` 위임 또는 `fill_processor` 주입으로 취소 직전 부분 체결 회계 유실을 방지하도록 수정했다.
+- **P0-2 AB-BA 데드락 해소 (`src/risk_manager.py`)**: `TrailingStopTracker.reconcile_markets()`가 `self._lock` 진입 전에 `order_journal` 스냅샷을 먼저 조회하도록 변경해 `order_journal._lock → trailing_tracker._lock` 단방향 락 계층을 확립했다.
+- **P0-3 재정정 순서 및 분할익절 중 손절 마비 해소 (`src/trading_orchestrator.py`, `src/realtime_engine.py`, `src/trading_bot_bootstrap.py`)**: `refresh_portfolio()`에서 `valuation_ready` 확정 후에만 `requote_pending_orders()`를 호출하고 취소 전 시세·쿨다운·호가 1차 검증을 추가했다. `PARTIAL_TP` 지정가 30초 TTL을 메인 루프 5초 주기 경량 점검으로 분리하고, 미체결 `PARTIAL_TP` 진행 중에도 `balance+locked` 기준 급락 손절·하드스탑이 우선 집행되도록 보강했다.
+- **P0-4 주문 저널 동시성·정밀도·대사 복귀 보강 (`src/order_safety/journal.py`, `src/order_safety/fill_processor.py`)**: `OrderJournal._save()` 락 보호, `get_active_position_id()`, `1e-8` 수량 잔차 허용, `clear_accounting_block()` 추가 및 `complete_reconciliation_if_safe()`가 정상 `OPEN`/`PARTIALLY_FILLED` 주문을 계좌 전역 차단으로 오판하지 않도록 수정했다.
+- **P0-5/P0-6 웹 보안·Tailscale 인증·CSRF/XSS 방어 (`src/trading_bot_bootstrap.py`, `src/web_common.py`, `src/dashboard_server.py`, `src/web_server.py`, `src/process_manager.py`, `dashboard/src/`)**: 내부 코어 API `127.0.0.1` 고정, 개인 Tailscale IP 하드코딩 제거, 비로컬 바인딩 시 `DASHBOARD_ACTION_TOKEN` Fail-Closed(읽기·제어 API 모두 인증), `POST` `Host`/`Origin`/`Sec-Fetch-Site`/`Content-Type: application/json` 검증, `ALLOWED_REMOTE_ACTIONS` 화이트리스트, 보안 응답 헤더 추가, 프론트엔드 `candidateFilter`·`formatReason`·모바일 카드·`formatters.js`·`sanitize.js`·`web_server._render_html` XSS 제거 및 차트 모달 이벤트 위임 전환을 적용했다.
+- **P0-7 저장소 Split-Brain 차단 및 Graceful Shutdown (`src/state_store.py`, `src/confirmed_fill_performance.py`, `src/market_context_reporter.py`, `src/process_manager.py`, `src/trading_watchdog.py`)**: `write_json_atomically()`에 POSIX `fcntl.flock` 및 `.bak` 원자 교체를 적용하고 비원자 폴백을 제거했으며, 읽기 전용 소비자에 `allow_repair=False`를 적용했다. `process_manager.py`에 `ps` 커맨드라인 검증과 `SIGTERM → 대기 → SIGKILL`을 적용하고, `trading_watchdog.py`의 락 선확보 후 PID 원자 기록·락 파일 unlink 금지·스폰 핸들 FD 누수 수정을 반영했다.
+- **회귀 테스트 (`tests/test_phase0_critical_fixes.py`)**: P0-1 ~ P0-7 전체 핵심 시나리오 회귀 테스트를 추가했다.
+
 ## 2026-12-25 거시 레짐 1D EMA60 전환, 워밍업 200봉 교정, Groq/대시보드 정합화, 평균회귀 관측성 개선
 
 - `StrategyPolicy.MACRO_BTC_EMA_PERIOD`를 `100` → `60`으로 변경했다(2022~2026 `KRW-BTC` 확정 일봉 1,599개 연도별 검증 기반: `EMA60` 4년 연속 플러스, 전체 `+315.8%`, MDD `-18.3%`, Calmar `2.48`). 기존 DB·로그·테스트 계약 호환을 위해 `ema100`/`btc_1d_ema100` 키 이름은 보존하고 `macro_regime.ema_period`로 실제 기간을 명시한다.

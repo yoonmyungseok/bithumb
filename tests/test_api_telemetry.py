@@ -229,9 +229,8 @@ class TestGeminiTelemetry(unittest.TestCase):
 
 class TestDashboardServerApiUsage(unittest.TestCase):
     def test_aggregated_status_includes_api_usage(self):
-        """대시보드 통합 상태 응답에 api_usage가 포함되는지 검증"""
+        """대시보드 통합 상태 응답이 업비트 단독 운영 기준으로 api_usage를 집계하는지 검증"""
         server = UnifiedDashboardServer(port=18999)
-        # Mock status responses
         bithumb_mock = {
             "online": True,
             "total_equity": 1000000.0,
@@ -253,12 +252,12 @@ class TestDashboardServerApiUsage(unittest.TestCase):
             agg = server.get_aggregated_status()
             combined = agg["combined"]
             self.assertIn("api_usage", combined)
-            self.assertEqual(combined["api_usage"]["bithumb"]["total_calls"], 50)
+            # 비활성화된 bithumb은 combined 집계에서 제외되고 빈 객체로 유지된다.
+            self.assertEqual(combined["api_usage"]["bithumb"], {})
             self.assertEqual(combined["api_usage"]["upbit"]["total_calls"], 120)
-            self.assertEqual(combined["api_usage"]["gemini"]["api_calls"], 25)
-            self.assertEqual(combined["api_usage"]["gemini"]["cache_hits"], 13)
-            self.assertEqual(combined["api_usage"]["gemini_bithumb"]["api_calls"], 10)
-            self.assertEqual(combined["api_usage"]["gemini_bithumb"]["cache_hits"], 5)
+            self.assertEqual(combined["api_usage"]["gemini"]["api_calls"], 15)
+            self.assertEqual(combined["api_usage"]["gemini"]["cache_hits"], 8)
+            self.assertEqual(combined["api_usage"]["gemini_bithumb"], {})
             self.assertEqual(combined["api_usage"]["gemini_upbit"]["api_calls"], 15)
             self.assertEqual(combined["api_usage"]["gemini_upbit"]["cache_hits"], 8)
 

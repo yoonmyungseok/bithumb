@@ -88,12 +88,22 @@ class PrivateWsQueueOverflowTests(unittest.TestCase):
         self.assertTrue(journal.is_entry_ready())
 
     def test_complete_reconciliation_stays_pending_with_unresolved_order(self):
+        """미확정 상태(UNKNOWN) 주문이 있으면 계좌 전역 대사 복귀가 차단되어야 한다."""
+        journal = OrderJournal(data_dir=self.test_dir, exchange_scope="upbit")
+        client_id = journal.record_intent("KRW-BTC", "bid", 1.0, 100.0, "limit", exchange="upbit")
+        journal.mark(client_id, OrderStatus.UNKNOWN, exchange_uuid="uuid-1")
+        journal.suspend_entry_for_reconciliation("private_ws_queue_full")
+        self.assertFalse(journal.complete_reconciliation_if_safe())
+        self.assertFalse(journal.is_entry_ready())
+
+    def test_complete_reconciliation_allows_ready_with_normal_open_order(self):
+        """정상 미체결(OPEN) 주문은 종목 단위로만 중복 차단하며 계좌 전역 대사 복귀는 허용한다."""
         journal = OrderJournal(data_dir=self.test_dir, exchange_scope="upbit")
         client_id = journal.record_intent("KRW-BTC", "bid", 1.0, 100.0, "limit", exchange="upbit")
         journal.mark(client_id, OrderStatus.OPEN, exchange_uuid="uuid-1")
         journal.suspend_entry_for_reconciliation("private_ws_queue_full")
-        self.assertFalse(journal.complete_reconciliation_if_safe())
-        self.assertFalse(journal.is_entry_ready())
+        self.assertTrue(journal.complete_reconciliation_if_safe())
+        self.assertTrue(journal.is_entry_ready())
 
 
 if __name__ == "__main__":

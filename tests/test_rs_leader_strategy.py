@@ -28,25 +28,25 @@ class RSLeaderStrategyTests(unittest.TestCase):
         self.assertFalse(is_rs_leader(relative_strength=0.080, btc_regime="BEAR_VOLATILE"))
 
     def test_early_max_change_rate_dynamic_scaling(self):
-        """RS 주도주에 대한 모멘텀 초입(EARLY) 상한 확장 검증 (+8% -> +12%)"""
+        """RS 주도주에 대한 모멘텀 초입(EARLY) 상한 확장 검증 (+8% -> +15%)"""
         # 일반 종목 (기본 8.0%)
         self.assertEqual(StrategyPolicy.get_momentum_early_max_change_rate(relative_strength=0.010), 0.080)
-        # RS 주도주 (RS >= 2.0% -> 12.0%)
-        self.assertEqual(StrategyPolicy.get_momentum_early_max_change_rate(relative_strength=0.025), 0.120)
+        # RS 주도주 (RS >= 2.0% -> 15.0%)
+        self.assertEqual(StrategyPolicy.get_momentum_early_max_change_rate(relative_strength=0.025), 0.150)
 
     def test_momentum_breakout_alpha_threshold_relaxation(self):
-        """알트코인 독립 매수에 따라 RISK_OFF 레짐에서도 모멘텀 돌파 알파 기준이 정상장(주간 55점, 심야 65점)과 동일함을 검증"""
-        # 주간 RISK_OFF: 정상장과 동일한 55점 일원화
+        """RISK_OFF 레짐에서 현행 모멘텀 돌파 알파 기준(주간 72점, 심야 78점)이 일관되게 적용되는지 검증"""
+        # 주간 RISK_OFF
         threshold_normal = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=False, relative_strength=0.01)
         threshold_leader = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=False, relative_strength=0.04)
-        self.assertEqual(threshold_normal, 55)
-        self.assertEqual(threshold_leader, 55)
+        self.assertEqual(threshold_normal, 72)
+        self.assertEqual(threshold_leader, 72)
 
-        # 심야 RISK_OFF: 정상장과 동일한 65점 일원화
+        # 심야 RISK_OFF
         threshold_night_normal = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=True, relative_strength=0.01)
         threshold_night_leader = get_momentum_breakout_alpha_threshold("RISK_OFF", is_night=True, relative_strength=0.04)
-        self.assertEqual(threshold_night_normal, 65)
-        self.assertEqual(threshold_night_leader, 65)
+        self.assertEqual(threshold_night_normal, 78)
+        self.assertEqual(threshold_night_leader, 78)
 
     def test_momentum_breakout_near_high_tolerance(self):
         """직전 4봉 고점 대비 -0.8% 이내 근접 시 RS 주도주 돌파 셋업 통과 검증"""

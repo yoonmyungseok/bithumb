@@ -43,13 +43,13 @@ class StrategyAlphaProTests(unittest.TestCase):
         self.assertTrue(isinstance(res["is_accelerating"], bool))
 
     def test_composite_alpha_score_high_bullish(self):
-        """강세 정배열 시장에서 7대 팩터 앙상블 스코어 65점 이상 승인 검증"""
-        # 5분봉 60개 (자연스러운 우상향 파동, MACD 가속도 및 RSI ~55 수준)
+        """강세 정배열 시장에서 7대 팩터 앙상블 스코어가 현행 정상장 기준(ALPHA_BUY_THRESHOLD_NORMAL=70) 이상으로 승인 검증"""
+        # 5분봉 60개 (자연스러운 완만 우상향 파동, RSI 골든존 및 MACD 가속도 충족)
         candles_5m = []
         for i in range(60):
             # i=0(최신) -> 59(과거)
-            oscillation = 1.5 if i % 2 == 0 else -1.0
-            base_p = 1000.0 - (i * 0.8) + oscillation
+            oscillation = 2.0 if i % 2 == 0 else -1.5
+            base_p = 1000.0 - (i * 0.25) + oscillation
             candles_5m.append({
                 "high_price": base_p + 3.0,
                 "low_price": base_p - 2.0,
@@ -75,7 +75,7 @@ class StrategyAlphaProTests(unittest.TestCase):
             orderbook=orderbook,
             btc_regime="NORMAL",
         )
-        self.assertGreaterEqual(res["total_score"], 60)
+        self.assertGreaterEqual(res["total_score"], StrategyPolicy.ALPHA_BUY_THRESHOLD_NORMAL)
         self.assertTrue(res["allow_buy"])
         self.assertIn("mtf_score", res["factor_breakdown"])
         self.assertIn("vwap_score", res["factor_breakdown"])

@@ -42,6 +42,23 @@ class SwingImprovementsTests(unittest.TestCase):
                 }
                 return [data[m] for m in markets if m in data]
 
+            def get_candles(self, unit=240, count=25, market="KRW-BTC"):
+                # 4H 확정봉 지지선 사전 검증(Fail-Closed) 통과용 모의 캔들
+                base = 100000000.0 if market == "KRW-BTC" else 4800.0
+                return [{"trade_price": base} for _ in range(count)]
+
+            def get_orderbooks(self, markets):
+                # 호가 스프레드·유동성 필터 통과용 모의 호가창
+                return [
+                    {
+                        "market": m,
+                        "orderbook_units": [
+                            {"ask_price": 5005.0, "bid_price": 5000.0, "ask_size": 300_000.0, "bid_size": 300_000.0}
+                        ],
+                    }
+                    for m in markets
+                ]
+
         screener = MarketScreener(OverheatedSwingAPI())
         results = screener.scan_swing_markets(top_count=5, btc_regime="NORMAL")
         markets = [item["market"] for item in results]

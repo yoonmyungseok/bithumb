@@ -309,6 +309,8 @@ class TestSwingOnlyTransition(unittest.TestCase):
                     "entry_strategy_snapshot": {"strategy_mode": "SWING"},
                 }
             ]
+            # reconcile_markets()는 데드락 방지를 위해 list_orders_snapshot()을 우선 호출함
+            mock_journal.list_orders_snapshot.return_value = mock_journal.orders
             with patch.object(StrategyPolicy, "SWING_ONLY_MODE", False):
                 tracker.reconcile_markets(["KRW-ALTSWING"], order_journal=mock_journal)
             self.assertTrue(tracker.is_swing_position("KRW-ALTSWING"))

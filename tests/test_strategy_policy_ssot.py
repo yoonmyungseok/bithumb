@@ -118,9 +118,9 @@ class StrategyPolicySSOTTests(unittest.TestCase):
         self.assertFalse(signal["checklist_details"]["hard_gates"]["bb_guard"]["pass"])
 
     def test_risk_off_accepts_only_the_new_narrow_upper_band_range(self):
-        """RISK_OFF에서는 0.85 이하를 허용하고 일반장은 0.80 상한을 유지한다."""
+        """현행 정책(PCT_B_MAX=0.70, PCT_B_MAX_RISK_OFF=0.72) 상한이 레짐별로 정확히 적용되는지 검증한다."""
         candles = [
-            {"trade_price": 100.0, "opening_price": 99.0, "high_price": 102.0,
+            {"trade_price": 100.0, "opening_price": 99.0, "high_price": 100.5,
              "low_price": 98.0, "candle_acc_trade_volume": 1000.0}
             for _ in range(30)
         ]
@@ -162,7 +162,7 @@ class StrategyPolicySSOTTests(unittest.TestCase):
             candles.append({
                 "trade_price": price,
                 "opening_price": price - 0.5,
-                "high_price": price + 1.0,
+                "high_price": price + 0.3,
                 "low_price": price - 1.0,
                 "candle_acc_trade_volume": 100.0,
             })

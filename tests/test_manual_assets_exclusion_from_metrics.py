@@ -251,22 +251,8 @@ class ManualAssetsExclusionTests(unittest.TestCase):
         self.assertEqual(self.risk_manager.total_trades_today, 0)
 
     def test_dashboard_server_combined_excludes_manual_assets(self):
-        """대시보드 통합(combined) 응답에서 total_equity가 수동 자산을 배제한 total_bot_equity여야 한다."""
+        """업비트 단독 운영 기준 대시보드 combined 응답에서 total_equity가 수동 자산을 배제한 bot_equity여야 한다."""
         server = UnifiedDashboardServer()
-        bithumb_data = {
-            "online": True,
-            "total_equity": 150_000,
-            "bot_equity": 150_000,
-            "manual_isolated_equity": 500_000,
-            "krw_available": 100_000,
-            "daily_start_equity": 150_000,
-            "daily_pnl_krw": 0,
-            "daily_pnl_pct": 0.0,
-            "realized_pnl_krw": 0,
-            "total_trades": 0,
-            "win_trades": 0,
-            "safety": {"entry_ready": True, "entry_block_reasons": []},
-        }
         upbit_data = {
             "online": True,
             "total_equity": 200_000,
@@ -282,15 +268,15 @@ class ManualAssetsExclusionTests(unittest.TestCase):
             "safety": {"entry_ready": True, "entry_block_reasons": []},
         }
 
-        with patch.object(server, "fetch_exchange_status", side_effect=[bithumb_data, upbit_data]):
+        with patch.object(server, "fetch_exchange_status", side_effect=lambda _url, ex: upbit_data if ex == "upbit" else {}):
             combined_all = server.get_aggregated_status()
 
         combined = combined_all["combined"]
-        # combined total_equity는 봇 운용 총액 350,000이어야 함 (수동 합산 800,000 제외)
-        self.assertEqual(combined["total_equity"], 350_000.0)
-        self.assertEqual(combined["bot_equity"], 350_000.0)
-        self.assertEqual(combined["manual_isolated_equity"], 800_000.0)
-        self.assertEqual(combined["account_total_equity"], 350_000.0)
+        # 업비트 단독 운영 기준 combined total_equity는 봇 운용 총액 200,000이어야 함 (수동 자산 300,000 제외)
+        self.assertEqual(combined["total_equity"], 200_000.0)
+        self.assertEqual(combined["bot_equity"], 200_000.0)
+        self.assertEqual(combined["manual_isolated_equity"], 300_000.0)
+        self.assertEqual(combined["account_total_equity"], 200_000.0)
 
     def test_calculate_total_equity_and_refresh_portfolio_exclude_all_manual_coins(self):
         """트레이딩 사이클 총 자산 계산 및 시세 평가에서 모든 수동 매수 코인이 배제되는지 검증."""

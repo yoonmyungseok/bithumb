@@ -47,10 +47,10 @@ class StrategyEngineTests(unittest.TestCase):
         self.assertIn("레짐 경보", signal["reason"])
 
     def test_ma20_disparity_hard_gate(self):
-        """MA20 대비 +3.5% 초과 이격 시 하드게이트 차단 검증"""
-        # 29개 과거 캔들(100원 부근) + 최신 캔들(104원: 4% 초과 급등)
+        """MA20 대비 현행 상한(MAX_MA20_DISPARITY=+5.0%) 초과 이격 시 하드게이트 차단 검증"""
+        # 29개 과거 캔들(100원 부근) + 최신 캔들(106원: MA20 대비 +5.0% 초과 급등)
         candles = [{"trade_price": 100.0, "high_price": 100.5, "low_price": 99.5, "opening_price": 100.0} for _ in range(30)]
-        candles[0] = {"trade_price": 104.0, "high_price": 104.2, "low_price": 103.5, "opening_price": 103.6}
+        candles[0] = {"trade_price": 106.0, "high_price": 106.2, "low_price": 105.5, "opening_price": 105.6}
         signal = entry_signal(candles, btc_regime="NORMAL")
         self.assertFalse(signal["allow_buy"])
         hard_gates = signal["checklist_details"]["hard_gates"]
@@ -111,24 +111,24 @@ class StrategyEngineTests(unittest.TestCase):
         self.assertIn("비양수차단", sig_low["reason"])
 
     def test_pullback_soft_pass_allows_tight_distance_below_high_for_high_alpha(self):
-        """고알파(78+)·비과열(%B<=0.70)·반등확인 시 전고점 대비 0.3%~0.6% 구간을 비중 축소(0.75)로 허용한다."""
+        """고알파(78+)·비과열(%B<=0.70)·반등확인 시 기본 눌림 마진의 50%~100%(현행 0.15%~0.3%) 구간을 비중 축소(0.75)로 허용한다."""
         from strategy_engine import StrategyPolicy
 
         candles = [
             {
                 "trade_price": 100.0,
-                "high_price": 100.2,
+                "high_price": 100.1,
                 "low_price": 99.3,
                 "opening_price": 99.8,
                 "candle_acc_trade_volume": 1000.0,
             }
             for _ in range(30)
         ]
-        # recent_high=100.4, current=100.0 -> distance_below_recent_high = 0.4% (0.3% 이상 ~ 0.6% 미만)
-        candles[1]["high_price"] = 100.4
+        # recent_high=100.2, current=100.0 -> distance_below_recent_high = 0.2% (0.15% 이상 ~ 0.30% 미만)
+        candles[1]["high_price"] = 100.2
         candles[0] = {
             "trade_price": 100.0,
-            "high_price": 100.1,
+            "high_price": 100.05,
             "low_price": 99.6,
             "opening_price": 99.7,
             "candle_acc_trade_volume": 1200.0,

@@ -43,3 +43,6 @@ known-first-party = [
     "web_common",
     "web_server",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
