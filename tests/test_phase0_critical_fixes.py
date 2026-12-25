@@ -207,11 +207,19 @@ class Phase0CriticalFixesTests(unittest.TestCase):
             self.assertTrue(journal.is_entry_ready())
 
     def test_p0_5_non_local_fail_closed_and_csrf_host_validation(self):
-        """P0-5: 비로컬(Tailscale) 바인딩 시 토큰 미설정은 Fail-Closed 차단되고 CSRF/Host 공격이 차단된다."""
+        """P0-5: 직접 로컬은 읽기·제어 면제, 원격·프록시는 읽기 면제·제어 토큰 필수(Fail-Closed), CSRF/Host 공격 차단."""
         with patch.dict(os.environ, {"DASHBOARD_ACTION_TOKEN": ""}, clear=False):
-            ts_server = UnifiedDashboardServer(port=17999, host="100.64.1.10")
+            ts_server = UnifiedDashboardServer(port=17999, host="0.0.0.0")
+            # 원격 제어는 토큰 미설정 시 Fail-Closed 차단, 읽기는 면제
+            self.assertFalse(ts_server.is_action_authorized("", client_ip="100.107.132.35", headers={}))
             self.assertFalse(ts_server.is_action_authorized(""))
-            self.assertFalse(ts_server.is_read_authorized(""))
+            self.assertTrue(ts_server.is_read_authorized("", client_ip="100.107.132.35", headers={}))
+            # 직접 로컬 접속은 읽기·제어 모두 면제
+            self.assertTrue(ts_server.is_action_authorized("", client_ip="127.0.0.1", headers={}))
+            self.assertTrue(ts_server.is_action_authorized("", client_ip="::1", headers={}))
+            # 프록시/Tailscale 헤더가 붙은 루프백 요청은 원격으로 간주해 제어 토큰 요구
+            self.assertFalse(ts_server.is_action_authorized("", client_ip="127.0.0.1", headers={"X-Forwarded-For": "100.64.1.10"}))
+            self.assertFalse(ts_server.is_action_authorized("", client_ip="127.0.0.1", headers={"Tailscale-User-Login": "user@example.com"}))
 
             local_server = UnifiedDashboardServer(port=17999, host="127.0.0.1")
             self.assertTrue(local_server.is_action_authorized(""))
@@ -221,9 +229,14 @@ class Phase0CriticalFixesTests(unittest.TestCase):
             self.assertFalse(ws_remote.is_action_authorized(""))
 
         with patch.dict(os.environ, {"DASHBOARD_ACTION_TOKEN": "secret-token-123"}, clear=False):
-            ts_server = UnifiedDashboardServer(port=17999, host="100.64.1.10")
-            self.assertFalse(ts_server.is_read_authorized("wrong"))
-            self.assertTrue(ts_server.is_read_authorized("secret-token-123"))
+            ts_server = UnifiedDashboardServer(port=17999, host="0.0.0.0")
+            # 읽기는 원격도 면제
+            self.assertTrue(ts_server.is_read_authorized("", client_ip="100.107.132.35", headers={}))
+            # 제어는 직접 로컬만 면제, 원격/프록시는 정확한 토큰 필수
+            self.assertTrue(ts_server.is_action_authorized("", client_ip="127.0.0.1", headers={}))
+            self.assertFalse(ts_server.is_action_authorized("wrong", client_ip="100.107.132.35", headers={}))
+            self.assertTrue(ts_server.is_action_authorized("secret-token-123", client_ip="100.107.132.35", headers={}))
+            self.assertFalse(ts_server.is_action_authorized("", client_ip="127.0.0.1", headers={"X-Forwarded-For": "100.64.1.10"}))
 
             # 불허 액션 차단
             res = ts_server.forward_action("../evil", "upbit")

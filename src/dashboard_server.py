@@ -343,17 +343,44 @@ class UnifiedDashboardServer:
 
         return {"success": False, "message": f"지원되지 않는 프리셋 액션입니다: {action}"}
 
-    def is_action_authorized(self, supplied_token: str) -> bool:
-        """원격 제어 토큰을 상수 시간 비교로 검증한다. 비로컬 바인딩 시 토큰 미설정은 Fail-Closed 차단한다."""
+    @staticmethod
+    def is_direct_local_request(client_ip: str | None, headers: Any = None) -> bool:
+        """프록시·Tailscale 경유 없는 직접 루프백(localhost/127.0.0.1/::1) 접속인지 판별한다."""
+        ip = str(client_ip or "").strip().lower()
+        if ip.startswith("::ffff:"):
+            ip = ip[7:]
+        if ip not in ("127.0.0.1", "::1"):
+            return False
+        if headers is not None:
+            for h in ("X-Forwarded-For", "Forwarded", "X-Real-IP", "Tailscale-User-Login", "Tailscale-App-Capabilities"):
+                val = headers.get(h) if hasattr(headers, "get") else None
+                if val:
+                    return False
+        return True
+
+    def is_action_authorized(
+        self,
+        supplied_token: str,
+        *,
+        client_ip: str | None = None,
+        headers: Any = None,
+    ) -> bool:
+        """직접 로컬 접속은 제어 토큰을 면제하고, 원격·프록시 접속은 토큰을 필수로 검증한다."""
+        if client_ip is not None and self.is_direct_local_request(client_ip, headers):
+            return True
         if not self.action_token:
-            return is_local_bind_host(self.host)
+            return is_local_bind_host(self.host) if client_ip is None else False
         return hmac.compare_digest(supplied_token or "", self.action_token)
 
-    def is_read_authorized(self, supplied_token: str) -> bool:
-        """비로컬(Tailscale 등) 바인딩 시 읽기 API에도 토큰 인증을 강제한다."""
-        if is_local_bind_host(self.host):
-            return True
-        return self.is_action_authorized(supplied_token)
+    def is_read_authorized(
+        self,
+        supplied_token: str,
+        *,
+        client_ip: str | None = None,
+        headers: Any = None,
+    ) -> bool:
+        """읽기(GET) API는 직접 로컬·원격 모두 토큰을 면제한다."""
+        return True
 
     @staticmethod
     def _mask_sensitive_log_text(text: str) -> str:
@@ -1707,8 +1734,12 @@ class UnifiedDashboardServer:
                     parsed_url = urllib.parse.urlparse(self.path)
                     path = parsed_url.path
 
-                    # 비로컬(Tailscale 등) 바인딩 시 모든 읽기 API도 토큰 인증을 요구한다.
-                    if path.startswith("/api/") and not server_self.is_read_authorized(extract_auth_token(self.headers)):
+                    # 읽기(GET) API는 직접 로컬·원격 모두 토큰을 면제한다.
+                    if path.startswith("/api/") and not server_self.is_read_authorized(
+                        extract_auth_token(self.headers),
+                        client_ip=self.client_address[0],
+                        headers=self.headers,
+                    ):
                         body = json.dumps({"success": False, "message": "대시보드 API 인증 토큰이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                         self.send_response(401)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2026,7 +2057,11 @@ class UnifiedDashboardServer:
                         return
 
                     if path == "/api/config/presets":
-                        if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):
+                        if not server_self.is_action_authorized(
+                            extract_auth_token(self.headers),
+                            client_ip=self.client_address[0],
+                            headers=self.headers,
+                        ):
                             body = json.dumps({"success": False, "message": "프리셋 변경 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2060,7 +2095,11 @@ class UnifiedDashboardServer:
                         return
 
                     if path == "/api/backtest/run":
-                        if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):
+                        if not server_self.is_action_authorized(
+                            extract_auth_token(self.headers),
+                            client_ip=self.client_address[0],
+                            headers=self.headers,
+                        ):
                             body = json.dumps({"success": False, "message": "백테스트 실행 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2095,7 +2134,11 @@ class UnifiedDashboardServer:
                         return
 
                     if path.startswith("/api/action/"):
-                        if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):
+                        if not server_self.is_action_authorized(
+                            extract_auth_token(self.headers),
+                            client_ip=self.client_address[0],
+                            headers=self.headers,
+                        ):
                             body = json.dumps({"success": False, "message": "원격 제어 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2146,7 +2189,11 @@ class UnifiedDashboardServer:
 
                     # 공통 설정 갱신 엔드포인트 (.env 저장 및 양 거래소 봇 핫 리로드)
                     if path == "/api/config":
-                        if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):
+                        if not server_self.is_action_authorized(
+                            extract_auth_token(self.headers),
+                            client_ip=self.client_address[0],
+                            headers=self.headers,
+                        ):
                             body = json.dumps({"success": False, "message": "원격 제어 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")

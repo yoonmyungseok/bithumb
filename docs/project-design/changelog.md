@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 2026-12-25 대시보드 직접 로컬/원격 인증 정책 조정
+
+- **요청 출발지 기준 인증 분리 (`src/dashboard_server.py`)**:
+  - `is_direct_local_request()`를 추가해 프록시·Tailscale 헤더(`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `Tailscale-User-Login`, `Tailscale-App-Capabilities`)가 없는 직접 루프백(`127.0.0.1`, `::1`, `::ffff:127.0.0.1`) 접속을 판별한다.
+  - 직접 로컬 접속은 읽기(`GET`)·제어(`POST`) 모두 `DASHBOARD_ACTION_TOKEN`을 면제하고(기존 CSRF `Host`/`Origin`/`Sec-Fetch-Site`/`Content-Type: application/json` 검증 유지), 원격·프록시 접속은 읽기(`GET`)는 면제하되 제어(`POST`)에는 토큰을 필수로 요구(미설정 시 Fail-Closed 차단)한다.
+  - 제어 `POST` 엔드포인트 4곳이 `X-Dashboard-Action-Token`과 `Authorization: Bearer`를 모두 수용하도록 `extract_auth_token()`으로 통일했다.
+- **회귀 테스트 (`tests/test_phase0_critical_fixes.py`)**: 직접 로컬 면제, 원격 읽기 면제·제어 토큰 필수, 프록시/Tailscale 헤더 우회 차단 검증으로 갱신했다.
+
 ## 2026-12-25 Phase 2 백테스트 결정성 · 안전 오버라이드 · KPI 정합화 (P2-1 ~ P2-2)
 
 - **P2-1 전략 벽시계 시간 누수 제거 · 락 보호 · 백테스트 정합화 (`src/strategy_engine.py`, `src/backtest.py`, `src/backtest_runner.py`)**:
