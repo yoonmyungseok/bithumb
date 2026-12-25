@@ -1834,6 +1834,12 @@ class TradingCycleEngine:
                     is_macro_shock=is_shock_now,
                     btc_7d_change_pct=macro_state.get("btc_7d_change_pct"),
                 )
+                # MR 미충족으로 MACRO_BEAR_SWING_BLOCK에 기록될 때 실제 탈락 원인을 감사 페이로드에서 추적할 수 있게 남긴다.
+                macro_audit["mr_evaluated"] = True
+                macro_audit["mr_reject_reason"] = str(mr_sig.get("reason") or "")
+                macro_audit["mr_rsi_wilder"] = mr_sig.get("rsi_wilder")
+                macro_audit["mr_bb_z"] = mr_sig.get("bb_z")
+                macro_audit["mr_btc_7d_change_pct"] = mr_sig.get("btc_7d_change_pct")
                 if mr_sig.get("allow_buy"):
                     mr_payload = {
                         **macro_audit,
@@ -4262,14 +4268,27 @@ class TradingCycleEngine:
                     c1h = ex.get_candles(unit=60, count=50, market="KRW-BTC")
                     c4h = ex.get_candles(unit=240, count=30, market="KRW-BTC") if hasattr(ex, "get_candles") else None
                     fng_idx = get_fear_and_greed_index()
-                    return c1h, c4h, fng_idx
+                    macro_regime_state = None
+                    orchestrator = getattr(self.context, "orchestrator", None)
+                    if orchestrator is not None and hasattr(orchestrator, "classify_macro_trend_regime"):
+                        try:
+                            macro_regime_state = orchestrator.classify_macro_trend_regime(ex)
+                        except Exception as macro_exc:
+                            self.context.logger.debug("Groq용 BTC 1D 거시 레짐 조회 예외 (무시): %s", macro_exc)
+                    return c1h, c4h, fng_idx, macro_regime_state
 
                 interval_sec = float(os.getenv("GROQ_MARKET_UPDATE_INTERVAL_SEC", "900.0"))
                 mi_service.start_periodic_updater(interval_sec=interval_sec, data_fetcher=_fetch_data)
 
                 # 첫 사이클 대비 선제 비동기 갱신 트리거
-                c1h, c4h, fng_idx = _fetch_data()
-                mi_service.update_intelligence(c1h, c4h, fng_idx, background=True)
+                c1h, c4h, fng_idx, macro_regime_state = _fetch_data()
+                mi_service.update_intelligence(
+                    c1h,
+                    c4h,
+                    fng_idx,
+                    background=True,
+                    macro_regime_state=macro_regime_state,
+                )
                 self.context.logger.info(f"⚡ [{scope.upper()}] Groq 시장 분석 백그라운드 웜업 및 정기 스레드 가동")
         except Exception as exc:
             self.context.logger.debug("Groq 시장 분석 웜업 예외 (무시): %s", exc)

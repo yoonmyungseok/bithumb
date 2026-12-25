@@ -1664,9 +1664,41 @@ import {
     const mi = d.market_intelligence || {};
 
     const badgeEl = document.getElementById('mi_regime_badge');
+    const macroBadgeEl = document.getElementById('mi_macro_regime_badge');
+    const macroDetailWrapEl = document.getElementById('mi_macro_regime_detail_wrap');
+    const macroDetailEl = document.getElementById('mi_macro_regime_detail');
     const scoreEl = document.getElementById('mi_risk_score');
     const cashEl = document.getElementById('mi_cash_ratio');
     const summaryEl = document.getElementById('mi_summary');
+
+    // BTC 1D EMA100 거시 레짐 스위치 배지 및 종가 비교 문구 (textContent 안전 렌더링)
+    const macro = mi && typeof mi.macro_regime === 'object' && mi.macro_regime ? mi.macro_regime : null;
+    if (macroBadgeEl && macro && macro.macro_regime) {
+      const mKey = String(macro.macro_regime).toUpperCase();
+      const allowSwing = Boolean(macro.allow_trend_swing);
+      const swingLabel = allowSwing ? '스윙 허용' : '스윙 차단';
+      macroBadgeEl.textContent = `1D ${mKey} · ${swingLabel}`;
+      macroBadgeEl.className = 'badge ' + (
+        mKey === 'MACRO_BULL' && allowSwing ? 'badge-success' :
+        mKey === 'MACRO_BEAR' ? 'badge-danger' : 'badge-warning'
+      );
+      if (macroDetailWrapEl && macroDetailEl) {
+        const btcClose = Number(macro.btc_close || 0);
+        const ema100 = Number(macro.ema100 || 0);
+        const period = Number(macro.ema_period || 100);
+        if (btcClose > 0 && ema100 > 0) {
+          const gap = macro.gap_pct != null ? Number(macro.gap_pct) : null;
+          const gapStr = gap != null && Number.isFinite(gap) ? ` (${gap >= 0 ? '+' : ''}${gap.toFixed(2)}%)` : '';
+          macroDetailEl.textContent = `종가 ${Math.round(btcClose).toLocaleString('ko-KR')}원 vs EMA${period} ${Math.round(ema100).toLocaleString('ko-KR')}원${gapStr}`;
+          macroDetailWrapEl.classList.remove('hidden');
+        } else {
+          macroDetailWrapEl.classList.add('hidden');
+        }
+      }
+    } else if (macroBadgeEl) {
+      macroBadgeEl.className = 'badge badge-secondary hidden';
+      if (macroDetailWrapEl) macroDetailWrapEl.classList.add('hidden');
+    }
 
     if (badgeEl && mi && mi.regime) {
       badgeEl.textContent = formatMarketRegime(mi.regime);

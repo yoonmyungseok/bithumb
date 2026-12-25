@@ -73,6 +73,8 @@ EXCLUDED_STABLE_MARKETS: set[str] = {
     "KRW-TUSD",
     "KRW-FDUSD",
     "KRW-USDE",
+    "KRW-USDS",
+    "KRW-RLUSD",
 }
 
 # 대형 메이저 코인은 단타 급등주 발굴 풀에서 제외하고 시장 레짐 및 상대강도(RS) 지표로 전담 활용
@@ -978,10 +980,10 @@ class MarketScreener:
                 if (not is_major) and acc_price_24h < min_alt_val:
                     continue
 
-                # 하락폭(과매도 가능성) + 메이저 가산점 + 거래대금 로그 가중
-                major_bonus = 10.0 if is_major else 0.0
+                # 하락폭(과매도 가능성)을 주 지표로 삼고, 메이저/거래대금 가산점은 동률·근소 차이 보정 수준으로만 제한한다.
+                major_bonus = 1.0 if is_major else 0.0
                 dip_score = max(0.0, (-change_rate) * 100.0)
-                score = major_bonus + dip_score + (math.log10(max(1.0, acc_price_24h)) * 2.0)
+                score = major_bonus + dip_score + (math.log10(max(1.0, acc_price_24h)) * 0.5)
                 mr_candidates.append({
                     "market": market,
                     "trade_price": trade_price,
@@ -989,6 +991,7 @@ class MarketScreener:
                     "acc_trade_price_24h": acc_price_24h,
                     "relative_strength": change_rate - btc_change_rate,
                     "score": score,
+                    "is_major": is_major,
                     "candidate_type": "MEAN_REVERSION",
                     "strategy_mode": "MEAN_REVERSION",
                     "is_held": False,
@@ -1037,7 +1040,31 @@ class MarketScreener:
                         break
                 except Exception:
                     continue
-            return screened_mr[:top_count]
+            selected = screened_mr[:top_count]
+            major_pool = sum(1 for c in mr_candidates if c.get("is_major"))
+            alt_pool = len(mr_candidates) - major_pool
+            if selected:
+                summary = ", ".join(
+                    f"{c['market']}({c['change_rate'] * 100:+.1f}%)"
+                    for c in selected
+                )
+                logger.info(
+                    "🔎 [평균회귀 스캔 완료] 1차 과매도 풀=%d개 (알트=%d, 메이저=%d) ➜ 호가·유동성 통과=%d/%d개: %s",
+                    len(mr_candidates),
+                    alt_pool,
+                    major_pool,
+                    len(selected),
+                    top_count,
+                    summary,
+                )
+            else:
+                logger.info(
+                    "🔎 [평균회귀 스캔 완료] 1차 과매도 풀=%d개 (알트=%d, 메이저=%d) ➜ 통과 후보 없음",
+                    len(mr_candidates),
+                    alt_pool,
+                    major_pool,
+                )
+            return selected
         except Exception as exc:
             logger.error("평균회귀 마켓 스크리닝 중 오류: %s", exc)
             return []

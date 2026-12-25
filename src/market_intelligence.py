@@ -1,6 +1,6 @@
 """Groq API 기반 주기적 거시 시장 분석 및 리스크 레짐 관리 서비스입니다.
 
-- 15분 주기로 BTC 다중 타임프레임(1H, 4H), 공포/탐욕 지수, 거래소 동향을 종합 분석합니다.
+- 15분 주기로 BTC 다중 타임프레임(1H, 4H), BTC 일봉(1D EMA100) 거시 레짐 스위치, 공포/탐욕 지수, 거래소 동향을 종합 분석합니다.
 - 초저지연 Groq Llama 모델을 활용하여 거시 레짐 및 위험도를 산출하고 영속 캐싱합니다.
 - 업비트 전용 격리(upbit)를 준수하며, 메인 루프를 방해하지 않도록 백그라운드 비동기 실행을 지원합니다.
 """
@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from groq_provider import GroqProvider
 from state_store import load_json_with_backup_recovery, write_json_atomically
-from strategy_engine import calculate_ema
+from strategy_engine import StrategyPolicy, calculate_ema
 
 logger = logging.getLogger(__name__)
 
@@ -99,12 +99,37 @@ class MarketIntelligenceService:
         """Groq API 사용 가능 여부를 반환합니다."""
         return self.groq_provider.is_available
 
+    @staticmethod
+    def _format_macro_regime_desc(macro_regime_state: dict[str, Any] | None) -> str:
+        """BTC 1D EMA100 거시 레짐 상태를 프롬프트용 한 줄 요약으로 변환합니다."""
+        if not isinstance(macro_regime_state, dict) or not macro_regime_state:
+            return "일봉 거시 레짐 데이터 없음"
+
+        macro_regime = str(macro_regime_state.get("macro_regime", "MACRO_UNKNOWN")).upper()
+        allow_swing = bool(macro_regime_state.get("allow_trend_swing", False))
+        swing_status = "추세 스윙 허용" if allow_swing else "신규 추세 스윙 차단"
+        reason = str(macro_regime_state.get("reason", "")).strip()
+        btc_close = float(macro_regime_state.get("btc_close", 0.0) or 0.0)
+        ema100 = float(macro_regime_state.get("ema100", 0.0) or 0.0)
+        gap_pct = macro_regime_state.get("gap_pct")
+        ema_period = int(getattr(StrategyPolicy, "MACRO_BTC_EMA_PERIOD", 100))
+
+        if btc_close > 0 and ema100 > 0:
+            gap_str = f" ({float(gap_pct):+.2f}%)" if gap_pct is not None else ""
+            base = (
+                f"{macro_regime} ({swing_status}) | "
+                f"확정 종가 {btc_close:,.0f}원 vs 1D EMA{ema_period} {ema100:,.0f}원{gap_str}"
+            )
+            return f"{base} | {reason}" if reason and "EMA" not in reason else base
+        return f"{macro_regime} ({swing_status})" + (f" | {reason}" if reason else "")
+
     def update_intelligence(
         self,
         btc_candles_1h: list[dict[str, Any]] | None = None,
         btc_candles_4h: list[dict[str, Any]] | None = None,
         fng_index: dict[str, Any] | None = None,
         background: bool = True,
+        macro_regime_state: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """시장 종합 분석을 수행하고 캐시를 갱신합니다."""
         if not self.is_available:
@@ -117,20 +142,21 @@ class MarketIntelligenceService:
         if background:
             t = threading.Thread(
                 target=self._sync_update,
-                args=(btc_candles_1h, btc_candles_4h, fng_index),
+                args=(btc_candles_1h, btc_candles_4h, fng_index, macro_regime_state),
                 daemon=True,
                 name=f"{self.exchange_scope}_GroqMarketIntelligenceWorker",
             )
             t.start()
             return self._cached_data
 
-        return self._sync_update(btc_candles_1h, btc_candles_4h, fng_index)
+        return self._sync_update(btc_candles_1h, btc_candles_4h, fng_index, macro_regime_state)
 
     def _sync_update(
         self,
         btc_candles_1h: list[dict[str, Any]] | None = None,
         btc_candles_4h: list[dict[str, Any]] | None = None,
         fng_index: dict[str, Any] | None = None,
+        macro_regime_state: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """실제 동기 분석을 실행합니다."""
         if not btc_candles_1h or len(btc_candles_1h) < 10:
@@ -172,12 +198,13 @@ class MarketIntelligenceService:
                     f"최근 7일 고점 대비 {dd_7d:+.2f}%, 저점 대비 반등 {rebound_7d:+.2f}%"
                 )
 
-            # 3. 공포/탐욕 심리
+            # 3. 일봉 거시 레짐 스위치(1D EMA100) 및 공포/탐욕 심리
+            macro_regime_desc = self._format_macro_regime_desc(macro_regime_state)
             fng_desc = fng_index.get("desc", "50점 (중립)") if fng_index else "중립"
 
-            # 4. Groq 프롬프트 구성
+            # 4. Groq 프롬프트 구성 (단기 1H/4H와 장기 일봉 EMA100 괴리를 함께 고려하도록 주입)
             prompt = f"""당신은 최고 수준의 크립토 퀀트 헤지펀드 거시 시장 분석가입니다.
-제공된 비트코인(BTC) 다중 시간대 지표와 시장 심리를 분석하여, 실시간 거시 레짐(Regime)과 리스크 수준을 판정하세요.
+제공된 비트코인(BTC) 다중 시간대 지표, 일봉 거시 레짐 스위치(1D EMA100), 시장 심리를 분석하여, 실시간 거시 레짐(Regime)과 리스크 수준을 판정하세요.
 
 [시장 데이터]
 - 거래소: {self.exchange_scope.upper()}
@@ -185,14 +212,19 @@ class MarketIntelligenceService:
 - 1시간 단기 추세: EMA20={ema20_1h:,.0f} | EMA50={ema50_1h:,.0f} ({'🟢 단기 정배열(상승세)' if ema20_1h >= ema50_1h else '🔴 단기 역배열(하락세)'})
 - 최근 등락률: 1시간 {chg_1h:+.2f}% | 24시간 {chg_24h:+.2f}%
 - 4시간 중기 추세: {btc_4h_desc}
+- 일봉 거시 레짐 스위치 (1D EMA100): {macro_regime_desc}
 - 공포/탐욕 심리 지수: {fng_desc}
 
 [레짐 판정 기준]
-- "BULL_TREND": 강력한 상승 추세 형성, 알트코인 모멘텀 매매 우호적
+- "BULL_TREND": 일봉 거시 추세와 1H/4H 추세가 함께 상승을 지지하는 강력한 상승 추세, 알트코인 모멘텀 매매 우호적
 - "NORMAL": 안정적 박스권 및 완만한 상승, 통상적인 퀀트 분할 매매
-- "CAUTION_PULLBACK": 단기 급등 후 과열에 따른 차익실현 눌림목 또는 조정 경계
+- "CAUTION_PULLBACK": 단기 급등 후 과열에 따른 차익실현 눌림목, 또는 장기 하락장 내 단기 기술적 반등으로 추세 전환이 미확인된 경계 구간
 - "BEAR_REGIME": 주요 이동평균선 역배열 지속 하락 추세, 방어적 매매 및 비중 축소
 - "CRASH": 급락 패닉셀 진행 중, 신규 매수 전면 차단 필요
+
+[거시·단기 정합성 규칙]
+- 일봉 거시 레짐 스위치가 MACRO_BEAR(1D EMA100 하회) 또는 MACRO_UNKNOWN(신규 추세 스윙 차단)이면, 1H/4H 단기 정배열이나 반등이 있더라도 이를 "BULL_TREND"로 과대 해석하지 말고 "BEAR_REGIME" 또는 "CAUTION_PULLBACK"으로 보수 판정하세요.
+- 위와 같이 단기와 거시가 괴리된 경우 market_summary에 "일봉 1D EMA100 하회(MACRO_BEAR)로 장기 하락장·신규 추세 스윙 차단 상태"와 단기 반등 맥락을 함께 명시하고, action_guideline에도 보수적 관망/방어 지침을 제시하세요.
 
 [출력 요구사항 (JSON 필수)]
 반드시 마크다운 백틱 없이 순수 JSON 객체로만 응답하세요:
@@ -228,6 +260,19 @@ class MarketIntelligenceService:
                     "model": result.model,
                     "latency_sec": round(result.latency_sec, 3),
                 }
+                if isinstance(macro_regime_state, dict) and macro_regime_state:
+                    intelligence["macro_regime"] = {
+                        "macro_regime": str(macro_regime_state.get("macro_regime", "MACRO_UNKNOWN")).upper(),
+                        "btc_close": float(macro_regime_state.get("btc_close", 0.0) or 0.0),
+                        "ema100": float(macro_regime_state.get("ema100", 0.0) or 0.0),
+                        "gap_pct": (
+                            float(macro_regime_state["gap_pct"])
+                            if macro_regime_state.get("gap_pct") is not None
+                            else None
+                        ),
+                        "allow_trend_swing": bool(macro_regime_state.get("allow_trend_swing", False)),
+                        "ema_period": int(getattr(StrategyPolicy, "MACRO_BTC_EMA_PERIOD", 100)),
+                    }
 
                 with self._lock:
                     self._cached_data = intelligence
@@ -250,7 +295,9 @@ class MarketIntelligenceService:
     def start_periodic_updater(
         self,
         interval_sec: float = 900.0,
-        data_fetcher: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]] | None = None,
+        data_fetcher: (
+            Callable[[], tuple[Any, ...]] | None
+        ) = None,
     ) -> None:
         """15분 주기로 시장 분석을 자동 수행하는 백그라운드 스레드를 시작합니다."""
         if not self.is_available:
@@ -270,8 +317,17 @@ class MarketIntelligenceService:
                 while not self._stop_periodic.is_set():
                     try:
                         if data_fetcher:
-                            c1h, c4h, fng = data_fetcher()
-                            self.update_intelligence(c1h, c4h, fng, background=False)
+                            fetched = data_fetcher()
+                            # 기존 3-튜플(c1h, c4h, fng)과 확장 4-튜플(c1h, c4h, fng, macro_regime_state)을 모두 지원
+                            c1h, c4h, fng = fetched[0], fetched[1], fetched[2]
+                            macro_regime_state = fetched[3] if len(fetched) >= 4 else None
+                            self.update_intelligence(
+                                c1h,
+                                c4h,
+                                fng,
+                                background=False,
+                                macro_regime_state=macro_regime_state,
+                            )
                     except Exception as exc:
                         logger.debug(f"정기 시장 분석 루프 예외: {exc}")
 

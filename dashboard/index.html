@@ -138,13 +138,19 @@
 
       <!-- Macro Market Intelligence Card (Groq AI) -->
     <div class="card-glass overflow-hidden" id="market_intelligence_card">
-      <div class="px-4 py-3 border-b border-slate-800/80 flex justify-between items-center gap-2">
+      <div class="px-4 py-3 border-b border-slate-800/80 flex justify-between items-center gap-2 flex-wrap">
         <span class="text-sm font-semibold text-slate-200">🌐 거시 시장 인텔리전스 (Groq AI)</span>
-        <span id="mi_regime_badge" class="badge badge-secondary">대기 중</span>
+        <div class="flex gap-2 items-center flex-wrap">
+          <span id="mi_macro_regime_badge" class="badge badge-secondary hidden"></span>
+          <span id="mi_regime_badge" class="badge badge-secondary">대기 중</span>
+        </div>
       </div>
       <div class="p-4 text-sm text-slate-300 flex gap-4 sm:gap-5 items-center flex-wrap">
         <div><strong class="text-slate-200">위험도 점수:</strong> <span id="mi_risk_score">-</span> / 100</div>
         <div><strong class="text-slate-200">권장 현금 비중:</strong> <span id="mi_cash_ratio">-%</span></div>
+        <div id="mi_macro_regime_detail_wrap" class="hidden">
+          <strong class="text-slate-200">일봉 스위치:</strong> <span id="mi_macro_regime_detail" class="text-slate-300">-</span>
+        </div>
         <div class="flex-1 min-w-[250px]">
           <strong class="text-slate-200">시장 요약:</strong> <span id="mi_summary" class="text-slate-400">데이터 수신 대기 중</span>
         </div>

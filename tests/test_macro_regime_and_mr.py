@@ -166,14 +166,20 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
         sl_dist = sig["entry_price"] - sig["stop_loss"]
         self.assertAlmostEqual(sig["target_price"] - sig["entry_price"], sl_dist * 1.5, delta=0.05)
 
-        # BTC CRASH 차단
+        # BTC CRASH 차단 (관찰용 지표는 함께 산출되어야 함)
         blocked_crash = mean_reversion_signal_1h(candles, orderbook=good_ob, is_btc_crashing=True)
         self.assertFalse(blocked_crash["allow_buy"])
+        self.assertLessEqual(blocked_crash["rsi_wilder"], StrategyPolicy.MR_RSI_MAX)
+        self.assertLessEqual(blocked_crash["bb_z"], StrategyPolicy.MR_BB_Z_MAX)
+        self.assertGreater(blocked_crash["atr_1h"], 0.0)
 
-        # 매도벽 차단
+        # 매도벽 차단 (관찰용 지표는 함께 산출되어야 함)
         bad_ob = {"total_bid_size": 50.0, "total_ask_size": 100.0}
         blocked_ob = mean_reversion_signal_1h(candles, orderbook=bad_ob)
         self.assertFalse(blocked_ob["allow_buy"])
+        self.assertLessEqual(blocked_ob["rsi_wilder"], StrategyPolicy.MR_RSI_MAX)
+        self.assertLessEqual(blocked_ob["bb_z"], StrategyPolicy.MR_BB_Z_MAX)
+        self.assertGreater(blocked_ob["atr_1h"], 0.0)
 
         # 직전 확정봉 음봉이면 차단
         bear_candles = [dict(c) for c in candles]
@@ -181,10 +187,13 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
         blocked_bear = mean_reversion_signal_1h(bear_candles, orderbook=good_ob)
         self.assertFalse(blocked_bear["allow_buy"])
 
-        # 비횡보 추세장(|BTC 7d| > 8%)이면 차단, 횡보(|BTC 7d| <= 8%)이면 통과
+        # 비횡보 추세장(|BTC 7d| > 8%)이면 차단하되 관찰용 지표는 기록, 횡보(|BTC 7d| <= 8%)이면 통과
         blocked_trend = mean_reversion_signal_1h(candles, orderbook=good_ob, btc_7d_change_pct=-0.12)
         self.assertFalse(blocked_trend["allow_buy"])
         self.assertIn("비횡보", blocked_trend["reason"])
+        self.assertLessEqual(blocked_trend["rsi_wilder"], StrategyPolicy.MR_RSI_MAX)
+        self.assertLessEqual(blocked_trend["bb_z"], StrategyPolicy.MR_BB_Z_MAX)
+        self.assertGreater(blocked_trend["atr_1h"], 0.0)
         allowed_sideways = mean_reversion_signal_1h(candles, orderbook=good_ob, btc_7d_change_pct=-0.05)
         self.assertTrue(allowed_sideways["allow_buy"])
         self.assertEqual(StrategyPolicy.MR_BB_Z_MAX, -2.0)
@@ -262,6 +271,11 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
         self.assertTrue(res_blk.should_continue)
         self.assertEqual(audit_calls[-1][1], "BLOCKED")
         self.assertEqual(audit_calls[-1][2], "MACRO_BEAR_SWING_BLOCK")
+        blk_payload = audit_calls[-1][4]
+        self.assertTrue(blk_payload.get("mr_evaluated"))
+        self.assertTrue(str(blk_payload.get("mr_reject_reason") or "").strip())
+        self.assertIn("mr_rsi_wilder", blk_payload)
+        self.assertIn("mr_bb_z", blk_payload)
         expected_audit = {
             "btc_1d_candle_start": "2026-12-21T09:00:00+09:00",
             "btc_1d_candle_end": "2026-12-22T09:00:00+09:00",
@@ -411,6 +425,8 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
             {"market": "KRW-BTC"},
             {"market": "KRW-ETH"},
             {"market": "KRW-DIP"},
+            {"market": "KRW-USDS"},
+            {"market": "KRW-RLUSD"},
             {"market": "KRW-CRASH"},
             {"market": "KRW-PUMP"},
             {"market": "KRW-THIN"},
@@ -419,6 +435,8 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
             {"market": "KRW-BTC", "trade_price": 60_000_000.0, "signed_change_rate": -0.04, "acc_trade_price_24h": 200_000_000_000.0},
             {"market": "KRW-ETH", "trade_price": 2_000_000.0, "signed_change_rate": -0.06, "acc_trade_price_24h": 100_000_000_000.0},
             {"market": "KRW-DIP", "trade_price": 105.0, "signed_change_rate": -0.08, "acc_trade_price_24h": 20_000_000_000.0},
+            {"market": "KRW-USDS", "trade_price": 1350.0, "signed_change_rate": -0.01, "acc_trade_price_24h": 50_000_000_000.0},
+            {"market": "KRW-RLUSD", "trade_price": 1350.0, "signed_change_rate": -0.01, "acc_trade_price_24h": 50_000_000_000.0},
             {"market": "KRW-CRASH", "trade_price": 105.0, "signed_change_rate": -0.30, "acc_trade_price_24h": 20_000_000_000.0},
             {"market": "KRW-PUMP", "trade_price": 105.0, "signed_change_rate": 0.08, "acc_trade_price_24h": 20_000_000_000.0},
             {"market": "KRW-THIN", "trade_price": 105.0, "signed_change_rate": -0.09, "acc_trade_price_24h": 20_000_000_000.0},
@@ -430,15 +448,23 @@ class TestMacroRegimeAndMeanReversion(unittest.TestCase):
             {"market": "KRW-THIN", "orderbook_units": [{"ask_price": 105.1, "bid_price": 105.0, "ask_size": 10_000.0, "bid_size": 10_000.0}]},
         ]
         screener = MarketScreener(mock_api)
-        with patch.object(StrategyPolicy, "is_macro_shock_active", return_value=(False, 0.0, "")):
+        with (
+            patch.object(StrategyPolicy, "is_macro_shock_active", return_value=(False, 0.0, "")),
+            self.assertLogs("market_screener", level="INFO") as log_ctx,
+        ):
             cands = screener.scan_mean_reversion_markets(top_count=4, held_markets=[], btc_regime="RISK_OFF")
         markets = [c["market"] for c in cands]
         self.assertIn("KRW-ETH", markets)
         self.assertIn("KRW-DIP", markets)
+        self.assertNotIn("KRW-USDS", markets)
+        self.assertNotIn("KRW-RLUSD", markets)
         self.assertNotIn("KRW-CRASH", markets)
         self.assertNotIn("KRW-PUMP", markets)
         self.assertNotIn("KRW-THIN", markets)
         self.assertEqual(cands[0]["candidate_type"], "MEAN_REVERSION")
+        # major_bonus 편향 완화 후에는 더 크게 눌린 알트(KRW-DIP -8%)가 메이저(KRW-ETH -6%, KRW-BTC -4%)보다 먼저 정렬된다.
+        self.assertLess(markets.index("KRW-DIP"), markets.index("KRW-ETH"))
+        self.assertTrue(any("평균회귀 스캔 완료" in line for line in log_ctx.output))
 
         # BTC CRASH -> Fail-Closed 빈 리스트
         self.assertEqual(screener.scan_mean_reversion_markets(top_count=4, btc_regime="CRASH"), [])

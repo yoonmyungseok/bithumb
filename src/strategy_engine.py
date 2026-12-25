@@ -1204,6 +1204,33 @@ def mean_reversion_signal_1h(
         "btc_7d_change_pct": btc_7d_change_pct,
         "reason": "",
     }
+    # 사후 분석 시 차단 사유와 실제 과매도 여부를 함께 볼 수 있도록, 캔들이 충분하면 지표를 먼저 관찰용으로 채운다.
+    completed = select_completed_candles(candles_1h or [], minimum_count=25)
+    closes: list[float] = []
+    last_close = 0.0
+    last_open = 0.0
+    entry_p = 0.0
+    rsi_w = 50.0
+    bb_z = 0.0
+    atr_1h = 0.0
+    if completed:
+        closes = [float(c.get("trade_price", 0.0) or 0.0) for c in completed]
+        last_bar = completed[0]
+        last_close = closes[0]
+        last_open = float(last_bar.get("opening_price", last_close) or last_close)
+        entry_p = float(current_price) if current_price > 0 else last_close
+        if entry_p > 0 and last_close > 0:
+            rsi_w = calculate_rsi_wilder(closes, 14)
+            subset20 = closes[:20]
+            mean20 = sum(subset20) / 20.0
+            var20 = sum((x - mean20) ** 2 for x in subset20) / 20.0
+            std20 = math.sqrt(var20)
+            bb_z = ((last_close - mean20) / std20) if std20 > 0 else 0.0
+            atr_1h = _calculate_wilder_atr_1h(completed, 14)
+            base_fail["rsi_wilder"] = rsi_w
+            base_fail["bb_z"] = round(bb_z, 3)
+            base_fail["atr_1h"] = _round_indicator_value(atr_1h, entry_p)
+
     if is_btc_crashing or is_macro_shock:
         base_fail["reason"] = "BTC 급락/매크로 쇼크 중 평균회귀 진입 차단"
         return base_fail
@@ -1217,16 +1244,9 @@ def mean_reversion_signal_1h(
         base_fail["reason"] = "메이저 평균회귀 비활성화"
         return base_fail
 
-    completed = select_completed_candles(candles_1h or [], minimum_count=25)
     if not completed:
         base_fail["reason"] = "1H 확정봉 부족(<25개) 평균회귀 보류"
         return base_fail
-
-    closes = [float(c.get("trade_price", 0.0) or 0.0) for c in completed]
-    last_bar = completed[0]
-    last_close = closes[0]
-    last_open = float(last_bar.get("opening_price", last_close) or last_close)
-    entry_p = float(current_price) if current_price > 0 else last_close
     if entry_p <= 0 or last_close <= 0:
         base_fail["reason"] = "가격 오류 평균회귀 차단"
         return base_fail
@@ -1242,18 +1262,7 @@ def mean_reversion_signal_1h(
                 base_fail["reason"] = f"평균회귀 호가 매도벽 우세 차단 ({ob_ratio:.2f} < {min_ob:.2f})"
                 return base_fail
 
-    rsi_w = calculate_rsi_wilder(closes, 14)
-    subset20 = closes[:20]
-    mean20 = sum(subset20) / 20.0
-    var20 = sum((x - mean20) ** 2 for x in subset20) / 20.0
-    std20 = math.sqrt(var20)
-    bb_z = ((last_close - mean20) / std20) if std20 > 0 else 0.0
     is_bull_bar = last_close > last_open
-    atr_1h = _calculate_wilder_atr_1h(completed, 14)
-
-    base_fail["rsi_wilder"] = rsi_w
-    base_fail["bb_z"] = round(bb_z, 3)
-    base_fail["atr_1h"] = _round_indicator_value(atr_1h, entry_p)
 
     if rsi_w > StrategyPolicy.MR_RSI_MAX:
         base_fail["reason"] = f"1H Wilder RSI 과매도 미달 ({rsi_w:.1f} > {StrategyPolicy.MR_RSI_MAX:.1f})"
