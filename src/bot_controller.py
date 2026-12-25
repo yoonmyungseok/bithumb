@@ -58,6 +58,8 @@ class BotController:
         risk_guard: RiskGuard | None = None,
         get_private_ws_health: Callable[[], dict[str, Any]] | None = None,
         get_position_check_observation: Callable[[set[str]], dict[str, Any]] | None = None,
+        fill_processor: Any | None = None,
+        realtime_engine: Any | None = None,
     ):
         self.get_exchange = exchange_factory
         self.order_executor = order_executor
@@ -76,6 +78,8 @@ class BotController:
         self.get_private_ws_health = get_private_ws_health
         self.get_position_check_observation = get_position_check_observation
         self.risk_guard = risk_guard
+        self.fill_processor = fill_processor
+        self.realtime_engine = realtime_engine
         self.start_time = time.time()
         self._last_dashboard_fetch_ts: float = 0.0
         self._dashboard_cache_lock = threading.Lock()
@@ -225,6 +229,9 @@ class BotController:
         }
 
     def cancel_bot_open_orders(self, market: str | None = None) -> int:
+        # 실시간 엔진이 연결되어 있으면 단일 구현에 위임해 체결 대사(fill_processor) 누락을 방지한다.
+        if self.realtime_engine is not None and callable(getattr(self.realtime_engine, "cancel_bot_open_orders", None)):
+            return int(self.realtime_engine.cancel_bot_open_orders(market))
         canceled = 0
         try:
             exchange = self.get_exchange()
@@ -241,6 +248,13 @@ class BotController:
                     cid = (ord_obj or {}).get("client_order_id", "")
                     if callable(reconcile_fn) and callable(get_order) and cid:
                         try:
+                            reconcile_fn(
+                                cid,
+                                get_order,
+                                getattr(exchange, "get_order_by_client_id", None),
+                                fill_processor=self.fill_processor,
+                            )
+                        except TypeError:
                             reconcile_fn(
                                 cid,
                                 get_order,
@@ -330,8 +344,10 @@ class BotController:
             return f"❌ 잔고 조회 실패: {e}"
 
     def execute_panic_sell(self) -> str:
+        from position_guard import is_exit_allowed
+
         now_str = get_kst_now_str()
-        logger.warning(f"🚨 [{self.exchange_name} 긴급 매도 명령 수신!] 전 보유 종목 전량 시장가 매도 진행 (수동 격리 종목 제외)")
+        logger.warning(f"🚨 [{self.exchange_name} 긴급 매도 명령 수신!] 봇 관리 보유 종목 전량 시장가 매도 진행 (수동 종목 완전 격리)")
         self.set_is_paused(True)
 
         try:
@@ -340,32 +356,71 @@ class BotController:
             sold_list = []
             excluded = get_excluded_manual_holdings()
 
-            for cur, info in balances.items():
+            for cur, info in list(balances.items()):
                 if cur in ("KRW", "P") or cur in excluded or f"KRW-{cur}" in excluded:
                     continue
-                vol = info.get("balance", 0.0)
-                if vol <= 0:
+                if not isinstance(info, dict):
+                    continue
+                avail = float(info.get("balance", 0.0) or 0.0)
+                locked = float(info.get("locked", 0.0) or 0.0)
+                if avail + locked <= 0.0:
                     continue
                 market = f"KRW-{cur}"
+                # 수동 매수 종목은 긴급 매도 경로에서도 절대 매도하지 않는다.
+                if not is_exit_allowed(market, self.order_journal, self.trailing_tracker):
+                    logger.info(f"🛡️ [{market}] 수동 관리 종목으로 긴급 매도 대상에서 제외합니다.")
+                    continue
+                if not self.trailing_tracker.acquire_exit_lock(market):
+                    logger.info(f"⏳ [{market}] 다른 경로에서 청산 진행 중이므로 긴급 매도를 건너뜁니다.")
+                    continue
                 try:
-                    price = exchange.get_current_price(market)
-                    if vol * price >= 4000.0:
-                        self.cancel_bot_open_orders(market)
+                    canceled_cnt = self.cancel_bot_open_orders(market)
+                    sell_vol = avail
+                    avg_buy_p = float(info.get("avg_buy_price", 0.0) or 0.0)
+                    # 미체결 취소로 잠금이 풀린 잔고를 반영하기 위해 잔고를 재조회한다.
+                    if canceled_cnt > 0:
+                        refreshed = exchange.get_balances() or {}
+                        ref_info = refreshed.get(cur) if isinstance(refreshed, dict) else None
+                        if isinstance(ref_info, dict):
+                            sell_vol = float(ref_info.get("balance", sell_vol) or 0.0)
+                            avg_buy_p = float(ref_info.get("avg_buy_price", avg_buy_p) or avg_buy_p)
+                    # 혼합 보유 종목은 주문 저널의 봇 순보유 수량을 초과 매도하지 않는다.
+                    get_bot_vol = getattr(self.order_journal, "get_bot_position_volume", None)
+                    if callable(get_bot_vol):
+                        try:
+                            bot_vol = float(get_bot_vol(market) or 0.0)
+                            if bot_vol > 0.0:
+                                sell_vol = min(sell_vol, bot_vol)
+                        except (TypeError, ValueError):
+                            pass
+                    if hasattr(exchange, "round_volume") and callable(getattr(exchange, "round_volume")):
+                        sell_vol = float(exchange.round_volume(market, sell_vol))
+                    if sell_vol <= 0.0:
+                        continue
+                    price = float(exchange.get_current_price(market) or 0.0)
+                    if price > 0.0 and sell_vol * price >= 4000.0:
+                        get_pos_id = getattr(self.order_journal, "get_active_position_id", None)
+                        pos_id = (get_pos_id(market) if callable(get_pos_id) else None) or market
                         self.order_executor.submit(
                             exchange,
                             market=market,
                             side="ask",
-                            volume=vol,
+                            volume=sell_vol,
                             ord_type="market",
-                            position_id=market,
+                            position_id=pos_id,
+                            expected_price=price,
                             exit_reason="PANIC_SELL",
+                            avg_buy_price=avg_buy_p if avg_buy_p > 0.0 else None,
+                            exchange_name=self.exchange_name,
                         )
                         k_name = exchange.get_korean_name(market)
-                        sold_list.append(f"{k_name}({cur}) {vol:.4f}개")
+                        sold_list.append(f"{k_name}({cur}) {sell_vol:.4f}개")
                         # 긴급 매도도 접수 성공만으로 포지션 상태를 지우지 않는다.
                         # 후속 REST/Private WebSocket 체결 대사가 정리 경계를 결정한다.
                 except Exception as e:
                     logger.error(f"긴급 매도 실패 ({cur}): {e}")
+                finally:
+                    self.trailing_tracker.release_exit_lock(market)
 
             sold_str = ", ".join(sold_list) if sold_list else "매도 대상 없음 (이미 현금 100%)"
             return (
@@ -645,11 +700,25 @@ class BotController:
             safety_data["new_listing_enabled"] = StrategyPolicy.is_new_listing_enabled()
             safety_data["new_listing_enforcement"] = StrategyPolicy.is_new_listing_enforcement_enabled()
 
-            # 6. BTC 시장 레짐 정보
-            btc_regime = "NORMAL"
-            btc_regime_desc = f"🟢 정상장 (진입 {StrategyPolicy.ALPHA_BUY_THRESHOLD_NORMAL}점+)"
-            btc_reason = "BTC 정상 안정세"
-            btc_threshold = StrategyPolicy.ALPHA_BUY_THRESHOLD_NORMAL
+            # 6. BTC 시장 레짐 정보 (트래커의 실제 최신 판정값을 반영하고 미설정 시 NORMAL 폴백)
+            raw_regime = str(getattr(self.trailing_tracker, "current_btc_regime", "NORMAL") or "NORMAL").upper()
+            btc_regime = raw_regime if raw_regime in ("BULL_TREND", "NORMAL", "SIDEWAYS", "RISK_OFF", "CRASH", "BEAR_VOLATILE") else "NORMAL"
+            if btc_regime == "BULL_TREND":
+                btc_threshold = StrategyPolicy.ALPHA_BUY_THRESHOLD_BULL
+                btc_regime_desc = f"🚀 강세장 (진입 {btc_threshold}점+)"
+                btc_reason = "BTC 강세 추세 유지"
+            elif btc_regime == "CRASH":
+                btc_threshold = StrategyPolicy.ALPHA_BUY_THRESHOLD_RISK_OFF
+                btc_regime_desc = "🚨 급락장 (신규 진입 전면 차단)"
+                btc_reason = "BTC 급락/위기 국면"
+            elif btc_regime in ("RISK_OFF", "BEAR_VOLATILE"):
+                btc_threshold = StrategyPolicy.ALPHA_BUY_THRESHOLD_RISK_OFF
+                btc_regime_desc = f"🛡️ 약세/방어장 (진입 {btc_threshold}점+)"
+                btc_reason = "BTC 약세/조정 국면"
+            else:
+                btc_threshold = StrategyPolicy.ALPHA_BUY_THRESHOLD_NORMAL
+                btc_regime_desc = f"🟢 정상장 (진입 {btc_threshold}점+)"
+                btc_reason = "BTC 정상 안정세"
 
             # 7. API 일일 사용량 및 텔레메트리
             exchange_telemetry = exchange.get_telemetry() if hasattr(exchange, "get_telemetry") else {}

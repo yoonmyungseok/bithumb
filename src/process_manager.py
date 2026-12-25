@@ -304,7 +304,7 @@ def status_action(exchange: str = "upbit"):
                 print(f"🟢 [대시보드 서버 가동 중] PID: {pid}")
         else:
             print("⚪ [중지됨] 실행 중인 통합 대시보드 프로세스가 없습니다.")
-        dashboard_host = os.getenv("DASHBOARD_HOST", "100.76.22.126")
+        dashboard_host = os.getenv("DASHBOARD_HOST", "127.0.0.1")
         display_host = dashboard_host if dashboard_host not in ("0.0.0.0", "") else "localhost"
         dashboard_port = int(os.getenv("DASHBOARD_PORT", "7979"))
         print(f"🌐 [통합 대시보드 접속 URL] http://{display_host}:{dashboard_port}")
@@ -349,8 +349,35 @@ def status_action(exchange: str = "upbit"):
     print()
 
 
-def _kill_pid(pid: int | str, timeout: float = 8.0) -> bool:
-    """psutil 또는 OS 명령으로 PID 프로세스를 안전하게 종료시키고 완전히 종료될 때까지 대기한다."""
+def _is_pid_matching_patterns(pid: int | None, expected_patterns: list[str] | tuple[str, ...] | None) -> bool:
+    """POSIX 환경에서 PID 재사용으로 인한 타 프로세스 오사살을 막기 위해 커맨드라인을 대조한다."""
+    if not pid or pid <= 0:
+        return False
+    if not expected_patterns or sys.platform == "win32":
+        return True
+    try:
+        res = subprocess.run(
+            ["ps", "-p", str(int(pid)), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if res.returncode != 0:
+            return False
+        cmdline = (res.stdout or "").strip()
+        if not cmdline:
+            return False
+        return any(pat in cmdline for pat in expected_patterns)
+    except Exception:
+        return False
+
+
+def _kill_pid(
+    pid: int | str,
+    timeout: float = 15.0,
+    expected_patterns: list[str] | tuple[str, ...] | None = None,
+) -> bool:
+    """PID 프로세스를 SIGTERM 우선(Graceful Shutdown)으로 종료하고, 미종료 시에만 SIGKILL로 정리한다."""
     try:
         pid_int = int(pid)
         if pid_int <= 0:
@@ -361,20 +388,33 @@ def _kill_pid(pid: int | str, timeout: float = 8.0) -> bool:
     if not _is_pid_alive(pid_int):
         return True
 
-    # 1. psutil을 통한 자식 프로세스 포함 종료
+    if expected_patterns and not _is_pid_matching_patterns(pid_int, expected_patterns):
+        print(f"⚠️ PID {pid_int}의 커맨드라인이 대상 서비스({expected_patterns})와 일치하지 않아 종료를 건너뜁니다.")
+        return False
+
+    grace_timeout = min(12.0, max(2.0, timeout * 0.8))
+
+    # 1. psutil을 통한 자식 프로세스 포함 정상 종료(terminate -> wait -> kill)
     try:
         import psutil
         if psutil.pid_exists(pid_int):
             try:
                 proc = psutil.Process(pid_int)
                 children = proc.children(recursive=True)
-                for child in children:
+                targets = [proc] + children
+                for target in targets:
                     try:
-                        child.kill()
+                        target.terminate()
                     except (psutil.NoSuchProcess, psutil.AccessDenied):
                         pass
-                proc.kill()
-                gone, alive = psutil.wait_procs([proc] + children, timeout=2.0)
+                _, alive = psutil.wait_procs(targets, timeout=grace_timeout)
+                for target in alive:
+                    try:
+                        target.kill()
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+                if alive:
+                    psutil.wait_procs(alive, timeout=2.0)
                 if not psutil.pid_exists(pid_int):
                     return True
             except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -382,7 +422,7 @@ def _kill_pid(pid: int | str, timeout: float = 8.0) -> bool:
     except Exception:
         pass
 
-    # 2. Windows taskkill 프로세스 트리 강제 종료
+    # 2. OS 시그널 기반 정상 종료(SIGTERM) -> 대기 -> 미종료 시 SIGKILL 에스컬레이션
     if sys.platform == "win32":
         try:
             subprocess.run(
@@ -396,16 +436,28 @@ def _kill_pid(pid: int | str, timeout: float = 8.0) -> bool:
             pass
     else:
         try:
-            os.kill(pid_int, signal.SIGKILL)
+            os.kill(pid_int, signal.SIGTERM)
         except (OSError, PermissionError):
             pass
 
+        grace_deadline = time.time() + grace_timeout
+        while time.time() < grace_deadline:
+            if not _is_pid_alive(pid_int):
+                return True
+            time.sleep(0.25)
+
+        if _is_pid_alive(pid_int):
+            try:
+                os.kill(pid_int, signal.SIGKILL)
+            except (OSError, PermissionError):
+                pass
+
     # 3. 프로세스가 실제로 OS 프로세스 테이블에서 소멸할 때까지 폴링 대기
-    deadline = time.time() + timeout
+    deadline = time.time() + max(2.0, timeout - grace_timeout)
     while time.time() < deadline:
         if not _is_pid_alive(pid_int):
             return True
-        time.sleep(0.3)
+        time.sleep(0.25)
 
     return not _is_pid_alive(pid_int)
 
@@ -552,7 +604,7 @@ def stop_action(exchange: str = "upbit"):
         stopped_count = 0
         if pids:
             for pid in pids:
-                if _kill_pid(pid):
+                if _kill_pid(pid, expected_patterns=["dashboard_server.py"]):
                     print(f"🛑 [종료 완료] 대시보드 서버 PID: {pid}")
                     stopped_count += 1
                 else:
@@ -599,12 +651,13 @@ def stop_action(exchange: str = "upbit"):
         except OSError:
             pass
 
+    script_patterns = ["watchdog_upbit.py", "main_upbit.py"] if ex == "upbit" else ["watchdog.py", "main.py"]
     pid_file, hb_file = _runtime_paths(exchange)
     pids = find_bot_processes(exchange)
     stopped_count = 0
     if pids:
         for pid in pids:
-            if _kill_pid(pid):
+            if _kill_pid(pid, expected_patterns=script_patterns):
                 print(f"🛑 [종료 완료] {ex_name} 봇 PID: {pid}")
                 stopped_count += 1
             else:
@@ -617,7 +670,6 @@ def stop_action(exchange: str = "upbit"):
             print(f"⚠️ PID 파일 정리 실패: {exc}")
 
     # 고아 워치독 및 봇 잔여 프로세스 전수 소탕
-    script_patterns = ["watchdog_upbit.py", "main_upbit.py"] if ex == "upbit" else ["watchdog.py", "main.py"]
     orphaned_pids = _kill_matching_script_processes(script_patterns)
     for opid in orphaned_pids:
         if str(opid) not in pids:
@@ -630,10 +682,10 @@ def stop_action(exchange: str = "upbit"):
         print(f"🛑 [이전 {ex_name} 콘솔 창 닫기] 총 {closed_consoles}개 창 종료")
         stopped_count += closed_consoles
 
-    # 하트비트 및 락 파일 정리
+    # 하트비트 및 소유자 메타데이터 정리 (.watchdog.lock 파일 자체는 Unix flock inode 일관성을 위해 unlink하지 않는다)
     lock_file = os.path.join(os.path.dirname(hb_file), ".watchdog.lock")
     owner_file = f"{lock_file}.owner.json"
-    for f in (hb_file, lock_file, owner_file):
+    for f in (hb_file, owner_file):
         if os.path.exists(f):
             try:
                 os.remove(f)
@@ -791,7 +843,8 @@ def start_action(exchange: str = "upbit", background: bool = True) -> bool:
     pid_file, heartbeat_file = _runtime_paths(exchange)
     lock_file = os.path.join(os.path.dirname(heartbeat_file), ".watchdog.lock")
     owner_file = f"{lock_file}.owner.json"
-    for f in (heartbeat_file, lock_file, owner_file):
+    # .watchdog.lock은 unlink 시 서로 다른 inode로 중복 flock이 발생할 수 있으므로 제거하지 않는다.
+    for f in (heartbeat_file, owner_file):
         if os.path.exists(f):
             try:
                 os.remove(f)

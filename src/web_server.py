@@ -1,4 +1,5 @@
 import hmac
+import html
 import json
 import logging
 import mimetypes
@@ -13,11 +14,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from web_common import (
+    ALLOWED_REMOTE_ACTIONS,
+    extract_auth_token,
+    is_local_bind_host,
     list_dated_markdown_reports,
     read_dated_markdown_report,
     read_json_body,
     resolve_cors_origin,
     resolve_safe_path,
+    send_security_headers,
+    validate_post_request_security,
 )
 
 logger = logging.getLogger(__name__)
@@ -98,8 +104,10 @@ class DashboardWebServer:
         self._thread: threading.Thread | None = None
 
     def is_action_authorized(self, supplied_token: str) -> bool:
-        """원격 제어 토큰이 설정된 경우에만 상수 시간 비교로 검증한다."""
-        return not self.action_token or hmac.compare_digest(supplied_token or "", self.action_token)
+        """원격 제어 토큰을 상수 시간 비교로 검증한다. 비로컬 바인딩 시 토큰 미설정은 Fail-Closed 차단한다."""
+        if not self.action_token:
+            return is_local_bind_host(self.host)
+        return hmac.compare_digest(supplied_token or "", self.action_token)
 
     def _resolve_static_dir(self) -> str | None:
         """대시보드 SPA 정적 디렉터리 경로 자동 감지"""
@@ -389,11 +397,12 @@ class DashboardWebServer:
             def log_message(self, format_str, *args):
                 pass
 
-            def _send_cors_headers(self):
+            def _send_cors_headers(self, *, is_api: bool = True):
                 allowed_origin = resolve_cors_origin(self.headers.get("Origin"))
                 if allowed_origin:
                     self.send_header("Access-Control-Allow-Origin", allowed_origin)
                     self.send_header("Vary", "Origin")
+                send_security_headers(self, is_api=is_api)
 
             def do_OPTIONS(self):
                 """CORS Preflight 요청 처리"""
@@ -597,8 +606,23 @@ class DashboardWebServer:
             def do_POST(self):
                 self.close_connection = True
                 try:
-                    if self.path.startswith("/api/action/"):
-                        if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):
+                    parsed_url = urllib.parse.urlparse(self.path)
+                    path = parsed_url.path
+
+                    sec_ok, sec_code, sec_msg = validate_post_request_security(self.headers, server_self.host)
+                    if not sec_ok:
+                        body = json.dumps({"success": False, "message": sec_msg}, ensure_ascii=False).encode("utf-8")
+                        self.send_response(sec_code)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if path.startswith("/api/action/"):
+                        if not server_self.is_action_authorized(extract_auth_token(self.headers)):
                             body = json.dumps({"success": False, "message": "원격 제어 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -608,7 +632,17 @@ class DashboardWebServer:
                             self.end_headers()
                             self.wfile.write(body)
                             return
-                        action_name = self.path.split("/")[-1]
+                        action_name = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+                        if action_name not in ALLOWED_REMOTE_ACTIONS:
+                            body = json.dumps({"success": False, "message": f"허용되지 않은 원격 제어 액션입니다: {action_name}"}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(400)
+                            self.send_header("Content-Type", "application/json; charset=utf-8")
+                            self._send_cors_headers()
+                            self.send_header("Content-Length", str(len(body)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
                         reply = ""
                         if server_self.action_handler:
                             reply = server_self.action_handler(action_name)
@@ -623,8 +657,8 @@ class DashboardWebServer:
                         return
 
                     # 공통 설정 런타임 갱신 엔드포인트
-                    if self.path == "/api/config":
-                        if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):
+                    if path == "/api/config":
+                        if not server_self.is_action_authorized(extract_auth_token(self.headers)):
                             body = json.dumps({"success": False, "message": "원격 제어 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
                             self.send_response(401)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -679,7 +713,7 @@ class DashboardWebServer:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{self.title} 대시보드</title>
+    <title>{html.escape(str(self.title))} 대시보드</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
         body {{ background-color: #0b0e14; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
@@ -1133,9 +1167,12 @@ class DashboardWebServer:
                             const pnlKrw = Number(p.pnl_krw !== undefined ? p.pnl_krw : ((p.current_price - avgP) * Number(p.balance || 0)));
                             const pnlKrwStr = (pnlKrw > 0 ? '+' : '') + Math.round(pnlKrw).toLocaleString('ko-KR') + ' 원';
 
+                            const safeName = String(p.korean_name || '').replace(/[&<>"']/g, m => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[m]));
+                            const safeMarket = String(p.market || '').replace(/[&<>"']/g, m => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[m]));
+                            const safeReason = String(reasonKr || '').replace(/[&<>"']/g, m => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[m]));
                             return `
                                 <tr class="hover:bg-slate-800/60 transition">
-                                    <td class="p-3 font-bold text-white whitespace-nowrap">${{p.korean_name}} <span class="text-xs text-slate-400 font-normal">(${{p.market}})</span></td>
+                                    <td class="p-3 font-bold text-white whitespace-nowrap">${{safeName}} <span class="text-xs text-slate-400 font-normal">(${{safeMarket}})</span></td>
                                     <td class="p-3 whitespace-nowrap">
                                         <div class="font-bold text-slate-100">${{p.current_price.toLocaleString()}} 원</div>
                                         <div class="text-xs text-slate-400">평단: ${{avgP > 0 ? avgP.toLocaleString() + '원' : '-'}}</div>

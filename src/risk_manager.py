@@ -1021,6 +1021,47 @@ class TrailingStopTracker:
 
     def reconcile_markets(self, held_markets: list[str], order_journal: Any = None) -> int:
         """Drop stale trailing state after a restart and reconcile orphan held positions with order journal verification."""
+        # AB-BA 데드락 방지: order_journal._lock은 반드시 self._lock 진입 전에 먼저 조회해
+        # 락 계층을 (order_journal._lock -> trailing_tracker._lock) 단방향으로 유지한다.
+        from market_policy import is_protected_market
+
+        journal_active_map: dict[str, bool] = {}
+        journal_mode_map: dict[str, str] = {}
+        if order_journal is not None:
+            for market in held_markets:
+                m_upper = market.upper()
+                if is_protected_market(m_upper):
+                    continue
+                if hasattr(order_journal, "has_active_bot_position"):
+                    journal_active_map[m_upper] = bool(order_journal.has_active_bot_position(m_upper))
+                elif hasattr(order_journal, "orders"):
+                    from position_guard import is_bot_managed_position
+                    journal_active_map[m_upper] = is_bot_managed_position(order_journal, None, m_upper)
+                else:
+                    journal_active_map[m_upper] = False
+
+            orders_snapshot: list[dict[str, Any]] = []
+            if hasattr(order_journal, "list_orders_snapshot") and callable(order_journal.list_orders_snapshot):
+                orders_snapshot = order_journal.list_orders_snapshot()
+            elif hasattr(order_journal, "orders"):
+                j_lock = getattr(order_journal, "_lock", None)
+                if j_lock is not None:
+                    with j_lock:
+                        orders_snapshot = list(getattr(order_journal, "orders", []) or [])
+                else:
+                    orders_snapshot = list(getattr(order_journal, "orders", []) or [])
+            for ord_rec in reversed(orders_snapshot):
+                m_key = str(ord_rec.get("market", "")).upper()
+                if not m_key or m_key in journal_mode_map:
+                    continue
+                if str(ord_rec.get("side", "")).lower() not in ("bid", "buy"):
+                    continue
+                if float(ord_rec.get("processed_executed_volume", 0.0) or 0.0) <= 0.0:
+                    continue
+                snap_mode = str((ord_rec.get("entry_strategy_snapshot") or {}).get("strategy_mode") or "").upper()
+                if snap_mode:
+                    journal_mode_map[m_key] = snap_mode
+
         with self._lock:
             # 1. 디스크/DB의 최신 상태 파일 동기화
             self._load_state()
@@ -1057,7 +1098,6 @@ class TrailingStopTracker:
             # 2. 거래소 잔고에 존재하나 추적 정보가 누락된 포지션 처리:
             # 봇의 주문 저널(order_journal)에 유효한 매수 체결 이력이 뒷받침되는 경우에만 추적을 복구한다.
             # 저널 매수 이력이 없는 고아 포지션(사용자 수동 매수 등)은 절대로 자동 입양하지 않고 수동 종목으로 완전 격리 보호한다.
-            from market_policy import is_protected_market
             adopted_count = 0
             for market in held_markets:
                 m_upper = market.upper()
@@ -1066,14 +1106,8 @@ class TrailingStopTracker:
                 current_entry_t = float(self.entry_times.get(market, self.entry_times.get(m_upper, 0.0)) or 0.0)
                 current_mode = self.strategy_modes.get(m_upper, self.strategy_modes.get(market, ""))
                 if current_entry_t <= 0.0 or not current_mode:
-                    has_journal_buy = False
                     if order_journal is not None:
-                        if hasattr(order_journal, "has_active_bot_position"):
-                            has_journal_buy = bool(order_journal.has_active_bot_position(m_upper))
-                        elif hasattr(order_journal, "orders"):
-                            # fallback: orders 리스트 직접 순회 검증
-                            from position_guard import is_bot_managed_position
-                            has_journal_buy = is_bot_managed_position(order_journal, None, m_upper)
+                        has_journal_buy = journal_active_map.get(m_upper, False)
                     else:
                         # order_journal이 명시적으로 주어지지 않은 경우(단위 테스트 등 하위 호환)
                         has_journal_buy = True
@@ -1084,19 +1118,7 @@ class TrailingStopTracker:
                         )
                         continue
 
-                    journal_mode = ""
-                    if order_journal is not None and hasattr(order_journal, "orders"):
-                        for ord_rec in reversed(getattr(order_journal, "orders", []) or []):
-                            if str(ord_rec.get("market", "")).upper() != m_upper:
-                                continue
-                            if str(ord_rec.get("side", "")).lower() not in ("bid", "buy"):
-                                continue
-                            if float(ord_rec.get("processed_executed_volume", 0.0) or 0.0) <= 0.0:
-                                continue
-                            snap_mode = str((ord_rec.get("entry_strategy_snapshot") or {}).get("strategy_mode") or "").upper()
-                            if snap_mode:
-                                journal_mode = snap_mode
-                                break
+                    journal_mode = journal_mode_map.get(m_upper, "")
                     is_major = m_upper in ("KRW-BTC", "KRW-ETH", "KRW-SOL")
                     fallback_mode = "SWING" if (is_major or StrategyPolicy.is_swing_only_mode(self.exchange)) else "SCALP"
                     mode = current_mode or journal_mode or fallback_mode

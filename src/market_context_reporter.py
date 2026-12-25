@@ -148,7 +148,7 @@ def collect_external_market_context(
 
     # 거래소별 브리핑 캐시가 있으면 우선 참조해 불필요한 외부 호출을 줄이고, 없으면 실시간 조회로 보완한다.
     briefing_path = _get_exchange_data_dir(primary_exchange) / "external_macro_briefing.json"
-    cached_briefing = load_json_with_backup_recovery(str(briefing_path), default=None)
+    cached_briefing = load_json_with_backup_recovery(str(briefing_path), default=None, allow_repair=False)
     if not isinstance(cached_briefing, dict):
         cached_briefing = {}
 
@@ -276,7 +276,7 @@ def collect_exchange_bot_reaction(
     data_dir = _get_exchange_data_dir(exchange)
     db_path = _get_exchange_db_path(exchange)
 
-    intel = load_json_with_backup_recovery(str(data_dir / "market_intelligence.json"), default=None)
+    intel = load_json_with_backup_recovery(str(data_dir / "market_intelligence.json"), default=None, allow_repair=False)
     if not isinstance(intel, dict):
         intel = {}
 

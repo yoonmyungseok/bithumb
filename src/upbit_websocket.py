@@ -57,8 +57,10 @@ class UpbitWebSocketClient(BasePublicWebSocketClient):
 
         try:
             self.ws.send(json.dumps(sub_payload))
+            self.subscription_error = False
             logger.debug(f"업비트 웹소켓 구독 요청 전송 완료: {codes}")
         except Exception as e:
+            self.subscription_error = True
             logger.warning(f"업비트 웹소켓 구독 전송 실패: {e}")
 
     def _on_message(self, ws: Any, message: Any):

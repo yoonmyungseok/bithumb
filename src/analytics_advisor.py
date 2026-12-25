@@ -89,12 +89,23 @@ def _safe_float(value: Any) -> float | None:
 
 
 def get_current_backtest_params() -> dict[str, float]:
-    """StrategyPolicy 및 COMMON_CONFIG_SCHEMA에서 허용된 5개 파라미터의 현재 값을 반환한다."""
+    """실제 런타임 설정(CommonConfigManager) 우선, 미조회 시 StrategyPolicy/기본값으로 허용 5개 파라미터를 반환한다."""
     params: dict[str, float] = {}
+    live_settings: dict[str, Any] = {}
+    try:
+        from runtime_config import CommonConfigManager
+        live_settings = CommonConfigManager().get_all_settings() or {}
+    except Exception:
+        live_settings = {}
     for cfg_key in ADVISOR_ALLOWED_KEYS:
         field_def = COMMON_CONFIG_SCHEMA[cfg_key]
         policy_attr = CONFIG_TO_POLICY_MAP[cfg_key]
-        raw = getattr(StrategyPolicy, policy_attr, field_def.default)
+        live_item = live_settings.get(cfg_key)
+        raw = (
+            live_item.get("value")
+            if isinstance(live_item, dict) and live_item.get("value") is not None
+            else getattr(StrategyPolicy, policy_attr, field_def.default)
+        )
         val = _safe_float(raw)
         if val is None:
             val = float(field_def.default)
@@ -537,5 +548,9 @@ class StrategyAnalyticsAdvisor:
             diagnosis=diagnosis,
         )
         with self._lock:
+            # generated_at 기반 캐시 키가 무한 누적되지 않도록 최대 32건만 유지한다.
+            if len(self._cache) >= 32:
+                oldest_key = min(self._cache.items(), key=lambda item: item[1][0])[0]
+                self._cache.pop(oldest_key, None)
             self._cache[cache_key] = (time.monotonic(), response)
         return response

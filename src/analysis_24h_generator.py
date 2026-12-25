@@ -455,7 +455,7 @@ class Analysis24hGenerator:
         positions = self.get_target_positions()
         if not positions:
             logger.info("ℹ️ 현재 수동 매수된 보유 종목이 없습니다.")
-            return []
+            return [], []
 
         # 총 매수원금 합산 (비중 산출용)
         total_account_buy = sum(float(p.get("total_buy_price", 0.0)) for p in positions)

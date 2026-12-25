@@ -92,18 +92,11 @@ def acquire_single_owner_lock(lock_file_path: str):
 
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        if os.path.exists(owner_path):
-            try:
-                with open(owner_path, "r", encoding="utf-8") as owner_file:
-                    owner_data = json.load(owner_file)
-                old_pid = int(owner_data.get("pid", 0))
-                if old_pid > 0 and not is_pid_alive(old_pid):
-                    try:
-                        os.remove(lock_file_path)
-                    except OSError:
-                        pass
-            except Exception:
-                pass
+        # Unix flock은 inode 단위이므로 잠금 실패 시 lock 파일을 절대 unlink하지 않는다.
+        try:
+            lock_file.close()
+        except Exception:
+            pass
         return None
 
     try:
@@ -168,10 +161,11 @@ class TradingBotWatchdog:
 
     def run(self) -> None:
         self._log_startup_banner()
-        self._write_pid_file()
+        # 단일 소유권 락을 먼저 확보한 뒤에만 PID 파일을 기록해 중복 기동 시 기존 PID 오염을 차단한다.
         lock_file = self._acquire_lock()
         if lock_file is None:
             return
+        self._write_pid_file()
 
         self._register_signal_handlers()
         recent_crashes: list[float] = []
@@ -224,8 +218,9 @@ class TradingBotWatchdog:
     def _write_pid_file(self) -> None:
         pid_file = os.path.join(self.profile.data_dir, ".watchdog.pid.json")
         os.makedirs(os.path.dirname(pid_file), exist_ok=True)
+        tmp_path = f"{pid_file}.{os.getpid()}.tmp"
         try:
-            with open(pid_file, "w", encoding="utf-8") as pid_handle:
+            with open(tmp_path, "w", encoding="utf-8") as pid_handle:
                 json.dump(
                     {
                         "pid": os.getpid(),
@@ -234,8 +229,15 @@ class TradingBotWatchdog:
                     },
                     pid_handle,
                 )
+                pid_handle.flush()
+                os.fsync(pid_handle.fileno())
+            os.replace(tmp_path, pid_file)
         except Exception:
-            pass
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     def _acquire_lock(self):
         lock_file_path = os.path.join(self.profile.data_dir, ".watchdog.lock")
@@ -276,18 +278,19 @@ class TradingBotWatchdog:
         base_name = os.path.splitext(os.path.basename(main_script))[0]
         spawn_log = os.path.join(self.ctx.project_root, "logs", f"{base_name}_spawn.log")
         os.makedirs(os.path.dirname(spawn_log), exist_ok=True)
-        spawn_handle = open(spawn_log, "a", encoding="utf-8", errors="replace")
 
         try:
-            self._current_process = subprocess.Popen(
-                [self._resolve_python_exe(), main_script],
-                cwd=self.ctx.project_root,
-                creationflags=creationflags,
-                stdout=spawn_handle,
-                stderr=spawn_handle,
-                stdin=subprocess.DEVNULL,
-                close_fds=True,
-            )
+            # 부모 프로세스의 로그 파일 핸들을 즉시 닫아 재시작마다 발생하는 FD 누수를 방지한다.
+            with open(spawn_log, "a", encoding="utf-8", errors="replace") as spawn_handle:
+                self._current_process = subprocess.Popen(
+                    [self._resolve_python_exe(), main_script],
+                    cwd=self.ctx.project_root,
+                    creationflags=creationflags,
+                    stdout=spawn_handle,
+                    stderr=spawn_handle,
+                    stdin=subprocess.DEVNULL,
+                    close_fds=True,
+                )
             return self._current_process
         except Exception as exc:
             self.ctx.logger.error("%s: %s", self.profile.process_spawn_error_log, exc)

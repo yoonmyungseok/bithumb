@@ -89,8 +89,10 @@ class RealtimeRiskEngine:
             if curr == "KRW" or not isinstance(info, dict):
                 continue
             balance = float(info.get("balance", 0.0) or 0.0)
+            locked = float(info.get("locked", 0.0) or 0.0)
+            total_qty = balance + locked
             avg_price = float(info.get("avg_buy_price", 0.0) or 0.0)
-            if balance > 0 and (balance * avg_price >= self.min_order_krw or avg_price > 0):
+            if total_qty > 0 and (total_qty * avg_price >= self.min_order_krw or avg_price > 0):
                 new_held.add(curr)
         # 트레일링 트래커에 활성 등록된 포지션도 함께 포함하여 감시 누락을 원천 방지한다 (fail-safe)
         try:
@@ -194,7 +196,7 @@ class RealtimeRiskEngine:
                 reconcile_fn(
                     client_order_id,
                     get_order,
-                    getattr(exchange, "get_order_by_identifier", None),
+                    getattr(exchange, "get_order_by_client_id", None) or getattr(exchange, "get_order_by_identifier", None),
                     fill_processor=self.fill_processor,
                 )
             except Exception as exc:
@@ -244,7 +246,7 @@ class RealtimeRiskEngine:
                             if isinstance(entry, dict) and (
                                 entry.get("exchange_uuid") == order_uuid or entry.get("exchange_order_id") == order_uuid
                             ):
-                                created_ts = entry.get("created_at_ts")
+                                created_ts = entry.get("created_at") or entry.get("created_at_ts")
                                 if isinstance(created_ts, (int, float)) and created_ts > 0:
                                     order_age = now_ts - float(created_ts)
                                 break
@@ -317,6 +319,14 @@ class RealtimeRiskEngine:
 
         return canceled_count
 
+    def clean_expired_partial_tp_orders(self) -> int:
+        """활성 PARTIAL_TP 지정가 주문이 있을 때만 TTL(기본 30초) 만료 여부를 즉시 점검·정리한다."""
+        has_ptp = getattr(self.order_journal, "has_active_partial_tp_limit_order", None)
+        if callable(has_ptp) and not has_ptp():
+            return 0
+        # 5분 사이클을 기다리지 않고 분할익절 지정가 TTL만 즉시 처리한다.
+        return self.clean_stale_orders(max_age_seconds=10**9)
+
     def requote_pending_orders(self) -> int:
         """[스마트 최우선 호가 재정정 (Smart Re-quoter)] 봇 발행 지정가 매수 주문만 선별 재정정"""
         requoted_count = 0
@@ -370,6 +380,22 @@ class RealtimeRiskEngine:
                             continue
                         if new_price > planned_price:
                             logger.info("[%s] 계획 진입가 초과로 매수 호가 정정을 보류합니다.", market)
+                            continue
+                        # 취소 전 1차 안전 검증: 재주문이 명백히 불가능한 상태면 기존 주문을 취소하지 않는다.
+                        if self.ws_client is None or not callable(getattr(self.ws_client, "get_health_status", None)):
+                            logger.warning("[%s] 시세 상태를 확인할 수 없어 호가 재정정 취소를 보류합니다.", market)
+                            continue
+                        if self.cooldown_manager is not None and callable(getattr(self.cooldown_manager, "is_blocked", None)):
+                            cd_res = self.cooldown_manager.is_blocked(market, current_price=current_price)
+                            if isinstance(cd_res, tuple) and len(cd_res) >= 2 and cd_res[0] is True:
+                                logger.warning("[%s] 쿨다운 차단(%s) 상태이므로 호가 재정정 취소를 보류합니다.", market, cd_res[1])
+                                continue
+                        est_vol = min(order_vol, order_vol * order_price / new_price) if new_price > 0 else 0.0
+                        pre_impact_ok, pre_reason, _ = evaluate_buy_orderbook_impact(
+                            exchange.get_orderbook(market), est_vol * new_price, current_price,
+                        )
+                        if not pre_impact_ok:
+                            logger.warning("[%s] 취소 전 호가 검증 실패(%s)로 기존 주문을 유지합니다.", market, pre_reason)
                             continue
                         logger.info(
                             f"🎛️ [스마트 호가 재정정] {market} 봇 지정가({order_price:,.2f}원) ➜ 최신 체결가({new_price:,.2f}원)로 자동 정정"
@@ -555,9 +581,17 @@ class RealtimeRiskEngine:
             if now_ts - self._last_trigger.get(market, 0.0) < 5.0:
                 return
 
-        # P0-2: 이미 진행 중인 청산 주문이 있거나 다른 스레드에서 청산 중인 경우 중복 청산 차단
-        if self.order_journal.has_active_exit_order(market) or self.trailing_tracker.is_exiting(market):
+        # P0-2: 이미 진행 중인 청산 주문이 있거나 다른 스레드에서 청산 중인 경우 중복 청산 차단.
+        # 단, 활성 청산 주문이 PARTIAL_TP 지정가뿐이면 급락 손절·하드스탑 감시는 계속 허용한다.
+        if self.trailing_tracker.is_exiting(market):
             return
+        only_partial_tp_active = False
+        if self.order_journal.has_active_exit_order(market):
+            check_only_ptp = getattr(self.order_journal, "has_only_partial_tp_exit_order", None)
+            if callable(check_only_ptp) and check_only_ptp(market):
+                only_partial_tp_active = True
+            else:
+                return
 
         # 수동·격리 종목은 5분 사이클과 동일하게 실시간 자동 청산을 차단한다.
         if not is_exit_allowed(market, self.order_journal, self.trailing_tracker):
@@ -568,7 +602,10 @@ class RealtimeRiskEngine:
             currency = market.split("-")[-1]
             balances = self._get_cached_balances(ttl=1.5)
             coin_info = balances.get(currency, {"balance": 0.0, "locked": 0.0, "avg_buy_price": 0.0})
-            coin_available = float(coin_info.get("balance", 0.0))
+            coin_available = float(coin_info.get("balance", 0.0) or 0.0)
+            coin_locked = float(coin_info.get("locked", 0.0) or 0.0)
+            # PARTIAL_TP 지정가에 잠긴 수량도 급락 손절 시 취소 후 매도 대상이므로 총 보유량으로 감시한다.
+            coin_total = coin_available + (coin_locked if only_partial_tp_active else 0.0)
             # 동일 종목에 수동 보유분이 혼합되어 있어도 저널에 기록된 봇 순보유 수량을 초과 매도하지 않는다.
             get_bot_vol = getattr(self.order_journal, "get_bot_position_volume", None)
             if callable(get_bot_vol):
@@ -576,10 +613,11 @@ class RealtimeRiskEngine:
                     bot_vol = float(get_bot_vol(market) or 0.0)
                     if bot_vol > 0.0:
                         coin_available = min(coin_available, bot_vol)
+                        coin_total = min(coin_total, bot_vol)
                 except (TypeError, ValueError):
                     pass
-            avg_buy_price = float(coin_info.get("avg_buy_price", 0.0))
-            coin_value = coin_available * current_price
+            avg_buy_price = float(coin_info.get("avg_buy_price", 0.0) or 0.0)
+            coin_value = coin_total * current_price
 
             if coin_value < self.min_order_krw or avg_buy_price <= 0:
                 return
@@ -710,18 +748,17 @@ class RealtimeRiskEngine:
                     )
 
                     ex_name = self._resolve_exchange_name(exchange)
-                    sl_exit_reason = (
-                        "AI_TIGHTENED_STOP: 0.1초 실시간 웹소켓 AI 상향 손절선 도달 실행"
-                        if (not is_hard_stop and is_ai_tightened_sl_hit)
-                        else f"0.1초 실시간 웹소켓 {stop_type} 실행"
-                    )
+                    sl_prefix = "HARD_STOP" if is_hard_stop else ("AI_TIGHTENED_STOP" if is_ai_tightened_sl_hit else "STOP_LOSS")
+                    sl_exit_reason = f"{sl_prefix}: 0.1초 실시간 웹소켓 {stop_type} 실행"
+                    get_pos_id = getattr(self.order_journal, "get_active_position_id", None)
+                    pos_id = (get_pos_id(market) if callable(get_pos_id) else None) or market
                     order_res = self.order_executor.submit(
                         exchange,
                         market=market,
                         side="ask",
                         volume=sell_volume,
                         ord_type="market",
-                        position_id=market,
+                        position_id=pos_id,
                         expected_price=current_price,
                         exit_reason=sl_exit_reason,
                         avg_buy_price=avg_buy_price,
@@ -754,6 +791,10 @@ class RealtimeRiskEngine:
                         self._sl_hit_count[market] = 0
                     if market in self._sl_first_hit_time:
                         self._sl_first_hit_time.pop(market, None)
+
+            # 활성 PARTIAL_TP 지정가가 걸려 있는 동안은 손절·하드스탑만 우선 우회하고 일반 익절·트레일링 중복 제출은 차단한다.
+            if only_partial_tp_active:
+                return
 
             # 2. 실시간 3단계 분할 익절 & 가속 트레일링 스탑 검사
             action_type, peak_p, _trigger_p, peak_profit_pct, realized_profit_pct = (
@@ -935,6 +976,58 @@ class RealtimeRiskEngine:
 
                     # [알림 최적화] 거래소 앱 자체 알림 활용을 위해 텔레그램 실시간 트레일링 익절 알림 비활성화
                     pass
+                finally:
+                    self.trailing_tracker.release_exit_lock(market)
+
+            elif action_type == "MR_TP":
+                with self._lock:
+                    if now_ts - self._last_trigger.get(market, 0.0) < 5.0:
+                        return
+                    self._last_trigger[market] = now_ts
+
+                if not self.trailing_tracker.acquire_exit_lock(market):
+                    return
+
+                try:
+                    logger.info(
+                        f"🎯 [실시간 평균회귀 목표 익절] {korean_name}({market}) 현재가 {current_price:,.2f}원(+{realized_profit_pct:.2f}%). 즉시 전량 시장가 익절!"
+                    )
+                    canceled_cnt = self.cancel_bot_open_orders(market)
+                    sell_volume = (
+                        self._refresh_sellable_volume_after_cancel(market, currency, coin_available)
+                        if canceled_cnt > 0
+                        else coin_available
+                    )
+                    if sell_volume <= 0.0:
+                        return
+                    ex_name = self._resolve_exchange_name(exchange)
+                    get_pos_id = getattr(self.order_journal, "get_active_position_id", None)
+                    pos_id = (get_pos_id(market) if callable(get_pos_id) else None) or market
+                    order_res = self.order_executor.submit(
+                        exchange,
+                        market=market,
+                        side="ask",
+                        volume=sell_volume,
+                        ord_type="market",
+                        position_id=pos_id,
+                        expected_price=current_price,
+                        exit_reason="MR_TP: 0.1초 실시간 평균회귀 목표 익절",
+                        avg_buy_price=avg_buy_price,
+                        exchange_name=ex_name,
+                    )
+                    self._invalidate_balance_cache()
+                    self._confirm_and_record_exit(
+                        exchange=exchange,
+                        market=market,
+                        korean_name=korean_name,
+                        side_label="MR_TP",
+                        order_res=order_res,
+                        avg_buy_price=avg_buy_price,
+                        fallback_price=current_price,
+                        fallback_vol=sell_volume,
+                        exit_reason="MR_TP: 0.1초 실시간 평균회귀 목표 익절",
+                        now_str=now_str,
+                    )
                 finally:
                     self.trailing_tracker.release_exit_lock(market)
         except Exception as e:

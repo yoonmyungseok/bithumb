@@ -175,12 +175,11 @@ class TestAnalysis24hGenerator(unittest.TestCase):
         self.assertTrue(any("RSR_24h_20261029_UPBIT.md" in p for p in saved_files))
 
     def test_upbit_scope_initializes_upbit_resources_only(self):
-        """ManualPositionCollector 및 Analysis24hGenerator가 업비트 리소스만 초기화해야 한다."""
+        """ManualPositionCollector 및 Analysis24hGenerator가 업비트 리소스만 초기화하고 저널은 읽기 전용 경로로 관리해야 한다."""
         from src.sheets.manual_position_collector import ManualPositionCollector
 
         with (
             patch("src.sheets.manual_position_collector.UpbitAPI") as mock_upbit_api,
-            patch("src.sheets.manual_position_collector.OrderJournal") as mock_journal,
             patch("dotenv.dotenv_values", return_value={
                 "UPBIT_ACCESS_KEY": "upbit-k",
                 "UPBIT_SECRET_KEY": "upbit-s",
@@ -189,18 +188,15 @@ class TestAnalysis24hGenerator(unittest.TestCase):
         ):
             collector = ManualPositionCollector(exchange_scope="upbit")
             self.assertIsNotNone(collector.upbit_api)
-            self.assertIsNotNone(collector.upbit_journal)
+            self.assertIsNone(collector.upbit_journal)
+            self.assertTrue(collector.upbit_journal_path.endswith("upbit/order_journal.json"))
             mock_upbit_api.assert_called_once()
-            mock_journal.assert_called_once()
-            self.assertEqual(mock_journal.call_args.kwargs.get("exchange_scope"), "upbit")
 
             mock_upbit_api.reset_mock()
-            mock_journal.reset_mock()
 
             gen = Analysis24hGenerator(exchange_scope="upbit", output_dir=self.temp_dir)
             self.assertIsNotNone(gen.upbit_groq)
             mock_groq.assert_called_once_with(exchange_scope="upbit")
-            self.assertEqual(mock_journal.call_args.kwargs.get("exchange_scope"), "upbit")
 
 
 if __name__ == "__main__":

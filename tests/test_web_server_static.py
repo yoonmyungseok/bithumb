@@ -137,8 +137,8 @@ class TestWebServerStatic(unittest.TestCase):
 
         req_post = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/api/action/pause",
-            data=b"",
-            headers={"Origin": "http://127.0.0.1:7979"},
+            data=b"{}",
+            headers={"Origin": "http://127.0.0.1:7979", "Content-Type": "application/json"},
             method="POST"
         )
         with urllib.request.urlopen(req_post) as resp:

@@ -21,19 +21,30 @@ from dotenv import load_dotenv
 # 환경변수 로드
 load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 
+from logging.handlers import TimedRotatingFileHandler
+
 from sheets.manual_position_collector import ManualPositionCollector
 from sheets.sheet_manager import GoogleSheetManager
 
-# 로깅 설정
+# 로깅 설정 (일별 로테이션으로 로그 무한 누적 방지; stdout 중복 리다이렉트는 start_sheets_sync.sh에서 분리)
+
 LOG_DIR = os.path.join(PROJECT_ROOT, "logs")
 os.makedirs(LOG_DIR, exist_ok=True)
+_log_handlers: list[logging.Handler] = [
+    TimedRotatingFileHandler(
+        os.path.join(LOG_DIR, "sheets_sync.log"),
+        when="midnight",
+        interval=1,
+        backupCount=7,
+        encoding="utf-8",
+    )
+]
+if sys.stdout.isatty():
+    _log_handlers.append(logging.StreamHandler(sys.stdout))
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] (SheetsSync) %(message)s",
-    handlers=[
-        logging.FileHandler(os.path.join(LOG_DIR, "sheets_sync.log"), encoding="utf-8"),
-        logging.StreamHandler(sys.stdout),
-    ],
+    handlers=_log_handlers,
 )
 logger = logging.getLogger("SheetsSync")
 

@@ -376,13 +376,42 @@ class TradingOrchestrator:
             self.logger.warning("잔고가 비어 있어 트레일링 상태 정리를 보류합니다.")
             stale_states = 0
 
+        # 확정된 소액 수동 잔고를 제외한 평가 대상의 양수 잔고와 시세를 먼저 검증해
+        # requote_pending_orders()가 valuation_ready=False로 불필요하게 차단되지 않게 한다.
+        from market_policy import is_protected_market
+
+        def _compute_valuation_ready(
+            curr_balances: dict[str, Any],
+            curr_val_balances: dict[str, Any],
+            curr_price_map: dict[str, float],
+        ) -> bool:
+            req_markets = [
+                f"KRW-{currency}" for currency, info in curr_val_balances.items()
+                if currency not in ("KRW", "P") and not is_protected_market(currency)
+                and isinstance(info, dict)
+                and float(info.get("balance", 0.0) or 0.0) + float(info.get("locked", 0.0) or 0.0) > 0
+            ]
+            return bool(curr_balances) and all(
+                math.isfinite(float(curr_price_map.get(market, 0.0) or 0.0))
+                and float(curr_price_map.get(market, 0.0) or 0.0) > 0
+                for market in req_markets
+            )
+
+        valuation_ready = _compute_valuation_ready(balances, valuation_balances, price_map)
+        if callable(valuation_setter):
+            valuation_setter(valuation_ready)
+
         # 기존 주문을 정리하기 전에 제한된 재정정 기회를 먼저 확인한다.
-        requoted = realtime_engine.requote_pending_orders()
+        # 잔고·시세 평가가 미완료(valuation_ready=False)면 재정정이 취소 후 무조건 차단되므로 시도를 건너뛴다.
+        requoted = realtime_engine.requote_pending_orders() if valuation_ready else 0
         canceled_stale = realtime_engine.clean_stale_orders(max_age_seconds=180)
         if canceled_stale or requoted:
-            # 취소/재호가 직후에는 잠긴 잔고가 달라질 수 있으므로 다시 강제 조회한다.
+            # 취소/재호가 직후에는 잠긴 잔고가 달라질 수 있으므로 다시 강제 조회하고 평가 상태를 재검증한다.
             balances = self.get_balance_snapshot(exchange, force_refresh=True)
             valuation_balances, price_map, total_equity, held_markets = _evaluate_balances(balances)
+            valuation_ready = _compute_valuation_ready(balances, valuation_balances, price_map)
+            if callable(valuation_setter):
+                valuation_setter(valuation_ready)
 
         krw_available = float(balances.get("KRW", {}).get("balance", 0.0))
 
@@ -398,20 +427,6 @@ class TradingOrchestrator:
             price_map,
             order_journal=order_journal,
             trailing_tracker=trailing_tracker,
-        )
-
-        # 확정된 소액 수동 잔고를 제외한 평가 대상의 양수 잔고와 시세를 확인한다.
-        from market_policy import is_protected_market
-        required_markets = [
-            f"KRW-{currency}" for currency, info in valuation_balances.items()
-            if currency not in ("KRW", "P") and not is_protected_market(currency)
-            and isinstance(info, dict)
-            and float(info.get("balance", 0.0) or 0.0) + float(info.get("locked", 0.0) or 0.0) > 0
-        ]
-        valuation_ready = bool(balances) and all(
-            math.isfinite(float(price_map.get(market, 0.0) or 0.0))
-            and float(price_map.get(market, 0.0) or 0.0) > 0
-            for market in required_markets
         )
         if valuation_ready:
             try:

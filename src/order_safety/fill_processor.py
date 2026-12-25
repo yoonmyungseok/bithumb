@@ -605,7 +605,8 @@ class OrderFillProcessor:
             is_partial_take_profit = "PARTIAL_TP_" in str(stored_exit_reason).upper()
             cost_state = accounting_fields.get("fill_cost_state")
             if managed and not accounting_blocked:
-                is_full_exit = cost_state is not None and float(cost_state["volume"]) == 0.0
+                # 업비트 수량 정밀도(1e-8) 이하 미세 잔차는 전량 청산 완료로 간주해 포지션 잔류를 방지한다.
+                is_full_exit = cost_state is not None and float(cost_state["volume"]) <= 1e-8
             else:
                 is_full_exit = not is_partial_take_profit and status == OrderStatus.FILLED and remaining_volume <= 1e-8
             if not is_buy and is_full_exit and self.trailing_tracker:

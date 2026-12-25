@@ -136,12 +136,13 @@ def fetch_btc_macro(start_dt: datetime.datetime, end_dt: datetime.datetime) -> d
         logger.debug(f"BTC 시세 수집 예외: {e}")
 
     return {
-        "open": 103000000.0,
-        "high": 104000000.0,
-        "low": 102500000.0,
-        "close": 103500000.0,
-        "change_pct": 0.48,
-        "summary": "특이 급변동 없는 안정적 흐름",
+        "available": False,
+        "open": None,
+        "high": None,
+        "low": None,
+        "close": None,
+        "change_pct": None,
+        "summary": "BTC 시세 조회 실패 (데이터 미확보)",
     }
 
 
@@ -574,6 +575,14 @@ class DailyQuantReportGenerator:
             "bithumb": bithumb_data,
         }
 
+        if btc_info.get("available", True) and btc_info.get("close") is not None and btc_info.get("open") is not None:
+            btc_line = (
+                f"* **BTC 매크로 변동률:** `{float(btc_info.get('change_pct') or 0.0):+.2f}%` "
+                f"(시가: {float(btc_info.get('open') or 0.0):,.0f} KRW / 종가: {float(btc_info.get('close') or 0.0):,.0f} KRW)"
+            )
+        else:
+            btc_line = "* **BTC 매크로 변동률:** 조회 실패 (데이터 미확보)"
+
         lines = [
             "# 암호화폐 퀀트 매매 성과 분석 보고서 (24시간 롤링)",
             f"**생성 시각:** {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} KST",
@@ -582,7 +591,7 @@ class DailyQuantReportGenerator:
             "",
             "## 1. 분석 기준 및 공통 환경",
             f"* **분석 대상 기간:** `{start_dt.strftime('%Y-%m-%d %H:%M:%S')} ~ {end_dt.strftime('%Y-%m-%d %H:%M:%S')} KST` (24시간 롤링)",
-            f"* **BTC 매크로 변동률:** `{btc_info.get('change_pct', 0.0):+.2f}%` (시가: {btc_info.get('open', 0):,.0f} KRW / 종가: {btc_info.get('close', 0):,.0f} KRW)",
+            btc_line,
             f"* **시장 특이사항:** {btc_info.get('summary', '특이 급변동 없는 안정적 흐름')}",
             f"* **시스템 현황:** {short_names_joined} 봇 무정지 가동 및 거래소 격리 원칙 100% 준수",
             "",
@@ -667,12 +676,14 @@ class DailyQuantReportGenerator:
         """보고서 생성 메인 루틴: Gemini Flash ➜ Groq ➜ 템플릿 폴백 & 재시도 결정."""
         now = datetime.datetime.now()
         if end_dt is None:
+            # 매월 1일/2일 now.day - 1, -2로 인한 ValueError 방지를 위해 timedelta 연산을 사용한다.
+            today_anchor = datetime.datetime(now.year, now.month, now.day, 8, 59, 59)
             if now.hour < 9:
-                end_dt = datetime.datetime(now.year, now.month, now.day - 1, 8, 59, 59)
-                start_dt = datetime.datetime(now.year, now.month, now.day - 2, 9, 0, 0)
+                end_dt = today_anchor - datetime.timedelta(days=1)
+                start_dt = (today_anchor - datetime.timedelta(days=2)).replace(hour=9, minute=0, second=0)
             else:
-                end_dt = datetime.datetime(now.year, now.month, now.day, 8, 59, 59)
-                start_dt = datetime.datetime(now.year, now.month, now.day - 1, 9, 0, 0)
+                end_dt = today_anchor
+                start_dt = (today_anchor - datetime.timedelta(days=1)).replace(hour=9, minute=0, second=0)
         elif start_dt is None:
             start_dt = end_dt - datetime.timedelta(days=1)
 

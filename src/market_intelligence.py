@@ -132,7 +132,7 @@ class MarketIntelligenceService:
         macro_regime_state: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """시장 종합 분석을 수행하고 캐시를 갱신합니다."""
-        if not self.is_available:
+        if not self.is_available():
             return None
 
         with self._lock:
@@ -301,7 +301,7 @@ class MarketIntelligenceService:
         ) = None,
     ) -> None:
         """15분 주기로 시장 분석을 자동 수행하는 백그라운드 스레드를 시작합니다."""
-        if not self.is_available:
+        if not self.is_available():
             logger.info(f"[{self.exchange_scope.upper()}] Groq API 키가 없어 정기 시장 분석 스레드를 시작하지 않습니다.")
             return
 

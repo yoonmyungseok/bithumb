@@ -37,12 +37,15 @@ def qualifies_risk_off_loss_reentry_record(exit_reason: str, net_pnl_krw: float)
     """
     if net_pnl_krw >= 0:
         return False
-    upper = str(exit_reason or "").strip().upper()
+    raw = str(exit_reason or "").strip()
+    upper = raw.upper()
     if "AI_TIGHTENED" in upper or "TIGHTENED_STOP" in upper:
         return True
     if "TIME_STOP" in upper or ("TIME" in upper and "STOP" in upper):
         return True
-    if "STOP_LOSS" in upper or "HARD_STOP" in upper:
+    if "STOP_LOSS" in upper or "HARD_STOP" in upper or "HARD-STOP" in upper:
+        return True
+    if "SWING_TREND_STOP" in upper or "손절" in raw or "추세 이탈" in raw:
         return True
     return False
 

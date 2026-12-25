@@ -257,11 +257,28 @@ import {
     const previousReceivedAt = state.lastStatusReceivedAt;
     const previousReceivedMono = state.lastStatusReceivedMono;
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/status`, {
-        headers: { 'Accept': 'application/json' },
+      const reqHeaders = { 'Accept': 'application/json' };
+      const savedToken = window.sessionStorage.getItem('dashboardActionToken');
+      if (savedToken) reqHeaders['X-Dashboard-Action-Token'] = savedToken;
+      let res = await fetch(`${getApiBaseUrl()}/api/status`, {
+        headers: reqHeaders,
         signal: controller.signal,
         cache: 'no-store',
       });
+      if (res.status === 401 && !state._authPromptDismissed) {
+        const entered = window.prompt('원격 대시보드 API 인증 토큰(DASHBOARD_ACTION_TOKEN)을 입력하세요:');
+        if (entered && entered.trim()) {
+          window.sessionStorage.setItem('dashboardActionToken', entered.trim());
+          reqHeaders['X-Dashboard-Action-Token'] = entered.trim();
+          res = await fetch(`${getApiBaseUrl()}/api/status`, {
+            headers: reqHeaders,
+            signal: controller.signal,
+            cache: 'no-store',
+          });
+        } else {
+          state._authPromptDismissed = true;
+        }
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (!isStatusObject(data) || (!getDirectStatusExchange(data) &&
@@ -2079,7 +2096,7 @@ import {
         return `
           <tr class="hover:bg-slate-800/40 transition-colors border-b border-slate-800/80">
             <td class="p-3 whitespace-nowrap">
-              <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400" onclick="window.showChartModal('${escapeHtml(pos.market)}', '${escapeHtml(pos.exchange || state.activeExchange)}')">
+              <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400" data-chart-market="${escapeHtml(pos.market)}" data-chart-exchange="${escapeHtml(pos.exchange || state.activeExchange)}">
                 <span>${escapeHtml(pos.korean_name || pos.market)}</span>
                 <span class="text-xs text-slate-400 font-normal">(${escapeHtml(pos.market)})</span>
                 ${pos.strategy_mode ? `<span class="text-xs text-amber-300">${formatStrategyModeLabel(pos.strategy_mode)}</span>` : '<span class="text-xs text-blue-400">📈</span>'}
@@ -2111,7 +2128,7 @@ import {
               ${renderAlphaBadge(pos.alpha_score)}
             </td>
             <td class="p-3 text-xs text-slate-300 max-w-xs break-words">
-              ${formatReason(pos.reason)}
+              ${escapeHtml(formatReason(pos.reason))}
               ${renderPositionRiskState(pos.risk_state)}
             </td>
           </tr>
@@ -2145,9 +2162,9 @@ import {
             <!-- Header: 종목명 + 손익 + AI 행동 -->
             <div class="mobile-card-header">
               <div>
-                <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400 text-sm" onclick="window.showChartModal('${pos.market}', '${pos.exchange || state.activeExchange}')">
-                  <span>${pos.korean_name || pos.market}</span>
-                  <span class="text-[11px] text-slate-400 font-normal">(${pos.market})</span>
+                <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400 text-sm" data-chart-market="${escapeHtml(pos.market)}" data-chart-exchange="${escapeHtml(pos.exchange || state.activeExchange)}">
+                  <span>${escapeHtml(pos.korean_name || pos.market)}</span>
+                  <span class="text-[11px] text-slate-400 font-normal">(${escapeHtml(pos.market)})</span>
                   ${pos.strategy_mode ? `<span class="text-[10px] text-amber-300 font-normal">${formatStrategyModeLabel(pos.strategy_mode)}</span>` : '<span class="text-xs text-blue-400">📈</span>'}
                 </div>
                 <div class="mt-1 flex items-center gap-1.5">
@@ -2191,10 +2208,10 @@ import {
                 <span class="text-[10px]">상세 보기 ▾</span>
               </button>
               <div id="${collapseId}" class="hidden mt-2 p-2.5 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-300 space-y-2">
-                <div>${formatReason(pos.reason)}</div>
+                <div>${escapeHtml(formatReason(pos.reason))}</div>
                 <div>${renderPositionRiskState(pos.risk_state)}</div>
                 <div class="pt-2 border-t border-slate-800/80 flex justify-end">
-                  <button onclick="window.showChartModal('${pos.market}', '${pos.exchange || state.activeExchange}')" class="px-2.5 py-1 rounded bg-blue-600/30 hover:bg-blue-600/50 text-blue-300 text-xs font-medium flex items-center gap-1">
+                  <button type="button" data-chart-market="${escapeHtml(pos.market)}" data-chart-exchange="${escapeHtml(pos.exchange || state.activeExchange)}" class="px-2.5 py-1 rounded bg-blue-600/30 hover:bg-blue-600/50 text-blue-300 text-xs font-medium flex items-center gap-1">
                     <span>📈</span> TradingView 차트 보기
                   </button>
                 </div>
@@ -2386,7 +2403,7 @@ import {
       : allCandidates;
 
     const emptyMsg = q
-      ? `'${state.candidateFilter}' 검색 조건에 일치하는 후보 종목이 없습니다.`
+      ? `'${escapeHtml(state.candidateFilter)}' 검색 조건에 일치하는 후보 종목이 없습니다.`
       : '현재 진입 기준을 통과한 신규 스캔 후보 종목이 없습니다.';
 
     // 1. 데스크톱 테이블 렌더링
@@ -2426,7 +2443,7 @@ import {
           return `
             <tr class="hover:bg-slate-800/40 transition-colors border-b border-slate-800/80">
               <td class="p-3 whitespace-nowrap">
-                <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400" onclick="window.showChartModal('${escapeHtml(cand.market)}', '${escapeHtml(cand.exchange || state.activeExchange)}')">
+                <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400" data-chart-market="${escapeHtml(cand.market)}" data-chart-exchange="${escapeHtml(cand.exchange || state.activeExchange)}">
                   <span class="text-slate-500 text-xs font-mono">#${idx + 1}</span>
                   <span>${escapeHtml(cand.korean_name || cand.market)}</span>
                   <span class="text-xs text-slate-400 font-normal">(${escapeHtml(cand.market)})</span>
@@ -2455,7 +2472,7 @@ import {
                 </span>
               </td>
               <td class="p-3 text-xs text-slate-300 max-w-xs break-words">
-                ${formatReason(cand.reason)}
+                ${escapeHtml(formatReason(cand.reason))}
               </td>
             </tr>
           `;
@@ -2501,10 +2518,10 @@ import {
               <!-- Header: 순번+종목명 + 알파스코어 + 추천행동 -->
               <div class="mobile-card-header">
                 <div>
-                  <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400 text-sm" onclick="window.showChartModal('${cand.market}', '${cand.exchange || state.activeExchange}')">
+                  <div class="font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer hover:text-blue-400 text-sm" data-chart-market="${escapeHtml(cand.market)}" data-chart-exchange="${escapeHtml(cand.exchange || state.activeExchange)}">
                     <span class="text-slate-500 text-xs font-mono">#${idx + 1}</span>
-                    <span>${cand.korean_name || cand.market}</span>
-                    <span class="text-[11px] text-slate-400 font-normal">(${cand.market})</span>
+                    <span>${escapeHtml(cand.korean_name || cand.market)}</span>
+                    <span class="text-[11px] text-slate-400 font-normal">(${escapeHtml(cand.market)})</span>
                   </div>
                   <div class="mt-1 flex items-center gap-1.5">
                     ${candidateTypeBadge}
@@ -2537,7 +2554,7 @@ import {
                   </span>
                 </div>
                 <div class="flex items-end justify-end">
-                  <button onclick="window.showChartModal('${cand.market}', '${cand.exchange || state.activeExchange}')" class="px-2.5 py-1 rounded bg-blue-600/20 hover:bg-blue-600/40 text-blue-300 text-xs font-medium flex items-center gap-1">
+                  <button type="button" data-chart-market="${escapeHtml(cand.market)}" data-chart-exchange="${escapeHtml(cand.exchange || state.activeExchange)}" class="px-2.5 py-1 rounded bg-blue-600/20 hover:bg-blue-600/40 text-blue-300 text-xs font-medium flex items-center gap-1">
                     <span>📈</span> 차트
                   </button>
                 </div>
@@ -2550,7 +2567,7 @@ import {
                   <span class="text-[10px]">상세 보기 ▾</span>
                 </button>
                 <div id="${collapseId}" class="hidden mt-2 p-2.5 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-300 leading-relaxed">
-                  ${formatReason(cand.reason)}
+                  ${escapeHtml(formatReason(cand.reason))}
                 </div>
               </div>
             </div>
@@ -3072,7 +3089,7 @@ import {
           <td class="p-2.5 whitespace-nowrap ${netCls}">${net >= 0 ? '+' : ''}${formatKrw(net)}</td>
           <td class="p-2.5 whitespace-nowrap text-slate-400">${formatKrw(leg.total_fee_krw || 0)}</td>
           <td class="p-2.5 whitespace-nowrap">${Number(leg.hold_duration_min || 0).toFixed(1)}</td>
-          <td class="p-2.5">${exitReasonDisplay || '-'}${leg.is_same_market_reentry ? ' <span class="text-amber-400/80">재진입</span>' : ''}</td>
+          <td class="p-2.5">${escapeHtml(exitReasonDisplay || '-')}${leg.is_same_market_reentry ? ' <span class="text-amber-400/80">재진입</span>' : ''}</td>
         </tr>
       `;
     }).join('');
@@ -3558,7 +3575,7 @@ import {
       title.textContent = `${exLabel}${ev.label ? ` · ${ev.label}` : ''}`;
       const ts = document.createElement('span');
       ts.className = 'text-[11px] font-mono text-slate-400';
-      ts.textContent = String(ev.timestamp_kst || ev.date_kst || '-');
+      ts.textContent = String(ev.ts_kst || ev.timestamp_kst || ev.date_kst || '-');
       head.append(title, ts);
       card.appendChild(head);
 
@@ -3571,7 +3588,9 @@ import {
         nameEl.textContent = `${c.label || c.key}:`;
         const diffEl = document.createElement('span');
         diffEl.className = 'font-mono text-slate-200';
-        diffEl.textContent = `${c.old} → ${c.new}`;
+        const beforeVal = c.before !== undefined ? c.before : c.old;
+        const afterVal = c.after !== undefined ? c.after : c.new;
+        diffEl.textContent = `${beforeVal ?? '-'} → ${afterVal ?? '-'}`;
         row.append(nameEl, diffEl);
         card.appendChild(row);
       });
@@ -3655,12 +3674,14 @@ import {
       if (!el) continue;
       if (item.type === 'bool') {
         el.checked = Boolean(item.default);
+      } else if (item.type === 'percent') {
+        const defNum = Number(item.default);
+        el.value = Number.isFinite(defNum) ? Number((defNum * 100).toFixed(2)) : item.default;
       } else {
         el.value = item.default;
       }
     }
     updateMinTradeValueDisplay();
-    updateSlotsBreakdownDisplay();
     showConfigBanner('기본값으로 복원되었습니다. 적용하려면 [저장 및 즉시 적용]을 누르세요.', 'info');
   };
 
@@ -4555,7 +4576,7 @@ import {
     window.open(`/analysis_24h.html${fileParam}`, '_blank');
   }
 
-  async function fetchStrategyAnalytics(days) {
+  async function fetchStrategyAnalytics(days, forceRefresh = false) {
     if (state.isAnalyticsLoading) return;
     const dVal = Number.isFinite(Number(days)) ? Number(days) : 14;
     const ex = state.activeExchange === 'combined'
@@ -4565,9 +4586,9 @@ import {
     const cacheKey = `${ex}:${dVal}`;
     const statusEl = document.getElementById('analytics-status');
 
-    // 동일 거래소·기간의 최근 조회 결과(30초 이내)가 있으면 재요청 없이 즉시 표시
+    // 동일 거래소·기간의 최근 조회 결과(30초 이내)가 있으면 재요청 없이 즉시 표시 (새로고침 클릭 시 우회)
     const cached = state.analyticsCache[cacheKey];
-    if (cached && (Date.now() - cached.fetchedAt) < 30000) {
+    if (!forceRefresh && cached && (Date.now() - cached.fetchedAt) < 30000) {
       renderStrategyAnalytics(cached.funnelData || {}, cached.kpiData || {});
       document.querySelectorAll('#view-analytics > .analytics-funnel').forEach(section => section.classList.toggle('hidden', !cached.funnelData));
       document.querySelectorAll('#view-analytics > .analytics-kpi').forEach(section => section.classList.toggle('hidden', !cached.kpiData));
@@ -4826,7 +4847,7 @@ import {
         const pollRes = await fetch(`${baseUrl}/api/backtest/status?job_id=${encodeURIComponent(jobId)}`);
         const pollData = await pollRes.json();
         if (pollData.status === 'done') {
-          const cur = pollData.current || {};
+          const cur = pollData.baseline || pollData.current || {};
           const cand = pollData.candidate || {};
           btBox.innerHTML = `
             <div class="font-semibold text-emerald-300 mb-1">✅ 7일 비교 백테스트 완료 (CONFIRMED)</div>
@@ -5078,7 +5099,7 @@ import {
     state.analyticsDays = Number(val || 0);
     fetchStrategyAnalytics(state.analyticsDays);
   };
-  window.refreshStrategyAnalytics = () => fetchStrategyAnalytics(state.analyticsDays);
+  window.refreshStrategyAnalytics = () => fetchStrategyAnalytics(state.analyticsDays, true);
 
   // Initialize on DOM Ready
   document.addEventListener('DOMContentLoaded', () => {
@@ -5141,6 +5162,17 @@ import {
         applyAlertFiltersAndRender();
       });
     }
+
+    // 인라인 onclick XSS 방지를 위한 차트 모달 이벤트 위임
+    document.addEventListener('click', (e) => {
+      const target = e.target && e.target.closest ? e.target.closest('[data-chart-market]') : null;
+      if (!target) return;
+      const market = target.getAttribute('data-chart-market');
+      const exchange = target.getAttribute('data-chart-exchange') || state.activeExchange;
+      if (market && typeof window.showChartModal === 'function') {
+        window.showChartModal(market, exchange);
+      }
+    });
   });
 
 })();

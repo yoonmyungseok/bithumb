@@ -18,18 +18,24 @@ export function sanitizeHtmlFallback(rawHtml) {
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(str, 'text/html');
-    const blockedTags = ['script', 'iframe', 'object', 'embed', 'style', 'link', 'meta', 'base', 'form'];
+    const blockedTags = [
+      'script', 'iframe', 'object', 'embed', 'style', 'link', 'meta', 'base', 'form',
+      'svg', 'math', 'template', 'noscript', 'textarea', 'audio', 'video',
+    ];
     blockedTags.forEach((tag) => {
       doc.querySelectorAll(tag).forEach((el) => el.remove());
     });
     doc.querySelectorAll('*').forEach((el) => {
       for (const attr of Array.from(el.attributes)) {
         const name = attr.name.toLowerCase();
-        const val = String(attr.value || '').trim().toLowerCase();
-        if (name.startsWith('on')) {
+        // 제어문자·공백을 제거해 java\tscript: 같은 우회 시도를 차단한다.
+        const val = String(attr.value || '').replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+        if (name.startsWith('on') || name === 'srcdoc') {
           el.removeAttribute(attr.name);
-        } else if ((name === 'href' || name === 'src' || name === 'xlink:href') &&
-                   (val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html'))) {
+        } else if (
+          (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'formaction') &&
+          (val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:'))
+        ) {
           el.removeAttribute(attr.name);
         }
       }

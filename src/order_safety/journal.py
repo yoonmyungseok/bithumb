@@ -158,74 +158,94 @@ class OrderJournal:
         Returns:
             bool: 원자 저장 및 디스크 재읽기 검증 성공 시 True, 실패 시 False
         """
-        now = time.time()
-        payload = {
-            "schema_version": self.SCHEMA_VERSION,
-            "updated_at": now,
-            "exchange_scope": self.exchange_scope,
-            "reconciliation_state": self.reconciliation_state,
-            "reconciliation_metrics": dict(self.reconciliation_metrics),
-            "orders": self._select_orders_for_persistence(),
-        }
-        try:
-            write_json_atomically(self.path, payload)
-        except Exception as exc:
-            logger.error("주문 저널 원자 저장 실패 (경로: %s): %s", os.path.abspath(self.path), exc)
-            return False
-
-        # 저장 직후 디스크의 JSON을 재읽기하여 영속화 정합성을 검증한다.
-        try:
-            verified = load_json_with_backup_recovery(self.path, default=None)
-            if not isinstance(verified, dict):
-                logger.error("주문 저널 영속화 검증 실패 (경로: %s): 저장된 데이터가 유효한 딕셔너리가 아닙니다.", os.path.abspath(self.path))
+        with self._lock:
+            now = time.time()
+            payload = {
+                "schema_version": self.SCHEMA_VERSION,
+                "updated_at": now,
+                "exchange_scope": self.exchange_scope,
+                "reconciliation_state": self.reconciliation_state,
+                "reconciliation_metrics": dict(self.reconciliation_metrics),
+                "orders": self._select_orders_for_persistence(),
+            }
+            try:
+                write_json_atomically(self.path, payload)
+            except Exception as exc:
+                logger.error("주문 저널 원자 저장 실패 (경로: %s): %s", os.path.abspath(self.path), exc)
                 return False
 
-            if verified.get("schema_version") != self.SCHEMA_VERSION:
-                logger.error(
-                    "주문 저널 영속화 검증 실패 (경로: %s): 스키마 버전 불일치 (기대: %s, 실제: %s)",
-                    os.path.abspath(self.path), self.SCHEMA_VERSION, verified.get("schema_version"),
-                )
-                return False
+            # 저장 직후 디스크의 JSON을 재읽기하여 영속화 정합성을 검증한다(재읽기 중 .bak 역덮어쓰기 금지).
+            try:
+                verified = load_json_with_backup_recovery(self.path, default=None, allow_repair=False)
+                if not isinstance(verified, dict):
+                    logger.error("주문 저널 영속화 검증 실패 (경로: %s): 저장된 데이터가 유효한 딕셔너리가 아닙니다.", os.path.abspath(self.path))
+                    return False
 
-            saved_scope = str(verified.get("exchange_scope", "")).lower()
-            if self.exchange_scope and saved_scope != self.exchange_scope:
-                logger.error(
-                    "주문 저널 영속화 검증 실패 (경로: %s): 거래소 범위 불일치 (기대: %s, 실제: %s)",
-                    os.path.abspath(self.path), self.exchange_scope, saved_scope,
-                )
-                return False
-
-            saved_updated_at = float(verified.get("updated_at", 0.0) or 0.0)
-            if abs(saved_updated_at - now) > 1e-4:
-                logger.error(
-                    "주문 저널 영속화 검증 실패 (경로: %s): updated_at 미반영 (기대: %f, 실제: %f)",
-                    os.path.abspath(self.path), now, saved_updated_at,
-                )
-                return False
-
-            saved_metrics = verified.get("reconciliation_metrics", {})
-            if isinstance(saved_metrics, dict):
-                exp_completed = float(self.reconciliation_metrics.get("last_completed_at", 0.0) or 0.0)
-                saved_completed = float(saved_metrics.get("last_completed_at", 0.0) or 0.0)
-                if abs(saved_completed - exp_completed) > 1e-4:
+                if verified.get("schema_version") != self.SCHEMA_VERSION:
                     logger.error(
-                        "주문 저널 영속화 검증 실패 (경로: %s): last_completed_at 미반영 (기대: %f, 실제: %f)",
-                        os.path.abspath(self.path), exp_completed, saved_completed,
+                        "주문 저널 영속화 검증 실패 (경로: %s): 스키마 버전 불일치 (기대: %s, 실제: %s)",
+                        os.path.abspath(self.path), self.SCHEMA_VERSION, verified.get("schema_version"),
                     )
                     return False
-        except Exception as exc:
-            logger.error("주문 저널 재읽기 검증 중 예외 발생 (경로: %s): %s", os.path.abspath(self.path), exc)
-            return False
 
-        # SQLite 백업 동기화 (실패해도 JSON 영속화가 성공했으면 크리티컬 실패로 취급하지 않음)
-        try:
-            ex = self.exchange_scope or "upbit"
-            for order in self.orders[-5:]:
-                self.db.upsert_order(ex, order)
-        except Exception as exc:
-            logger.debug("SQLite 주문 동기화 예외: %s", exc)
+                saved_scope = str(verified.get("exchange_scope", "")).lower()
+                if self.exchange_scope and saved_scope != self.exchange_scope:
+                    logger.error(
+                        "주문 저널 영속화 검증 실패 (경로: %s): 거래소 범위 불일치 (기대: %s, 실제: %s)",
+                        os.path.abspath(self.path), self.exchange_scope, saved_scope,
+                    )
+                    return False
 
-        return True
+                saved_updated_at = float(verified.get("updated_at", 0.0) or 0.0)
+                if abs(saved_updated_at - now) > 1e-4:
+                    logger.error(
+                        "주문 저널 영속화 검증 실패 (경로: %s): updated_at 미반영 (기대: %f, 실제: %f)",
+                        os.path.abspath(self.path), now, saved_updated_at,
+                    )
+                    return False
+
+                saved_metrics = verified.get("reconciliation_metrics", {})
+                if isinstance(saved_metrics, dict):
+                    exp_completed = float(self.reconciliation_metrics.get("last_completed_at", 0.0) or 0.0)
+                    saved_completed = float(saved_metrics.get("last_completed_at", 0.0) or 0.0)
+                    if abs(saved_completed - exp_completed) > 1e-4:
+                        logger.error(
+                            "주문 저널 영속화 검증 실패 (경로: %s): last_completed_at 미반영 (기대: %f, 실제: %f)",
+                            os.path.abspath(self.path), exp_completed, saved_completed,
+                        )
+                        return False
+            except Exception as exc:
+                logger.error("주문 저널 재읽기 검증 중 예외 발생 (경로: %s): %s", os.path.abspath(self.path), exc)
+                return False
+
+            # SQLite 백업 동기화 (실패해도 JSON 영속화가 성공했으면 크리티컬 실패로 취급하지 않음)
+            try:
+                ex = self.exchange_scope or "upbit"
+                for order in self.orders[-5:]:
+                    self.db.upsert_order(ex, order)
+            except Exception as exc:
+                logger.debug("SQLite 주문 동기화 예외: %s", exc)
+
+            return True
+
+    def list_orders_snapshot(self) -> list[dict[str, Any]]:
+        """외부 스레드가 안전하게 순회할 수 있도록 주문 목록 복사본을 반환한다."""
+        with self._lock:
+            return list(self.orders)
+
+    def get_active_position_id(self, market: str) -> str | None:
+        """해당 마켓에 활성 원가 장부(> 1e-8)가 유일하면 그 position_id를 반환한다."""
+        dust = Decimal("1e-8")
+        with self._lock:
+            positions = {
+                o["position_id"] for o in self.orders
+                if o.get("market") == market and o.get("fill_cost_state")
+            }
+            active = [self.get_fill_cost_checkpoint(market, pid) for pid in positions]
+            active = [o for o in active if o is not None and Decimal(str(o["fill_cost_state"]["volume"])) > dust]
+            if len(active) == 1:
+                return str(active[0]["position_id"])
+            return None
 
     def get_fill_cost_checkpoint(self, market: str, position_id: str) -> dict[str, Any] | None:
         """같은 시장과 명시적 포지션의 마지막 회계 체크포인트를 돌려준다."""
@@ -240,11 +260,12 @@ class OrderJournal:
         if position_id and position_id != market:
             return position_id
         # 시장명은 회계 포지션 ID가 아니다. 현재 저널에 증빙된 잔고와 전체
-        # 확정 순수량이 일치하고 활성 원가 장부가 하나일 때만 의도를 연결한다.
+        # 확정 순수량이 업비트 수량 정밀도(1e-8) 이내로 일치하고 활성 원가 장부가 하나일 때만 의도를 연결한다.
+        dust = Decimal("1e-8")
         positions = {o["position_id"] for o in self.orders
                      if o.get("market") == market and o.get("fill_cost_state")}
         active = [self.get_fill_cost_checkpoint(market, pid) for pid in positions]
-        active = [o for o in active if Decimal(o["fill_cost_state"]["volume"]) > 0]
+        active = [o for o in active if o is not None and Decimal(str(o["fill_cost_state"]["volume"])) > dust]
         if len(active) != 1:
             return position_id
         confirmed_net = sum(
@@ -252,7 +273,8 @@ class OrderJournal:
             * (1 if str(o.get("side", "")).lower() in ("bid", "buy") else -1)
             for o in self.orders if o.get("market") == market
         )
-        if confirmed_net == Decimal(active[0]["fill_cost_state"]["volume"]):
+        active_vol = Decimal(str(active[0]["fill_cost_state"]["volume"]))
+        if abs(confirmed_net - active_vol) <= dust:
             return active[0]["position_id"]
         return position_id
 
@@ -456,6 +478,68 @@ class OrderJournal:
                 for order in self.orders
             )
 
+    def has_only_partial_tp_exit_order(self, market: str) -> bool:
+        """해당 마켓의 활성 청산 주문이 모두 PARTIAL_TP 지정가 주문인 경우 True를 반환한다."""
+        active_statuses = {
+            OrderStatus.PENDING_SUBMISSION,
+            OrderStatus.UNKNOWN,
+            OrderStatus.ACKNOWLEDGED,
+            OrderStatus.OPEN,
+            OrderStatus.PARTIALLY_FILLED,
+            OrderStatus.RECONCILIATION_PENDING,
+        }
+        with self._lock:
+            active_exits = [
+                order for order in self.orders
+                if order.get("market") == market
+                and str(order.get("side", "")).lower() in ("ask", "sell")
+                and order.get("status") in active_statuses
+            ]
+            if not active_exits:
+                return False
+            return all(
+                str(o.get("ord_type", "")).lower() == "limit"
+                and "PARTIAL_TP" in str(o.get("exit_reason", "")).upper()
+                for o in active_exits
+            )
+
+    def has_active_partial_tp_limit_order(self) -> bool:
+        """전 마켓 중 활성 상태의 PARTIAL_TP 지정가 주문 존재 여부를 반환한다."""
+        active_statuses = {
+            OrderStatus.ACKNOWLEDGED,
+            OrderStatus.OPEN,
+            OrderStatus.PARTIALLY_FILLED,
+        }
+        with self._lock:
+            return any(
+                str(o.get("side", "")).lower() in ("ask", "sell")
+                and str(o.get("ord_type", "")).lower() == "limit"
+                and "PARTIAL_TP" in str(o.get("exit_reason", "")).upper()
+                and o.get("status") in active_statuses
+                for o in self.orders
+            )
+
+    def clear_accounting_block(self, client_order_id: str, reason: str = "operator_reconciled") -> bool:
+        """REST 잔고·체결 대사 검증 후 accounting_blocked 플래그를 안전하게 해제한다."""
+        with self._lock:
+            target = next((o for o in self.orders if o.get("client_order_id") == client_order_id), None)
+            if not target or not target.get("accounting_blocked"):
+                return False
+            prev_blocked = target.get("accounting_blocked")
+            prev_note = target.get("accounting_block_cleared_reason")
+            target["accounting_blocked"] = False
+            target["accounting_block_cleared_reason"] = str(reason or "operator_reconciled")
+            target["accounting_block_cleared_at"] = time.time()
+            if not self._save():
+                target["accounting_blocked"] = prev_blocked
+                if prev_note is None:
+                    target.pop("accounting_block_cleared_reason", None)
+                else:
+                    target["accounting_block_cleared_reason"] = prev_note
+                target.pop("accounting_block_cleared_at", None)
+                return False
+            return True
+
     def get_bot_position_volume(self, market: str) -> float:
         """REST 대사로 처리된 체결량만 누적하여 봇의 순보유 잔여 수량을 반환한다."""
         remaining = 0.0
@@ -631,17 +715,18 @@ class OrderJournal:
                     trades=trades,
                 )
                 updated += 1
-        self.reconciliation_metrics.update({
-            "last_completed_at": time.time(),
-            "last_updated_count": updated,
-            "last_failed_count": self._last_reconcile_failed_count,
-        })
-        # 대사 관측값은 신규 매수 차단 판단에 영향을 주므로 즉시 영속화하고 검증한다.
-        saved_ok = self._save()
-        if not saved_ok:
-            self._last_reconcile_failed_count += 1
-            self.reconciliation_state = "PENDING"
-            logger.error("🛑 주문 저널 영속화 검증 실패로 대사 결과가 디스크에 확정되지 않아 신규 매수를 차단(PENDING)합니다.")
+        with self._lock:
+            self.reconciliation_metrics.update({
+                "last_completed_at": time.time(),
+                "last_updated_count": updated,
+                "last_failed_count": self._last_reconcile_failed_count,
+            })
+            # 대사 관측값은 신규 매수 차단 판단에 영향을 주므로 즉시 영속화하고 검증한다.
+            saved_ok = self._save()
+            if not saved_ok:
+                self._last_reconcile_failed_count += 1
+                self.reconciliation_state = "PENDING"
+                logger.error("🛑 주문 저널 영속화 검증 실패로 대사 결과가 디스크에 확정되지 않아 신규 매수를 차단(PENDING)합니다.")
         if self._last_reconcile_failed_count > 0:
             # REST 검증 실패·모순 응답은 신규 BUY만 차단하고 기존 포지션 보호는 유지한다.
             self.suspend_entry_for_reconciliation("rest_reconcile_validation_failed")
@@ -863,12 +948,18 @@ class OrderJournal:
             logger.warning("🛑 신규 매수 차단: %s", reason)
 
     def complete_reconciliation_if_safe(self) -> bool:
-        """모든 미완료 주문의 REST 대사 및 저널 영속화 검증이 성공한 경우에만 신규 진입을 재개한다."""
+        """모든 미확정 주문의 REST 대사 및 저널 영속화 검증이 성공한 경우에만 신규 진입을 재개한다."""
         with self._lock:
-            unresolved = any(order.get("status") in {
-                OrderStatus.PENDING_SUBMISSION, OrderStatus.UNKNOWN, OrderStatus.ACKNOWLEDGED,
-                OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED, OrderStatus.RECONCILIATION_PENDING,
-            } for order in self.orders)
+            # 정상 미체결(OPEN/PARTIALLY_FILLED)은 종목 단위에서만 중복 주문을 차단하고,
+            # 계좌 전역 대사 복귀는 미확정·오류 상태(_ENTRY_BLOCKING_ORDER_STATUSES 등)만 차단한다.
+            unresolved = any(
+                (
+                    order.get("status") in _ENTRY_BLOCKING_ORDER_STATUSES
+                    or order.get("accounting_blocked")
+                    or order.get("pending_confirmed_fill")
+                )
+                for order in self.orders
+            )
             if self._last_reconcile_failed_count or unresolved:
                 return False
             was_ready = self.reconciliation_state == "READY"

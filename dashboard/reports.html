@@ -238,6 +238,15 @@
           }
           if (target) {
             loadReport(target);
+          } else {
+            const loadingEl = document.getElementById('report-loading');
+            const contentEl = document.getElementById('report-content');
+            if (loadingEl) loadingEl.classList.add('hidden');
+            if (contentEl) {
+              contentEl.classList.remove('hidden');
+              contentEl.innerHTML = '<div class="p-8 text-center text-slate-400">표시할 일일 보고서가 아직 없습니다.</div>';
+            }
+          }
           }
         } catch (err) {
           console.error('보고서 목록 로드 오류:', err);

@@ -413,7 +413,7 @@ def fetch_exchange_btc_krw_price(exchange_scope: str = "upbit", timeout: float =
         if isinstance(payload, list) and payload and isinstance(payload[0], dict):
             return _safe_positive_float(payload[0].get("trade_price"))
     except (requests.RequestException, ValueError, KeyError) as exc:
-        logger.debug("[%s] 공개 BTC 시세 조회 실패 (폴백 유지): %s", scope.upper(), exc)
+        logger.debug("[%s] 공개 BTC 시세 조회 실패 (폴백 유지): %s", exchange_scope.upper(), exc)
     return None
 
 

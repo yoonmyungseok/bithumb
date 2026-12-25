@@ -296,6 +296,8 @@ bot_controller = BotController(
     get_position_check_observation=realtime_engine.get_position_check_observation,
     get_private_ws_health=lambda: private_ws.get_health_status() if private_ws is not None else {"status": "DISABLED", "is_connected": False, "is_running": False, "pending_order_events": 0},
     risk_guard=risk_guard,
+    fill_processor=fill_processor,
+    realtime_engine=realtime_engine,
 )
 
 strategy_cache_mgr = StrategyCacheManager(exchange_name="upbit")

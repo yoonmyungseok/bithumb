@@ -14,6 +14,7 @@ import math
 import mimetypes
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -33,12 +34,17 @@ from external_macro_briefing import ExternalMacroBriefingService
 from market_intelligence import MarketIntelligenceService
 from runtime_config import COMMON_CONFIG_SCHEMA, CommonConfigManager, ConfigPresetStore
 from web_common import (
+    ALLOWED_REMOTE_ACTIONS,
     TTLCache,
+    extract_auth_token,
+    is_local_bind_host,
     list_dated_markdown_reports,
     read_dated_markdown_report,
     read_json_body,
     resolve_cors_origin,
     resolve_safe_path,
+    send_security_headers,
+    validate_post_request_security,
 )
 
 # UTF-8 표준 출력 보장
@@ -161,11 +167,11 @@ class UnifiedDashboardServer:
             else None
         )
         self.static_dir = static_dir or self._resolve_static_dir()
-        # 설정된 경우에만 원격 제어에 토큰을 요구해 기존 로컬 운영 환경의 호환을 유지한다.
+        # 설정된 경우 원격 제어에 토큰을 요구하며, 비로컬(Tailscale 등) 바인딩 시 토큰 미설정은 Fail-Closed 차단한다.
         self.action_token = os.getenv("DASHBOARD_ACTION_TOKEN", "").strip()
-        if self.host not in ("127.0.0.1", "localhost", "::1") and not self.action_token:
+        if not is_local_bind_host(self.host) and not self.action_token:
             logger.warning(
-                "⚠️ 비로컬 호스트(%s)에 바인딩되었으나 DASHBOARD_ACTION_TOKEN이 미설정되어 있습니다. 원격 제어 보안을 위해 토큰 설정을 권장합니다.",
+                "🔒 비로컬 호스트(%s)에 바인딩되었으나 DASHBOARD_ACTION_TOKEN이 미설정되어 API 접근 및 원격 제어가 Fail-Closed로 차단됩니다.",
                 self.host,
             )
         # 테스트에서는 임시 경로를 주입할 수 있지만 운영에서는 프로젝트 logs만 읽는다.
@@ -338,8 +344,16 @@ class UnifiedDashboardServer:
         return {"success": False, "message": f"지원되지 않는 프리셋 액션입니다: {action}"}
 
     def is_action_authorized(self, supplied_token: str) -> bool:
-        """원격 제어 토큰이 설정된 경우에만 상수 시간 비교로 검증한다."""
-        return not self.action_token or hmac.compare_digest(supplied_token or "", self.action_token)
+        """원격 제어 토큰을 상수 시간 비교로 검증한다. 비로컬 바인딩 시 토큰 미설정은 Fail-Closed 차단한다."""
+        if not self.action_token:
+            return is_local_bind_host(self.host)
+        return hmac.compare_digest(supplied_token or "", self.action_token)
+
+    def is_read_authorized(self, supplied_token: str) -> bool:
+        """비로컬(Tailscale 등) 바인딩 시 읽기 API에도 토큰 인증을 강제한다."""
+        if is_local_bind_host(self.host):
+            return True
+        return self.is_action_authorized(supplied_token)
 
     @staticmethod
     def _mask_sensitive_log_text(text: str) -> str:
@@ -1093,6 +1107,8 @@ class UnifiedDashboardServer:
         combined_counts: dict[str, int] = {}
         feed_by_exchange: dict[str, dict[str, Any]] = {}
         for exchange, data in (("bithumb", bithumb_data), ("upbit", upbit_data)):
+            if exchange not in enabled:
+                continue
             safety = safety_by_exchange[exchange]
             label = "빗썸" if exchange == "bithumb" else "업비트"
             raw_feed = safety.get("feed")
@@ -1101,8 +1117,6 @@ class UnifiedDashboardServer:
                 "status": "DATA_UNAVAILABLE",
                 "message": "시세 스트림 상태 미전달",
             }
-            if exchange not in enabled:
-                continue
             if not data.get("online", False):
                 combined_block_reasons.append(f"{label} 봇 오프라인")
             if not bool(safety.get("entry_ready", False)):
@@ -1116,9 +1130,9 @@ class UnifiedDashboardServer:
                     continue
         healthy_feed_count = sum(1 for feed in feed_by_exchange.values() if feed.get("is_healthy") is True)
         combined_feed = {
-            # 통합 탭은 두 거래소의 시세 스트림이 모두 정상일 때만 정상으로 표기한다.
-            "is_healthy": healthy_feed_count == len(feed_by_exchange),
-            "status": "DATA_AVAILABLE" if healthy_feed_count == len(feed_by_exchange) else (
+            # 활성화된 거래소 기준으로만 통합 시세 스트림 정상 여부를 판정한다.
+            "is_healthy": bool(feed_by_exchange) and healthy_feed_count == len(feed_by_exchange),
+            "status": "DATA_AVAILABLE" if (feed_by_exchange and healthy_feed_count == len(feed_by_exchange)) else (
                 "DEGRADED" if healthy_feed_count > 0 else "DATA_UNAVAILABLE"
             ),
             "by_exchange": feed_by_exchange,
@@ -1129,12 +1143,13 @@ class UnifiedDashboardServer:
                 if isinstance(safety_by_exchange[ex].get("private_ws"), dict)
                 else {"is_connected": False, "is_running": False, "status": "UNAVAILABLE", "pending_order_events": 0}
             )
-            for ex in ("bithumb", "upbit")
+            for ex in enabled
+            if ex in safety_by_exchange
         }
         connected_private_count = sum(1 for p in private_ws_by_exchange.values() if p.get("is_connected") is True)
         combined_private_ws = {
-            "is_connected": connected_private_count == len(private_ws_by_exchange),
-            "status": "CONNECTED" if connected_private_count == len(private_ws_by_exchange) else (
+            "is_connected": bool(private_ws_by_exchange) and connected_private_count == len(private_ws_by_exchange),
+            "status": "CONNECTED" if (private_ws_by_exchange and connected_private_count == len(private_ws_by_exchange)) else (
                 "DEGRADED" if connected_private_count > 0 else "DISCONNECTED"
             ),
             "pending_order_events": sum(int(p.get("pending_order_events", 0) or 0) for p in private_ws_by_exchange.values()),
@@ -1337,46 +1352,46 @@ class UnifiedDashboardServer:
                         upbit_data.get("api_usage", {}).get("gemini", {}).get("cache_hits", 0)
                     ),
                     "quota_limit": (
-                        int(bithumb_data.get("api_usage", {}).get("gemini", {}).get("quota_limit", 1000) or 1000) +
-                        int(upbit_data.get("api_usage", {}).get("gemini", {}).get("quota_limit", 1000) or 1000)
+                        (int(bithumb_data.get("api_usage", {}).get("gemini", {}).get("quota_limit", 1000) or 1000) if "bithumb" in enabled else 0) +
+                        (int(upbit_data.get("api_usage", {}).get("gemini", {}).get("quota_limit", 1000) or 1000) if "upbit" in enabled else 0)
                     ),
                     "quota_used_pct": round(
                         (
-                            (bithumb_data.get("api_usage", {}).get("gemini", {}).get("api_calls", 0) +
-                             upbit_data.get("api_usage", {}).get("gemini", {}).get("api_calls", 0)) /
+                            ((bithumb_data.get("api_usage", {}).get("gemini", {}).get("api_calls", 0) if "bithumb" in enabled else 0) +
+                             (upbit_data.get("api_usage", {}).get("gemini", {}).get("api_calls", 0) if "upbit" in enabled else 0)) /
                             max(1, (
-                                int(bithumb_data.get("api_usage", {}).get("gemini", {}).get("quota_limit", 1000) or 1000) +
-                                int(upbit_data.get("api_usage", {}).get("gemini", {}).get("quota_limit", 1000) or 1000)
+                                (int(bithumb_data.get("api_usage", {}).get("gemini", {}).get("quota_limit", 1000) or 1000) if "bithumb" in enabled else 0) +
+                                (int(upbit_data.get("api_usage", {}).get("gemini", {}).get("quota_limit", 1000) or 1000) if "upbit" in enabled else 0)
                             )) * 100.0
                         ), 1
                     ),
                     "models": {
                         m: {
                             "calls": (
-                                bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("calls", 0) +
-                                upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("calls", 0)
+                                (bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("calls", 0) if "bithumb" in enabled else 0) +
+                                (upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("calls", 0) if "upbit" in enabled else 0)
                             ),
                             "quota_limit": (
-                                bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("quota_limit", 500) +
-                                upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("quota_limit", 500)
+                                (bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("quota_limit", 500) if "bithumb" in enabled else 0) +
+                                (upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("quota_limit", 500) if "upbit" in enabled else 0)
                             ),
                             "quota_used_pct": round(
                                 (
-                                    (bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("calls", 0) +
-                                     upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("calls", 0)) /
+                                    ((bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("calls", 0) if "bithumb" in enabled else 0) +
+                                     (upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("calls", 0) if "upbit" in enabled else 0)) /
                                     max(1, (
-                                        bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("quota_limit", 500) +
-                                        upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("quota_limit", 500)
+                                        (bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("quota_limit", 500) if "bithumb" in enabled else 0) +
+                                        (upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("quota_limit", 500) if "upbit" in enabled else 0)
                                     )) * 100.0
                                 ), 1
                             ),
                             "success": (
-                                bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("success", 0) +
-                                upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("success", 0)
+                                (bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("success", 0) if "bithumb" in enabled else 0) +
+                                (upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("success", 0) if "upbit" in enabled else 0)
                             ),
                             "rate_limited": (
-                                bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("rate_limited", 0) +
-                                upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("rate_limited", 0)
+                                (bithumb_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("rate_limited", 0) if "bithumb" in enabled else 0) +
+                                (upbit_data.get("api_usage", {}).get("gemini", {}).get("models", {}).get(m, {}).get("rate_limited", 0) if "upbit" in enabled else 0)
                             ),
                         }
                         for m in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
@@ -1407,25 +1422,37 @@ class UnifiedDashboardServer:
         }
 
     def forward_action(self, action: str, exchange_target: str = "all") -> dict[str, Any]:
-        """지정된 활성 거래소로 명령 전달 (panic, pause, resume 등)"""
+        """지정된 활성 거래소로 허용된 제어 명령만 전달한다."""
+        action_norm = str(action or "").strip().lower()
+        if action_norm not in ALLOWED_REMOTE_ACTIONS:
+            return {
+                "success": False,
+                "action": action_norm,
+                "target": str(exchange_target or "").lower(),
+                "results": {},
+                "message": f"허용되지 않은 원격 제어 액션입니다: {action_norm}",
+            }
         results = {}
-        target = exchange_target.lower()
+        target = str(exchange_target or "all").lower()
         enabled = set(self.get_enabled_exchanges())
 
         if target in ("upbit", "all") and "upbit" in enabled:
             try:
-                headers = {"X-Dashboard-Action-Token": self.action_token} if self.action_token else None
-                res = self.http_session.post(f"{self.upbit_api_url}/api/action/{action}", timeout=2.0, headers=headers)
+                headers = {"Content-Type": "application/json"}
+                if self.action_token:
+                    headers["X-Dashboard-Action-Token"] = self.action_token
+                res = self.http_session.post(f"{self.upbit_api_url}/api/action/{action_norm}", timeout=2.0, headers=headers)
                 results["upbit"] = res.json() if res.status_code == 200 else {"success": False, "message": f"HTTP {res.status_code}"}
             except Exception as e:
                 results["upbit"] = {"success": False, "message": f"업비트 연결 실패: {e}"}
 
+        overall_ok = bool(results) and all(bool(r.get("success")) for r in results.values())
         return {
-            "success": True,
-            "action": action,
+            "success": overall_ok,
+            "action": action_norm,
             "target": target,
             "results": results,
-            "message": f"[{action.upper()}] 명령 전달 완료 ({target})",
+            "message": f"[{action_norm.upper()}] 명령 전달 {'완료' if overall_ok else '실패'} ({target})",
         }
 
     def get_common_config(self) -> dict[str, Any]:
@@ -1472,7 +1499,8 @@ class UnifiedDashboardServer:
                 field_def = COMMON_CONFIG_SCHEMA[slot_key]
                 settings[slot_key] = {
                     "key": slot_key,
-                    "name": field_def.name,
+                    "name": field_def.label,
+                    "label": field_def.label,
                     "category": "portfolio",
                     "type": "int",
                     "value": env_val,
@@ -1653,11 +1681,12 @@ class UnifiedDashboardServer:
             def log_message(self, format_str, *args):
                 pass
 
-            def _send_cors_headers(self):
+            def _send_cors_headers(self, *, is_api: bool = True):
                 allowed_origin = resolve_cors_origin(self.headers.get("Origin"))
                 if allowed_origin:
                     self.send_header("Access-Control-Allow-Origin", allowed_origin)
                     self.send_header("Vary", "Origin")
+                send_security_headers(self, is_api=is_api)
 
             def do_OPTIONS(self):
                 self.close_connection = True
@@ -1677,6 +1706,18 @@ class UnifiedDashboardServer:
                 try:
                     parsed_url = urllib.parse.urlparse(self.path)
                     path = parsed_url.path
+
+                    # 비로컬(Tailscale 등) 바인딩 시 모든 읽기 API도 토큰 인증을 요구한다.
+                    if path.startswith("/api/") and not server_self.is_read_authorized(extract_auth_token(self.headers)):
+                        body = json.dumps({"success": False, "message": "대시보드 API 인증 토큰이 필요합니다."}, ensure_ascii=False).encode("utf-8")
+                        self.send_response(401)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
 
                     # 1. API Status 반환 (즉각 캐시 응답)
                     if path == "/api/status":
@@ -1971,6 +2012,19 @@ class UnifiedDashboardServer:
                     path = parsed_url.path
                     query = urllib.parse.parse_qs(parsed_url.query)
 
+                    # CSRF·DNS Rebinding·비JSON Simple Request 공통 차단
+                    sec_ok, sec_code, sec_msg = validate_post_request_security(self.headers, server_self.host)
+                    if not sec_ok:
+                        body = json.dumps({"success": False, "message": sec_msg}, ensure_ascii=False).encode("utf-8")
+                        self.send_response(sec_code)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
                     if path == "/api/config/presets":
                         if not server_self.is_action_authorized(self.headers.get("X-Dashboard-Action-Token", "")):
                             body = json.dumps({"success": False, "message": "프리셋 변경 인증이 필요합니다."}, ensure_ascii=False).encode("utf-8")
@@ -2051,7 +2105,17 @@ class UnifiedDashboardServer:
                             self.end_headers()
                             self.wfile.write(body)
                             return
-                        action_name = path.split("/")[-1]
+                        action_name = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+                        if action_name not in ALLOWED_REMOTE_ACTIONS:
+                            body = json.dumps({"success": False, "message": f"허용되지 않은 원격 제어 액션입니다: {action_name}"}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(400)
+                            self.send_header("Content-Type", "application/json; charset=utf-8")
+                            self._send_cors_headers()
+                            self.send_header("Content-Length", str(len(body)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
                         exchange_target = query.get("exchange", ["all"])[0]
 
                         # Request body 지원 (크기·형식 검증 포함)
@@ -2163,7 +2227,7 @@ def main():
     load_dotenv(os.path.join(project_root, ".env"))
 
     parser = argparse.ArgumentParser(description="Upbit Quant Trading Dashboard Server")
-    parser.add_argument("--host", type=str, default=os.getenv("DASHBOARD_HOST", "100.76.22.126"), help="대시보드 바인딩 호스트 IP (기본: 100.76.22.126)")
+    parser.add_argument("--host", type=str, default=os.getenv("DASHBOARD_HOST", "127.0.0.1"), help="대시보드 바인딩 호스트 IP (기본: 127.0.0.1, Tailscale 원격 접속 시 DASHBOARD_HOST 설정)")
     parser.add_argument("--port", type=int, default=int(os.getenv("DASHBOARD_PORT", "7979")), help="Dashboard Port (default: 7979)")
     parser.add_argument("--upbit-url", type=str, default=os.getenv("UPBIT_API_URL", "http://127.0.0.1:17980"), help="Upbit Internal API URL")
     args = parser.parse_args()
@@ -2189,9 +2253,15 @@ def main():
     )
     server.start(block=False)
 
+    def _handle_sigterm(signum, _frame):
+        logger.info("👋 대시보드 서버 종료 시그널(%s)을 수신했습니다.", signum)
+        server._running = False
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+
     try:
         while server._running:
-            time.sleep(1.0)
+            time.sleep(0.5)
     except KeyboardInterrupt:
         logger.info("👋 대시보드 서버 종료 신호를 수신했습니다.")
     finally:

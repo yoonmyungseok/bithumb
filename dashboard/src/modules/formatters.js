@@ -89,6 +89,9 @@ export function isWithinLast24Hours(ts, nowMs = Date.now()) {
 export function renderFactorChips(factors, alphaScore) {
   const sc = Number(alphaScore || 0);
   const f = (factors && typeof factors === 'object') ? factors : {};
+  if (Object.keys(f).length === 0) {
+    return `<span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-slate-800 text-slate-400 border border-slate-700 inline-flex items-center gap-1" title="팩터 상세 데이터가 아직 수신되지 않았습니다."><span>-</span><span>팩터 미수신</span></span>`;
+  }
 
   const standardFactors = [
     {
@@ -151,7 +154,7 @@ export function renderFactorChips(factors, alphaScore) {
   });
 
   const totalCount = 7;
-  const tooltip = `7대 팩터 상세: ${details.join(', ')}`;
+  const tooltip = escapeHtml(`7대 팩터 상세: ${details.join(', ')}`);
   if (passCount >= 6) {
     return `<span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 inline-flex items-center gap-1 cursor-help" title="${tooltip}">
       <span>✅</span><span>${passCount} / ${totalCount}개 적격</span>
@@ -299,7 +302,7 @@ export function renderActionBadge(action) {
   if (act.includes('FAIL') || act.includes('ERROR')) {
     return `<span class="px-2 py-0.5 rounded text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">❌ 실패</span>`;
   }
-  return `<span class="px-2 py-0.5 rounded text-xs font-bold bg-slate-800 text-slate-400 border border-slate-700">${act || '-'}</span>`;
+  return `<span class="px-2 py-0.5 rounded text-xs font-bold bg-slate-800 text-slate-400 border border-slate-700">${escapeHtml(act || '-')}</span>`;
 }
 
 export function formatReason(r) {

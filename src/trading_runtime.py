@@ -596,18 +596,19 @@ class TradingCycleEngine:
         # 2) 스윙 추세 이탈 임박(4H EMA20 * 1.005 근접 또는 1H 확정봉 EMA20 이탈)
         if is_swing:
             if has_confirmed_swing_trend_candles(candles_4h):
-                conf_4h = select_completed_candles(candles_4h or [], 240)
-                closes_4h = [float(c.get("trade_price", 0.0) or 0.0) for c in reversed(conf_4h)]
+                conf_4h = select_completed_candles(candles_4h or [], 20)
+                # calculate_ema()는 최신순(index 0 = 최신 확정봉) 입력을 기대하므로 역순 변환하지 않는다.
+                closes_4h = [float(c.get("trade_price", 0.0) or 0.0) for c in conf_4h]
                 if len(closes_4h) >= 20:
                     ema20_4h = calculate_ema(closes_4h, 20)
                     if ema20_4h > 0 and current_price <= ema20_4h * 1.005:
                         return True, "SWING_4H_EMA20_PROXIMITY"
             if isinstance(candles_1h, list) and len(candles_1h) >= 22:
-                conf_1h = select_completed_candles(candles_1h, 60)
-                closes_1h = [float(c.get("trade_price", 0.0) or 0.0) for c in reversed(conf_1h)]
+                conf_1h = select_completed_candles(candles_1h, 20)
+                closes_1h = [float(c.get("trade_price", 0.0) or 0.0) for c in conf_1h]
                 if len(closes_1h) >= 20:
                     ema20_1h = calculate_ema(closes_1h, 20)
-                    if ema20_1h > 0 and closes_1h[-1] < ema20_1h:
+                    if ema20_1h > 0 and closes_1h[0] < ema20_1h:
                         return True, "SWING_1H_EMA20_BREAK"
 
         # 3) 수익 구간(+3.0%↑) 고점 대비 1.5%↑ 되돌림
@@ -3920,14 +3921,19 @@ class TradingCycleEngine:
         btc_candles_5m = list(getattr(prefix, "btc_candles_5m", None) or [])
         btc_candles_4h: list[dict[str, Any]] = []
         try:
-            cached_btc_4h = candle_prefetch_cache.get(("KRW-BTC", 240))
+            # prefetch_cycle_candles()는 market 문자열 키로 저장한다.
+            btc_pref = candle_prefetch_cache.get("KRW-BTC")
+            cached_btc_4h = btc_pref.get("candles_4h") if isinstance(btc_pref, dict) else candle_prefetch_cache.get(("KRW-BTC", 240))
             if isinstance(cached_btc_4h, list) and cached_btc_4h:
                 btc_candles_4h = list(cached_btc_4h)
             elif hasattr(exchange, "get_candles") and callable(getattr(exchange, "get_candles")):
-                fetched_btc_4h = exchange.get_candles("KRW-BTC", unit=240, count=30)
+                fetched_btc_4h = exchange.get_candles(unit=240, count=30, market="KRW-BTC")
                 if isinstance(fetched_btc_4h, list):
                     btc_candles_4h = fetched_btc_4h
-                    candle_prefetch_cache[("KRW-BTC", 240)] = fetched_btc_4h
+                    if isinstance(btc_pref, dict):
+                        btc_pref["candles_4h"] = fetched_btc_4h
+                    else:
+                        candle_prefetch_cache["KRW-BTC"] = {"candles_4h": fetched_btc_4h}
         except Exception as exc:
             logger.debug("BTC 4H 캔들 사이클 1회 조회 실패(롤링 RS 폴백 유지): %s", exc)
         macro_state = getattr(prefix, "macro_regime_state", None)
@@ -4032,8 +4038,10 @@ class TradingCycleEngine:
                     cur_p = float(getattr(snap_hm, "current_price", 0.0) or avg_p)
                     if bal > 0 and cur_p > 0:
                         held_valuations[hm.upper()] = bal * cur_p
+                    hm_pref = candle_prefetch_cache.get(hm) or candle_prefetch_cache.get(hm.upper())
                     c4h_hm = (
                         getattr(snap_hm, "candles_4h", None)
+                        or (hm_pref.get("candles_4h") if isinstance(hm_pref, dict) else None)
                         or candle_prefetch_cache.get((hm, 240))
                         or candle_prefetch_cache.get((hm.upper(), 240))
                     )

@@ -131,8 +131,9 @@ class TradingBotBootstrap:
         internal_port = int(
             os.getenv(self.profile.internal_port_env_key, str(self.profile.internal_port_default))
         )
+        # 내부 코어 API는 루프백(127.0.0.1)에만 바인딩해 외부 네트워크 직접 노출을 차단한다.
         self._web_server = DashboardWebServer(
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=internal_port,
             data_provider=self.ctx.bot_controller.get_dashboard_data,
             action_handler=self.ctx.bot_controller.handle_web_action,
@@ -457,6 +458,7 @@ class TradingBotBootstrap:
 
     def _main_loop(self) -> None:
         last_hb_ts = 0.0
+        last_ptp_check_ts = 0.0
         prefix = self.profile.log_prefix
         while True:
             try:
@@ -474,6 +476,16 @@ class TradingBotBootstrap:
                                 prefix,
                                 exc,
                             )
+                # 분할익절 지정가 TTL(30초)은 5분 사이클을 기다리지 않고 5초 주기로 경량 점검한다.
+                if now_ts - last_ptp_check_ts >= 5.0:
+                    last_ptp_check_ts = now_ts
+                    rt_engine = getattr(self.ctx, "realtime_engine", None)
+                    clean_ptp = getattr(rt_engine, "clean_expired_partial_tp_orders", None)
+                    if callable(clean_ptp):
+                        try:
+                            clean_ptp()
+                        except Exception as exc:
+                            self.ctx.logger.debug("%s분할익절 TTL 점검 예외: %s", prefix, exc)
                 if now_ts - last_hb_ts >= 15.0:
                     self.ctx.update_heartbeat()
                     last_hb_ts = now_ts
