@@ -381,7 +381,7 @@ class TradingBotBootstrapTests(unittest.TestCase):
                 cron_jobs["upbit_daily_quant_report"].kwargs.get("minute"),
                 cron_jobs["upbit_daily_quant_report"].kwargs.get("second"),
             ),
-            (9, 0, 30),
+            (9, 6, 0),
         )
         self.assertIn("upbit_market_context_report", cron_jobs)
         self.assertEqual(
@@ -390,7 +390,7 @@ class TradingBotBootstrapTests(unittest.TestCase):
                 cron_jobs["upbit_market_context_report"].kwargs.get("minute"),
                 cron_jobs["upbit_market_context_report"].kwargs.get("second"),
             ),
-            (9, 1, 0),
+            (9, 9, 0),
         )
 
         # 폴백 재시도 필요 시 date 잡이 등록되는지 확인

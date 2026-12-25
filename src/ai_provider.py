@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -811,21 +812,28 @@ class AIProviderTelemetry:
 
 
 
+def _reject_non_finite_json_constant(token: str) -> Any:
+    """JSON 내 NaN/Infinity/-Infinity 비표준 상수를 거부한다."""
+    raise ValueError(f"Non-finite JSON constant not allowed: {token}")
+
+
 def _parse_json_text(raw: str) -> dict[str, Any] | list[Any] | None:
-    """Provider 공통으로 마크다운 없는 JSON만 보수적으로 수용합니다."""
+    """Provider 공통으로 마크다운 없는 유효 JSON(유한 수치)만 보수적으로 수용합니다."""
     text = (raw or "").strip()
     if not text:
         return None
     try:
-        value = json.loads(text)
-    except json.JSONDecodeError:
+        value = json.loads(text, parse_constant=_reject_non_finite_json_constant)
+    except (json.JSONDecodeError, ValueError):
         return None
     return value if isinstance(value, (dict, list)) else None
 
 
 def _validate_schema(value: Any, schema: dict[str, Any]) -> bool:
-    """Provider 스키마 응답의 핵심 타입·필수 필드를 로컬에서 재검증합니다."""
+    """Provider 스키마 응답의 필수 필드·타입·유한 수치(bool/NaN/Inf 차단)를 재귀 검증합니다."""
     expected = schema.get("type")
+    if expected is None and ("properties" in schema or "required" in schema):
+        expected = "object"
     if expected == "object":
         if not isinstance(value, dict):
             return False
@@ -836,13 +844,27 @@ def _validate_schema(value: Any, schema: dict[str, Any]) -> bool:
             return False
         return all(_validate_schema(value[key], properties[key]) for key in value if key in properties)
     if expected == "array":
-        return isinstance(value, list) and all(_validate_schema(item, schema.get("items", {})) for item in value)
+        item_schema = schema.get("items")
+        if not isinstance(value, list):
+            return False
+        if isinstance(item_schema, dict):
+            return all(_validate_schema(item, item_schema) for item in value)
+        return True
     if expected == "string":
         return isinstance(value, str) and (not schema.get("enum") or value in schema["enum"])
     if expected == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and (not schema.get("enum") or value in schema["enum"])
+        )
     if expected == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
+        return (
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and (not schema.get("enum") or value in schema["enum"])
+        )
     if expected == "boolean":
         return isinstance(value, bool)
     return True

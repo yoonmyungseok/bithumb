@@ -1,6 +1,8 @@
 import datetime
 import logging
 import math
+import os
+import queue
 import threading
 import time
 from typing import Any
@@ -48,6 +50,7 @@ class RealtimeRiskEngine:
         min_order_krw: float = 5000.0,
         latest_strategies: dict[str, dict[str, Any]] | None = None,
         fill_processor: OrderFillProcessor | None = None,
+        async_exit_enabled: bool | None = None,
     ):
         self.get_exchange = exchange_factory
         self.order_executor = order_executor
@@ -78,9 +81,72 @@ class RealtimeRiskEngine:
         self._sl_first_hit_time: dict[str, float] = {}
         self._cached_balances: dict[str, Any] = {}
         self._last_balance_ts: float = 0.0
+        self._balance_invalidation_epoch: int = 0
         self._balance_lock = threading.Lock()
         self._active_held_currencies: set[str] = set()
         self._active_held_initialized: bool = False
+        # 실시간 청산 REST I/O 비동기 오프로딩 워커 (기본은 환경변수 REALTIME_ASYNC_EXIT_ENABLED 제어)
+        if async_exit_enabled is None:
+            env_flag = os.getenv("REALTIME_ASYNC_EXIT_ENABLED", "false").strip().lower()
+            self._async_exit_enabled = env_flag in {"1", "true", "yes", "on"}
+        else:
+            self._async_exit_enabled = bool(async_exit_enabled)
+        self._exit_queue: queue.Queue[Any] = queue.Queue(maxsize=64)
+        self._exit_worker_lock = threading.Lock()
+        self._exit_worker: threading.Thread | None = None
+        self._exit_worker_stop = threading.Event()
+
+    def _ensure_exit_worker(self) -> None:
+        """비동기 청산 REST I/O 워커 스레드를 필요 시 1회 기동한다."""
+        with self._exit_worker_lock:
+            if self._exit_worker is not None and self._exit_worker.is_alive():
+                return
+            self._exit_worker_stop.clear()
+            self._exit_worker = threading.Thread(
+                target=self._exit_worker_loop,
+                daemon=True,
+                name="RealtimeExitWorker",
+            )
+            self._exit_worker.start()
+
+    def _exit_worker_loop(self) -> None:
+        while not self._exit_worker_stop.is_set():
+            try:
+                task = self._exit_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if task is None:
+                self._exit_queue.task_done()
+                break
+            try:
+                task()
+            except Exception as exc:
+                logger.warning("실시간 비동기 청산 워커 예외: %s", exc)
+            finally:
+                self._exit_queue.task_done()
+
+    def _dispatch_exit_task(self, task) -> None:
+        """비동기 모드에서는 워커 큐로 오프로딩하고, 동기 모드·큐 포화 시 즉시 실행한다."""
+        if not self._async_exit_enabled:
+            task()
+            return
+        self._ensure_exit_worker()
+        try:
+            self._exit_queue.put_nowait(task)
+        except queue.Full:
+            logger.warning("실시간 청산 큐 포화 -> 안전을 위해 현재 스레드에서 즉시 실행")
+            task()
+
+    def stop_exit_worker(self, timeout: float = 2.0) -> None:
+        """비동기 청산 워커를 안전하게 종료한다."""
+        self._exit_worker_stop.set()
+        try:
+            self._exit_queue.put_nowait(None)
+        except queue.Full:
+            pass
+        worker = self._exit_worker
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=max(0.1, float(timeout)))
 
     def _update_active_held(self, balances: dict[str, Any]) -> None:
         """잔고 스냅샷 및 트래커에서 유의미하게 보유 중인 코인 심볼 세트를 갱신한다."""
@@ -107,27 +173,38 @@ class RealtimeRiskEngine:
         self._active_held_initialized = True
 
     def _get_cached_balances(self, ttl: float = 1.5) -> dict[str, Any]:
-        """REST API Rate Limit 방어를 위해 1.5초간 계좌 잔고를 캐싱"""
+        """REST API Rate Limit 방어를 위해 1.5초간 계좌 잔고를 캐싱하되 REST I/O는 락 밖에서 수행한다."""
         now_ts = time.time()
         with self._balance_lock:
             if self._cached_balances and (now_ts - self._last_balance_ts < ttl):
                 return self._cached_balances
-            try:
-                exchange = self.get_exchange()
-                fresh = exchange.get_balances()
-                if fresh:
-                    self._cached_balances = fresh
-                    self._last_balance_ts = now_ts
-                    self._update_active_held(fresh)
+            start_epoch = self._balance_invalidation_epoch
+            fallback_balances = self._cached_balances
+
+        try:
+            exchange = self.get_exchange()
+            fresh = exchange.get_balances()
+        except Exception as e:
+            logger.debug(f"실시간 잔고 조회 예외: {e}")
+            return fallback_balances
+
+        if not fresh:
+            return fallback_balances
+
+        with self._balance_lock:
+            # 조회 도중 주문 체결로 캐시가 무효화됐다면 오래된 응답으로 덮어쓰지 않는다.
+            if self._balance_invalidation_epoch == start_epoch:
+                self._cached_balances = fresh
+                self._last_balance_ts = time.time()
+                self._update_active_held(fresh)
                 return self._cached_balances
-            except Exception as e:
-                logger.debug(f"실시간 잔고 조회 예외: {e}")
-                return self._cached_balances
+            return fresh
 
     def _invalidate_balance_cache(self) -> None:
         """주문 체결 직후 잔고 캐시 즉시 무효화"""
         with self._balance_lock:
             self._last_balance_ts = 0.0
+            self._balance_invalidation_epoch += 1
             self._active_held_initialized = False
 
     def _refresh_sellable_volume_after_cancel(

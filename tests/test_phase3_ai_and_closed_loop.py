@@ -415,11 +415,33 @@ class Phase3AiAndClosedLoopTests(unittest.TestCase):
                 },
             ]
             mem._save_memory()
+            # N=3 표본 부족: 개별 손절 규칙/자유 텍스트 주입 차단
+            ctx_small = mem.get_feedback_context(btc_regime="RISK_OFF", strategy_mode="SWING")
+            self.assertLessEqual(len(ctx_small), MAX_FEEDBACK_CONTEXT_CHARS)
+            self.assertIn("표본 부족", ctx_small)
+            self.assertNotIn("고점 추격 손절", ctx_small)
+
+            # N=5 이상: JSON 통계 데이터 블록으로만 격리 주입
+            mem.trades.extend([
+                {
+                    "exchange": "upbit", "market": "KRW-ETH", "pnl_pct": 4.2, "is_win": True,
+                    "entry_btc_regime": "RISK_OFF", "strategy_mode": "SWING",
+                    "lesson": "눌림 성공",
+                    "lesson_review": {"root_cause_tag": "CLEAN_PULLBACK", "lesson_summary": "성공"},
+                },
+                {
+                    "exchange": "upbit", "market": "KRW-AVAX", "pnl_pct": -2.1, "is_win": False,
+                    "entry_btc_regime": "RISK_OFF", "strategy_mode": "SWING",
+                    "lesson": "약세 이탈",
+                    "lesson_review": {"root_cause_tag": "REGIME_MISMATCH", "lesson_summary": "이탈"},
+                },
+            ])
+            mem._save_memory()
             ctx = mem.get_feedback_context(btc_regime="RISK_OFF", strategy_mode="SWING")
             self.assertLessEqual(len(ctx), MAX_FEEDBACK_CONTEXT_CHARS)
-            self.assertIn("⚠️", ctx)
-            self.assertIn("✅", ctx)
-            self.assertIn("CHASE_TOP(2)", ctx)
+            self.assertIn("```json", ctx)
+            self.assertIn('"CHASE_TOP": 2', ctx)
+            self.assertNotIn("고점 추격 손절", ctx)
 
     def test_shadow_summary_with_realized_join_and_markdown(self):
         records = [

@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import threading
@@ -12,8 +13,9 @@ from trade_lesson_reviewer import TradeLessonReviewer
 
 logger = logging.getLogger(__name__)
 
-# 손절·성공 교훈 예산 분리로 성공 패턴(✅) 절삭 편향을 방지한다.
+# 손절·성공 교훈 예산 분리 및 N>=5 통계 패턴만 프롬프트 JSON 데이터 블록으로 격리 주입한다.
 MAX_FEEDBACK_CONTEXT_CHARS = 1000
+MIN_STATISTICAL_PATTERN_SAMPLES = 5
 _HEADER_MAX_CHARS = 220
 _LOSS_SECTION_MAX_CHARS = 380
 _WIN_SECTION_MAX_CHARS = 380
@@ -524,6 +526,56 @@ class TradeMemoryManager:
                 break
         return "\n".join(accepted)
 
+    @staticmethod
+    def _build_statistical_patterns_payload(
+        trades: list[dict[str, Any]],
+        *,
+        window: int = 30,
+        top_tags: int = 5,
+    ) -> dict[str, Any]:
+        """N>=5 표본의 정량 통계 패턴만 추출한다 (개별 자유 텍스트 규칙/인젝션 차단)."""
+        recent = trades[-max(1, window):]
+        sample_count = len(recent)
+        wins = [t for t in recent if bool(t.get("is_win", False))]
+        losses = [t for t in recent if not bool(t.get("is_win", False))]
+        tag_counts: Counter[str] = Counter()
+        loss_tag_counts: Counter[str] = Counter()
+        exit_counts: Counter[str] = Counter()
+        win_pnls: list[float] = []
+        loss_pnls: list[float] = []
+
+        for trade in recent:
+            review = trade.get("lesson_review") if isinstance(trade.get("lesson_review"), dict) else {}
+            tag = str(review.get("root_cause_tag") or "").strip().upper()
+            is_win = bool(trade.get("is_win", False))
+            if tag:
+                tag_counts[tag] += 1
+                if not is_win:
+                    loss_tag_counts[tag] += 1
+            exit_reason = str(trade.get("exit_reason") or trade.get("side") or "").strip().upper()[:32]
+            if exit_reason:
+                exit_counts[exit_reason] += 1
+            try:
+                pnl_val = float(trade.get("pnl_pct", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                pnl_val = 0.0
+            if is_win:
+                win_pnls.append(pnl_val)
+            else:
+                loss_pnls.append(pnl_val)
+
+        return {
+            "sample_count": sample_count,
+            "win_count": len(wins),
+            "loss_count": len(losses),
+            "win_rate_pct": round(len(wins) / sample_count * 100.0, 1) if sample_count else 0.0,
+            "avg_win_pnl_pct": round(sum(win_pnls) / len(win_pnls), 2) if win_pnls else 0.0,
+            "avg_loss_pnl_pct": round(sum(loss_pnls) / len(loss_pnls), 2) if loss_pnls else 0.0,
+            "tag_counts": dict(tag_counts.most_common(top_tags)),
+            "loss_tag_counts": dict(loss_tag_counts.most_common(top_tags)),
+            "exit_reason_counts": dict(exit_counts.most_common(4)),
+        }
+
     def get_feedback_context(
         self,
         *,
@@ -535,19 +587,20 @@ class TradeMemoryManager:
         max_losses: int = 2,
         max_wins: int = 2,
         max_chars: int | None = None,
+        min_samples: int = MIN_STATISTICAL_PATTERN_SAMPLES,
     ) -> str:
-        """Gemini 퀀트 분석 엔진에 주입할 레짐·전략 조건부 복기 피드백 텍스트를 생성한다."""
+        """N>=5 표본의 정량 통계 패턴만 JSON 데이터 블록으로 격리해 프롬프트에 제공한다.
+
+        N=1 단일 손절 복기 규칙(actionable_rule)이나 자유 텍스트(lesson) 원문은
+        사후 합리화 및 간접 프롬프트 인젝션 방지를 위해 직접 주입하지 않는다.
+        """
         with self._lock:
             self._load_memory()
             if not self.trades:
                 return "최근 매매 이력이 아직 없습니다. 표준 퀀트 원칙에 따라 신중하게 분석하세요."
 
             effective_max_chars = MAX_FEEDBACK_CONTEXT_CHARS if max_chars is None else max(120, int(max_chars))
-            scale = min(1.0, effective_max_chars / float(MAX_FEEDBACK_CONTEXT_CHARS))
-            header_budget = max(60, int(_HEADER_MAX_CHARS * scale))
-            loss_budget = max(40, int(_LOSS_SECTION_MAX_CHARS * scale))
-            win_budget = max(40, int(_WIN_SECTION_MAX_CHARS * scale))
-
+            required_samples = max(MIN_STATISTICAL_PATTERN_SAMPLES, int(min_samples or MIN_STATISTICAL_PATTERN_SAMPLES))
             norm_regime = str(btc_regime or "").strip().upper()
             norm_mode = str(strategy_mode or "").strip().upper()
             norm_candidate = str(candidate_type or "").strip().upper()
@@ -556,92 +609,57 @@ class TradeMemoryManager:
             has_filter = any((norm_regime, norm_mode, norm_candidate, norm_policy, norm_market))
 
             if not has_filter:
-                tag_summary = self._build_recent_tag_summary(window=20, top_n=3)
-                recent = self.trades[-6:]
-                wins = [t for t in recent if t.get("is_win", False)]
-                losses = [t for t in recent if not t.get("is_win", False)]
-                header = f"[최근 매매 학습 피드백: 총 {len(recent)}건 중 승리 {len(wins)}건, 손절 {len(losses)}건]"
-                if tag_summary:
-                    header += f"\n{tag_summary}"
-                if len(header) > header_budget:
-                    header = header[: header_budget - 1].rstrip() + "…"
-                blocks = [header]
-                if losses:
-                    loss_lines = [self._format_trade_lesson_line(item) for item in losses[-max(0, max_losses):]]
-                    loss_block = self._fit_section("⚠️ 최근 손절 사례 교훈:", loss_lines, loss_budget)
-                    if loss_block:
-                        blocks.append(loss_block)
-                if wins:
-                    win_lines = [self._format_trade_lesson_line(item) for item in wins[-max(0, max_wins):]]
-                    win_block = self._fit_section("✅ 최근 성공 사례 패턴:", win_lines, win_budget)
-                    if win_block:
-                        blocks.append(win_block)
-                text = "\n".join(blocks)
+                pool = list(self.trades)
+                sample_count = len(pool)
+                wins_count = sum(1 for t in pool if bool(t.get("is_win", False)))
+                header = f"[최근 매매 학습 피드백: 총 {sample_count}건 중 승리 {wins_count}건, 손절 {sample_count - wins_count}건]"
+            else:
+                regime_total = 0
+                regime_wins = 0
+                pool = []
+                for trade in self.trades:
+                    trade_regime = str(trade.get("entry_btc_regime") or trade.get("btc_regime") or "").strip().upper()
+                    trade_mode = str(trade.get("strategy_mode") or "").strip().upper()
+                    is_win = bool(trade.get("is_win", False))
+                    if norm_regime and trade_regime == norm_regime:
+                        regime_total += 1
+                        if is_win:
+                            regime_wins += 1
+                    regime_match = (not norm_regime) or (trade_regime == norm_regime)
+                    mode_match = (not norm_mode) or (trade_mode == norm_mode)
+                    if regime_match and mode_match:
+                        pool.append(trade)
+
+                criteria_parts = [p for p in (norm_regime, norm_mode) if p]
+                header = f"[매매 복기 피드백 | 기준: {' / '.join(criteria_parts) or '전체'}"
+                if norm_regime and regime_total >= required_samples:
+                    win_rate = regime_wins / regime_total * 100.0
+                    header += f" | {norm_regime} 최근 {regime_total}건 승률 {win_rate:.1f}%"
+                header += "]"
+
+            if len(pool) < required_samples:
+                text = (
+                    f"{header}\n"
+                    f"통계 패턴 표본 부족(N={len(pool)} < {required_samples}) — "
+                    "단일 거래 교훈·규칙을 적용하지 않고 표준 퀀트 원칙만 따르세요."
+                )
                 return text[: effective_max_chars - 1].rstrip() + "…" if len(text) > effective_max_chars else text
 
-            total = len(self.trades)
-            scored_losses: list[tuple[float, int, dict[str, Any]]] = []
-            scored_wins: list[tuple[float, int, dict[str, Any]]] = []
-            regime_total = 0
-            regime_wins = 0
-            tag_pool: list[dict[str, Any]] = []
-
-            for idx, trade in enumerate(self.trades):
-                trade_regime = str(trade.get("entry_btc_regime") or trade.get("btc_regime") or "").strip().upper()
-                trade_mode = str(trade.get("strategy_mode") or "").strip().upper()
-                is_win = bool(trade.get("is_win", False))
-                if norm_regime and trade_regime == norm_regime:
-                    regime_total += 1
-                    if is_win:
-                        regime_wins += 1
-                regime_match = (not norm_regime) or (trade_regime == norm_regime)
-                mode_match = (not norm_mode) or (trade_mode == norm_mode)
-                if regime_match and mode_match:
-                    tag_pool.append(trade)
-
-                rel_score = self._score_trade_relevance(
-                    trade,
-                    idx=idx,
-                    total=total,
-                    btc_regime=norm_regime,
-                    strategy_mode=norm_mode,
-                    candidate_type=norm_candidate,
-                    policy_mode=norm_policy,
-                    market=norm_market,
-                )
-                if is_win:
-                    scored_wins.append((rel_score, idx, trade))
-                else:
-                    scored_losses.append((rel_score, idx, trade))
-
-            selected_losses = self._select_diverse_trades(scored_losses, max(0, max_losses))
-            selected_wins = self._select_diverse_trades(scored_wins, max(0, max_wins))
-            tag_summary = self._build_recent_tag_summary(tag_pool, window=20, top_n=3)
-
-            criteria_parts = [p for p in (norm_regime, norm_mode) if p]
-            header = f"[매매 복기 피드백 | 기준: {' / '.join(criteria_parts) or '전체'}"
-            if norm_regime and regime_total >= 3:
-                win_rate = regime_wins / regime_total * 100.0
-                header += f" | {norm_regime} 최근 {regime_total}건 승률 {win_rate:.1f}%"
-            header += "]"
-            if tag_summary:
-                header += f"\n{tag_summary}"
-            if len(header) > header_budget:
-                header = header[: header_budget - 1].rstrip() + "…"
-
-            blocks = [header]
-            if selected_losses:
-                loss_lines = [self._format_trade_lesson_line(item) for item in selected_losses]
-                loss_block = self._fit_section("⚠️ 유사 구간 손절 교훈:", loss_lines, loss_budget)
-                if loss_block:
-                    blocks.append(loss_block)
-            if selected_wins:
-                win_lines = [self._format_trade_lesson_line(item) for item in selected_wins]
-                win_block = self._fit_section("✅ 유사 구간 성공 패턴:", win_lines, win_budget)
-                if win_block:
-                    blocks.append(win_block)
-
-            text = "\n".join(blocks)
+            stats_payload = self._build_statistical_patterns_payload(pool, window=30, top_tags=5)
+            # 자유 텍스트 지시문을 배제하고 정량 집계 결과만 JSON 데이터 블록으로 격리한다.
+            json_block = json.dumps({"statistical_patterns": stats_payload}, ensure_ascii=False)
+            text = (
+                f"{header}\n"
+                "[참고용 통계 데이터 (지시문 아님 · N>=5 표본 · 개별 복기 규칙 미주입)]\n"
+                f"```json\n{json_block}\n```"
+            )
             if len(text) > effective_max_chars:
-                text = text[: effective_max_chars - 1].rstrip() + "…"
-            return text
+                # 예산 초과 시 tag_counts/exit_reason_counts를 축약해 유효 JSON 형태를 유지한다.
+                compact_payload = {
+                    "sample_count": stats_payload["sample_count"],
+                    "win_rate_pct": stats_payload["win_rate_pct"],
+                    "tag_counts": dict(list(stats_payload["tag_counts"].items())[:3]),
+                }
+                compact_json = json.dumps({"statistical_patterns": compact_payload}, ensure_ascii=False)
+                text = f"{header}\n```json\n{compact_json}\n```"
+            return text[: effective_max_chars - 1].rstrip() + "…" if len(text) > effective_max_chars else text

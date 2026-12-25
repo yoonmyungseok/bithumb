@@ -106,11 +106,20 @@ class TestQuotaCompression(unittest.TestCase):
             }
             for i in range(25)
         ]
-        orderbook = {"orderbook_units": [{"ask_price": 100.5, "bid_price": 100.0, "ask_size": 1.0, "bid_size": 1.0}]}
+        orderbook = {
+            "total_bid_size": 10.0,
+            "total_ask_size": 10.0,
+            "orderbook_units": [{"ask_price": 100.5, "bid_price": 100.0, "ask_size": 1.0, "bid_size": 1.0}],
+        }
 
-        # 1. 횡보 상태 (손익률 +0.2%): 캐시 TTL 900초 적용
+        # 1. 횡보 상태 (손익률 +0.2%): 동일 가격·낙폭·스냅샷에서 캐시 TTL 900초 적용
+        from gemini_analyzer import _cache_market_snapshot
         analyzer._holding_eval_cache[f"HOLDING:{market}"] = {
             "cached_at": time.time() - 300.0,  # 5분 전 캐시
+            "price": 100.2,
+            "dd_from_peak_pct": 0.0,
+            "partial_tp_stage": 0,
+            "market_snapshot": _cache_market_snapshot(candles, orderbook),
             "result": {"action": "HOLD", "reason": "횡보 캐시 유지"}
         }
         res1 = analyzer.evaluate_holding_position(

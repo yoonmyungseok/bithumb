@@ -1,5 +1,34 @@
 # 변경 이력
 
+## 2026-12-25 Phase 2 잔여 P2-4 리포트 시차 분산 · 실시간 잔고/청산 비동기 경계 · 핫 리로드 영속화
+
+- **09:00 KST 일일 리포트 시차 분산 및 분리 스위치 (`src/trading_bot_bootstrap.py`)**:
+  - 09:00 정각 1분 내 4개 리포트 동시 실행으로 인한 부하 집중을 해소하기 위해 모닝 결산(`09:00:15`) 외 무거운 AI 리포트 3종을 시차 분산(`09:03:00` 24h 수동 종목 분석, `09:06:00` 일일 퀀트 보고서, `09:09:00` 시장 환경 복기 보고서)했다.
+  - `DISABLE_IN_BOT_DAILY_REPORTS=true` 환경변수 설정 시 봇 프로세스 내부 AI 리포트 3종 스케줄을 비활성화해 별도 cron/워커로 분리할 수 있도록 지원하고, 종료 핸들러에서 `stop_exit_worker()`를 호출한다.
+- **실시간 잔고 락 밖 조회 및 청산 비동기 워커 (`src/realtime_engine.py`)**:
+  - `_get_cached_balances()`가 `_balance_lock` 밖에서 `exchange.get_balances()` REST I/O를 수행하고, `_balance_invalidation_epoch` 비교로 조회 도중 캐시가 무효화된 오래된 응답의 덮어쓰기를 방지하도록 수정했다.
+  - `REALTIME_ASYNC_EXIT_ENABLED=true` 또는 `async_exit_enabled=True` 시 단일 데몬 워커(`RealtimeExitWorker`) 큐로 청산 태스크를 오프로딩하는 `_dispatch_exit_task()` / `stop_exit_worker()`를 추가했다(기본/기존 동기 경로 호환).
+- **핫 리로드 오버라이드 영속화 및 `.env` 크로스 프로세스 락 (`src/runtime_config.py`, `src/bot_controller.py`, `src/trading_runtime.py`)**:
+  - `CommonConfigManager._save_to_env_batch()`에 POSIX `fcntl.flock` / Windows `msvcrt.locking` 크로스 프로세스 파일 락(`.env.lock`)을 적용했다.
+  - `save_runtime_overrides()`, `load_runtime_overrides()`, `apply_runtime_overrides_to_environ()`을 추가해 `BotController.update_runtime_config()` 변경분을 원자 저장하고, `TradingCycleEngine._load_cycle_environment()`가 `.env` 재로드(`override=True`) 직후 오버라이드를 재적용해 5분 사이클 경과 후에도 핫 리로드 설정이 유지되도록 수정했다.
+- **회귀/신규 테스트 (`tests/test_phase2_p2_4_runtime.py`)**: 오버라이드 영속화 및 `.env` 재로드 유지, `.env.lock` 원자 저장, `_get_cached_balances()` 락 밖 조회/epoch 보호, 비동기 청산 워커, 09:00 KST 리포트 시차 분산 및 분리 스위치 테스트를 추가했다.
+
+## 2026-12-25 Phase 2 잔여 P2-3 AI 파이프라인 정렬
+
+- **보유 평가 캐시 무효화 및 음수 캐시 분리 (`src/gemini_analyzer.py`)**:
+  - `evaluate_holding_position()` 캐시 재사용 시 가격 변동(1.5%), 고점 대비 낙폭 악화(1.5%p), 호가/거래량 스냅샷, 분할익절 단계(`partial_tp_stage`) 변화를 검증하는 `_holding_eval_cache_matches()`를 추가해 보유 중 급락 시 Stale `HOLD`를 방지하고 `EMERGENCY_EXIT` 재평가를 즉시 허용했다.
+  - `analyze()` API 실패 응답(`failure=True`)을 정상 장기 캐시(`stable_cache_key`)에서 완전히 분리해 `cache_key`에만 짧은 음수 캐시(`GEMINI_NEGATIVE_CACHE_SEC`, 기본 60초)로 저장하고, `evaluate_holding_position()` 예외 폴백도 동일하게 60초 음수 캐시로 분리했다.
+- **프롬프트·사후 가드레일 임계값 단일 원천화 (`src/gemini_analyzer.py`)**:
+  - `_resolve_overheat_limits()`를 추가해 `StrategyPolicy` 상수(`SWING_MAX_RSI`, `SWING_MAX_PCT_B`, `RSI_MAX_NORMAL`/`RISK_OFF`, `PCT_B_MAX`/`RISK_OFF`, `MOMENTUM_BREAKOUT_RSI_MAX`, `NEW_LISTING_RSI_MAX`)를 AI 진입 프롬프트와 사후 과열 가드레일에 동일하게 동적 주입하도록 통합했다.
+  - `evaluate_holding_position()` 프롬프트의 `TIGHTEN_STOP` 최소 수익률 기준을 `StrategyPolicy.BREAKEVEN_MIN_PROFIT_PCT * 100`으로 동기화하고, `analyze()`·`evaluate_holding_position()`의 수치 파싱에 `_safe_finite_float()`를 적용했다.
+- **JSON 정제 및 재귀 스키마 검증 정합화 (`src/ai_provider.py`, `src/groq_provider.py`)**:
+  - `_parse_json_text()`에 `parse_constant` 가드를 추가해 `NaN`/`Infinity`/`-Infinity` 리터럴을 거부하고, `_validate_schema()`가 `number`/`integer`에서 `bool` 및 비유한 수치를 차단하며 중첩 `object`/`array`를 재귀 검증하도록 강화했다.
+  - `GroqProvider`가 얕은 자체 검증기·`json.loads()` 대신 `ai_provider._parse_json_text()` 및 `_validate_schema()`를 재사용하도록 통합했다.
+- **거래 복기 N>=5 통계 패턴 격리 주입 (`src/trade_memory.py`, `src/trade_lesson_reviewer.py`)**:
+  - `TradeMemoryManager.get_feedback_context()`가 N=1 단일 손절 복기 규칙(`actionable_rule`)이나 자유 텍스트(`lesson`) 원문을 직접 프롬프트에 주입하지 않도록 차단하고, 표본이 `N>=5`(`MIN_STATISTICAL_PATTERN_SAMPLES`)일 때만 집계 수치를 JSON 데이터 블록(`statistical_patterns`)으로 격리 주입하도록 변경했다.
+  - `TradeLessonReviewer` 시스템 지침·프롬프트에 입력 JSON 내부 문자열을 신뢰할 수 없는 데이터로 취급하는 경계를 명시했다.
+- **테스트 (`tests/test_phase2_p2_3_ai_pipeline.py`, `tests/test_gemini_call_reduction.py`, `tests/test_gemini_prompt_contract.py`)**: 보유 급락 캐시 무효화, 60초 음수 캐시 분리, 임계값 단일 주입, 재귀 스키마 검증(`bool`/`NaN`/`Infinity` 차단), N>=5 JSON 통계 격리 단위 테스트를 추가하고 기존 테스트 2건을 새 계약에 맞춰 현행화했다.
+
 ## 2026-12-25 대시보드 직접 로컬/원격 인증 정책 조정
 
 - **요청 출발지 기준 인증 분리 (`src/dashboard_server.py`)**:

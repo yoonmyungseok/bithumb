@@ -38,6 +38,97 @@ def _rank_price_matches(previous, current):
     except (TypeError, ValueError):
         return False
 
+
+def _holding_eval_cache_matches(
+    cached: dict[str, Any],
+    *,
+    current_price: float,
+    dd_from_peak_pct: float,
+    partial_tp_stage: int,
+    market_snapshot: Any,
+    max_price_change_ratio: float = 0.015,
+    max_drawdown_worsen_pct: float = 1.5,
+) -> bool:
+    """보유 포지션 평가 캐시 재사용 시 가격·고점 대비 낙폭·분할익절 단계·호가/거래량 변화를 검증한다."""
+    if not isinstance(cached, dict):
+        return False
+    if not _cache_snapshot_matches(cached.get("market_snapshot"), market_snapshot):
+        return False
+    try:
+        cached_price = float(cached.get("price", 0.0) or 0.0)
+        curr_price = float(current_price)
+        if not (math.isfinite(cached_price) and math.isfinite(curr_price) and cached_price > 0 and curr_price > 0):
+            return False
+        if abs(curr_price / cached_price - 1.0) >= max_price_change_ratio:
+            return False
+    except (TypeError, ValueError):
+        return False
+    try:
+        cached_dd = cached.get("dd_from_peak_pct")
+        if cached_dd is None:
+            return False
+        cached_dd_f = float(cached_dd)
+        if not (math.isfinite(cached_dd_f) and math.isfinite(dd_from_peak_pct)):
+            return False
+        # 고점 대비 낙폭이 1.5%p 이상 악화되면 급락 징후로 즉시 재평가한다.
+        if dd_from_peak_pct <= (cached_dd_f - max_drawdown_worsen_pct):
+            return False
+    except (TypeError, ValueError):
+        return False
+    cached_stage = cached.get("partial_tp_stage")
+    if cached_stage is not None and int(cached_stage) != int(partial_tp_stage or 0):
+        return False
+    return True
+
+
+def _resolve_overheat_limits(candidate_type: str, btc_regime: str) -> dict[str, float]:
+    """StrategyPolicy 단일 원천에서 AI 프롬프트와 사후 가드레일이 공유할 과열 임계값을 산출한다."""
+    cand = str(candidate_type or "CONFIRMED").strip().upper()
+    regime = str(btc_regime or "NORMAL").strip().upper()
+    if cand == "MOMENTUM_BREAKOUT":
+        return {
+            "rsi_max": float(StrategyPolicy.MOMENTUM_BREAKOUT_RSI_MAX),
+            "pct_b_max": 0.95,
+            "disp_max": 108.0,
+        }
+    if cand == "NEW_LISTING":
+        return {
+            "rsi_max": float(StrategyPolicy.NEW_LISTING_RSI_MAX),
+            "pct_b_max": 0.95,
+            "disp_max": 108.0,
+        }
+    if cand == "SWING":
+        return {
+            "rsi_max": float(StrategyPolicy.SWING_MAX_RSI),
+            "pct_b_max": float(StrategyPolicy.SWING_MAX_PCT_B),
+            "disp_max": 103.5 if regime == "RISK_OFF" else 105.0,
+        }
+    return {
+        "rsi_max": float(StrategyPolicy.RSI_MAX_RISK_OFF if regime == "RISK_OFF" else StrategyPolicy.RSI_MAX_NORMAL),
+        "pct_b_max": float(StrategyPolicy.PCT_B_MAX_RISK_OFF if regime == "RISK_OFF" else StrategyPolicy.PCT_B_MAX),
+        "disp_max": 103.5 if regime == "RISK_OFF" else 105.0,
+    }
+
+
+def _safe_finite_float(value: Any, default: float = 0.0) -> float:
+    """bool·NaN·Infinity를 차단하고 유한한 float만 반환한다."""
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _negative_cache_ttl_sec() -> float:
+    """API 실패 음수 캐시 TTL(초) — 기본 60초, 10~300초 범위로 클램핑한다."""
+    try:
+        raw = float(os.getenv("GEMINI_NEGATIVE_CACHE_SEC", "60"))
+    except (TypeError, ValueError):
+        raw = 60.0
+    return max(10.0, min(300.0, raw if math.isfinite(raw) else 60.0))
+
 from ai_provider import AIProvider, AIProviderTelemetry, BaseGeminiProvider, GeminiProvider
 from gemini_telemetry import GeminiTelemetry
 from strategy_engine import (
@@ -1194,13 +1285,15 @@ class GeminiAnalyzer:
             f"{normalized_candidate_type}:{normalized_policy_mode}:{normalized_momentum_phase}"
         )
         market_snapshot = _cache_market_snapshot(candles, orderbook)
+        negative_cache_ttl = _negative_cache_ttl_sec()
         if hasattr(self, "_analysis_cache") and cache_key in self._analysis_cache:
             cached_entry = self._analysis_cache[cache_key]
-            # 실패 HOLD는 재시도 폭주를 막되 신규 매수는 계속 차단한다.
-            if cached_entry.get("failure") and time.time() - float(cached_entry.get("cached_at", 0)) < 300:
-                self._record_cache_hit(market)
-                return dict(cached_entry["result"])
-            if (str(cached_entry.get("result", {}).get("action", "HOLD")).upper() == "HOLD"
+            # 실패 HOLD는 정상 캐시와 분리해 짧은 음수 캐시(기본 60초)로만 재시도 폭주를 막는다.
+            if cached_entry.get("failure"):
+                if (time.time() - float(cached_entry.get("cached_at", 0))) < negative_cache_ttl:
+                    self._record_cache_hit(market)
+                    return dict(cached_entry["result"])
+            elif (str(cached_entry.get("result", {}).get("action", "HOLD")).upper() == "HOLD"
                 and (time.time() - float(cached_entry.get("cached_at", 0))) < min(300.0, max(60.0, float(os.getenv("GEMINI_ENTRY_CACHE_SEC", "600"))))
                 and _cache_snapshot_matches(cached_entry.get("market_snapshot"), market_snapshot)
                 and float(cached_entry.get("price", 0) or 0) > 0
@@ -1215,9 +1308,10 @@ class GeminiAnalyzer:
             # 5분(300초) 매매 사이클 경계에서 1~5초 차이로 매번 만료되지 않도록 기본 TTL을 600초(10분)로 설정한다.
             entry_cache_ttl = max(60.0, float(os.getenv("GEMINI_ENTRY_CACHE_SEC", "600")))
             cached_action = str(cached_entry.get("result", {}).get("action", "HOLD")).upper()
-            # 이전 BUY 판단은 다음 확정봉에서 항상 다시 검증한다. 안정적인 HOLD만 장기 재사용한다.
+            # 이전 BUY 판단과 실패 음수 캐시는 장기 stable 캐시에서 재사용하지 않는다.
             if (
-                cached_action == "HOLD"
+                not cached_entry.get("failure")
+                and cached_action == "HOLD"
                 and _cache_snapshot_matches(cached_entry.get("market_snapshot"), market_snapshot)
                 and (time.time() - float(cached_entry.get("cached_at", 0))) < entry_cache_ttl
                 and price_change < 0.005
@@ -1313,6 +1407,12 @@ class GeminiAnalyzer:
                 vwap_info=vwap_info, macd_acc=macd_acc,
                 btc_regime=btc_regime, is_night=night_active, candidate_type=normalized_candidate_type,
             )
+
+        # StrategyPolicy 단일 원천에서 프롬프트와 사후 과열 가드레일 임계값을 동일하게 산출한다.
+        overheat_limits = _resolve_overheat_limits(normalized_candidate_type, regime_upper)
+        rsi_overheat_limit = overheat_limits["rsi_max"]
+        pct_b_overheat_limit = overheat_limits["pct_b_max"]
+        disp_overheat_limit = overheat_limits["disp_max"]
 
         # 6. 현재 StrategyPolicy를 AI 요청에도 그대로 주입해 정책 불일치를 방지한다.
         if normalized_candidate_type == "SWING":
@@ -1525,12 +1625,12 @@ Python 정량 엔진이 산출한 기준선(동적 손절·R-배수 목표·리�
 1. [MTF 1H 추세] 1시간봉 대세 하락장이 아니거나, 1시간봉이 약세/조정이더라도 5분봉 지지선 안착 및 기술적 반등 시그널이 확보될 것 (단, 약세장 RISK_OFF 시 1H EMA20 대비 -2.0% 초과 이탈한 극심한 역추세는 배제).
 2. [VWAP 기관 수급] 현재가가 VWAP 상단에 안착 지지 또는 돌파할 것.
 3. [MACD 가속도] 히스토그램 기울기가 양의 방향으로 가속 확장 중이거나, 음의 모멘텀이 둔화되어 반등 전환 조짐일 것 (단, 약세장 RISK_OFF 시 히스토그램 기울기(Slope) > 0 양수(POSITIVE) 필수, NEUTRAL/NEGATIVE는 매수 승인 절대 금지).
-4. [RSI 골든존] 5분봉 RSI가 35 ~ 75 사이일 것 (모멘텀 돌파는 최대 82 이하 허용).
-5. [볼린저 밴드 & 이격] MA20 이격도 97.0%~105.0%(모멘텀 돌파 최대 108.0%) 및 %B <= 0.85 (약세장 RISK_OFF 시 %B <= 0.80).
+4. [RSI 골든존] 5분봉 RSI가 35 ~ {rsi_overheat_limit:.0f} 사이일 것 (현재 경로/레짐 상한 {rsi_overheat_limit:.1f}).
+5. [볼린저 밴드 & 이격] MA20 이격도 97.0%~{disp_overheat_limit:.1f}% 및 %B <= {pct_b_overheat_limit:.2f} (StrategyPolicy 동일 기준).
 6. [수급 & 호가창] 호가 갭 <= 0.50%, 호가 잔량비 >= 0.95 (약세장 RISK_OFF 시 >= 1.00), 비메이저 알트 변동성 ATR% >= 0.25%, 체결강도 75% 이상 또는 고래 유입.
 7. [기대 손익비 & 수수료 완충] (목표가 - 진입가) >= 1.3 * (진입가 - 손절가) 수학적 보장. 특히 단가 10원 미만 초저가 코인은 수수료·슬리피지 방어를 위해 최소 +0.55% 이상의 완충 마진을 확보할 것.
 
-※ [상투 추격 방지] 이미 최근 캔들이 급등하여 볼린저 밴드 상단 이탈(%B >= 0.85) 및 윗꼬리(50% 이상)가 길게 달린 상투 추격(Chasing the Top)은 주의(HOLD)하되, 5분봉 VWAP/MA20 지지 또는 거래량이 실린 강력한 추세 돌파/반등 파동은 손익비 1:1.3 이상 확보 시 적극적으로 BUY를 승인하세요.
+※ [상투 추격 방지] 이미 최근 캔들이 급등하여 볼린저 밴드 상단 이탈(%B > {pct_b_overheat_limit:.2f}) 및 윗꼬리(50% 이상)가 길게 달린 상투 추격(Chasing the Top)은 주의(HOLD)하되, 5분봉 VWAP/MA20 지지 또는 거래량이 실린 강력한 추세 돌파/반등 파동은 손익비 1:1.3 이상 확보 시 적극적으로 BUY를 승인하세요.
 
 ### [5. 목표가/손절가 수학적 유효성 규칙]
 - BUY 시: 반드시 '손절가 < 진입가 <= 현재가 < 목표가' 관계를 만족해야 하며, 진입가(ENTRY_PRICE)는 시장가 추격을 지양하고 현재가 이하의 5분봉 VWAP, MA20, 또는 전저점 지지선 부근의 **저점 눌림목 지정가**로 산출하여 안전마진과 손익비 1:1.5 이상을 유지하세요. 매수 주문은 계획 진입가 상한(스윙/고확신 및 스프레드 0.50% 이내일 때만 제한적 추격 버퍼 허용)을 초과하여 추격하지 않으며 미체결될 수 있습니다.
@@ -1561,29 +1661,21 @@ Python 정량 엔진이 산출한 기준선(동적 손절·R-배수 목표·리�
             model = provider_result.model
             status = str(parsed.get("STATUS", "ACTIVE")).upper()
             action = str(parsed.get("ACTION", "HOLD")).upper()
-            entry_p = float(parsed.get("ENTRY_PRICE", current_price))
-            target_p = float(parsed.get("TARGET_PRICE", 0.0))
-            stop_l = float(parsed.get("STOP_LOSS", 0.0))
-            alloc_p = float(parsed.get("ALLOC_PCT", 0.3))
+            entry_p = _safe_finite_float(parsed.get("ENTRY_PRICE"), current_price)
+            target_p = _safe_finite_float(parsed.get("TARGET_PRICE"), 0.0)
+            stop_l = _safe_finite_float(parsed.get("STOP_LOSS"), 0.0)
+            alloc_p = _safe_finite_float(parsed.get("ALLOC_PCT"), 0.3)
             reason_t = str(parsed.get("REASON", "AI 퀀트 분석"))
             entry_p = entry_p if entry_p > 0 else current_price
             target_p = target_p if target_p > 0 else dynamic_tp
             stop_l = stop_l if stop_l > 0 else dynamic_sl
             if action == "BUY":
-                # Provider와 무관한 과열 하드 가드는 AI BUY보다 항상 우선한다.
+                # Provider와 무관한 과열 하드 가드는 프롬프트와 동일한 StrategyPolicy 임계값을 사용한다.
                 overheat_reasons = []
-                if normalized_candidate_type == "MOMENTUM_BREAKOUT":
-                    rsi_overheat_limit = StrategyPolicy.MOMENTUM_BREAKOUT_RSI_MAX
-                elif normalized_candidate_type == "NEW_LISTING":
-                    rsi_overheat_limit = StrategyPolicy.NEW_LISTING_RSI_MAX
-                else:
-                    rsi_overheat_limit = 72.0
                 if rsi_val > rsi_overheat_limit:
                     overheat_reasons.append(f"RSI과열({rsi_val:.1f}>{rsi_overheat_limit:.1f})")
-                pct_b_overheat_limit = 0.85 if btc_regime == "RISK_OFF" else 0.88
                 if float(bb.get("pct_b", 0.5)) > pct_b_overheat_limit:
                     overheat_reasons.append(f"볼린저상단이탈(%B {float(bb.get('pct_b', 0.5)):.2f}>{pct_b_overheat_limit:.2f})")
-                disp_overheat_limit = 103.5 if btc_regime == "RISK_OFF" else 104.5
                 if disparity_ma20 > disp_overheat_limit:
                     overheat_reasons.append(f"MA20이격과열({disparity_ma20:.1f}%>{disp_overheat_limit:.1f}%)")
                 tp_pct = float(trade_strength.get("trade_power_pct", 100.0))
@@ -1630,11 +1722,14 @@ Python 정량 엔진이 산출한 기준선(동적 손절·R-배수 목표·리�
                 "status": "PAUSE", "action": "HOLD", "entry_price": current_price, "target_price": dynamic_tp,
                 "stop_loss": dynamic_sl, "alloc_pct": 0.0, "reason": f"{self.provider_label} 실패({last_error}) 신규 BUY 차단", "alpha_score": 0,
             }
-            # [네거티브 캐싱] 실패한 응답도 300초(5분) 동안 캐시하여 다음 사이클에서 동일 종목 무한 재호출 폭풍 차단
+            # [네거티브 캐싱] 실패 응답은 정상 장기 캐시(stable_cache_key)와 분리해 cache_key에만 짧은 TTL(기본 60초)로 저장한다.
             if hasattr(self, "_analysis_cache") and cache_key:
-                self._analysis_cache[cache_key] = {"cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": fail_res, "failure": True}
-                self._analysis_cache[stable_cache_key] = {
-                    "cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": fail_res,
+                self._analysis_cache[cache_key] = {
+                    "cached_at": time.time(),
+                    "price": current_price,
+                    "market_snapshot": market_snapshot,
+                    "result": fail_res,
+                    "failure": True,
                 }
             return fail_res
 
@@ -1731,19 +1826,40 @@ Python 정량 엔진이 산출한 기준선(동적 손절·R-배수 목표·리�
         if not self.api_key and groq_provider is None:
             return fallback_res
 
-        # 로컬 손절·트레일링은 AI와 독립적으로 즉시 실행된다. AI는 보조 판단이므로
-        # 보유 포지션도 15분 캐시를 사용하고, 손익 구간 전환 때만 별도 재평가한다.
+        # 로컬 손절·트레일링은 AI와 독립적으로 즉시 실행된다. AI 보유 평가 캐시는
+        # 가격(1.5%), 고점 대비 낙폭(1.5%p 악화), 호가/거래량 스냅샷, 분할익절 단계 변화 시 즉시 무효화한다.
         pnl_pct = ((current_price - avg_buy_price) / avg_buy_price) * 100.0 if avg_buy_price > 0 else 0.0
+        eff_peak = max(float(peak_price or 0.0), current_price, avg_buy_price)
+        dd_from_peak_pct = ((current_price - eff_peak) / eff_peak * 100.0) if eff_peak > 0 else 0.0
+        market_snapshot = _cache_market_snapshot(candles, orderbook)
         pnl_band = "LOSS_ALERT" if pnl_pct <= -2.0 else ("PROFIT_PROTECT" if pnl_pct >= 2.0 else "NORMAL")
         adaptive_ttl = 300.0 if pnl_band == "LOSS_ALERT" else max(300.0, float(os.getenv("GEMINI_HOLDING_CACHE_SEC", "900")))
+        negative_cache_ttl = _negative_cache_ttl_sec()
 
-        # 거래소와 손익 구간을 키에 포함해 거래소 혼합을 막고 임계값 통과 시에만 즉시 재평가한다.
+        # 거래소와 손익 구간을 키에 포함해 거래소 혼합을 막고 급락·스냅샷 변화 시 즉시 재평가한다.
         cache_key = f"HOLDING:{exchange_scope}:{market}:{pnl_band}"
         legacy_key = f"HOLDING:{market}"
         lookup_key = cache_key if (hasattr(self, "_holding_eval_cache") and cache_key in self._holding_eval_cache) else legacy_key
         if hasattr(self, "_holding_eval_cache") and lookup_key in self._holding_eval_cache:
             cached = self._holding_eval_cache[lookup_key]
-            if (time.time() - float(cached.get("cached_at", 0))) < adaptive_ttl:
+            cached_age = time.time() - float(cached.get("cached_at", 0))
+            if cached.get("failure"):
+                if cached_age < negative_cache_ttl and _holding_eval_cache_matches(
+                    cached,
+                    current_price=current_price,
+                    dd_from_peak_pct=dd_from_peak_pct,
+                    partial_tp_stage=partial_tp_stage,
+                    market_snapshot=market_snapshot,
+                ):
+                    self._record_cache_hit(market)
+                    return dict(cached["result"])
+            elif cached_age < adaptive_ttl and _holding_eval_cache_matches(
+                cached,
+                current_price=current_price,
+                dd_from_peak_pct=dd_from_peak_pct,
+                partial_tp_stage=partial_tp_stage,
+                market_snapshot=market_snapshot,
+            ):
                 self._record_cache_hit(market)
                 return dict(cached["result"])
 
@@ -1772,13 +1888,13 @@ Python 정량 엔진이 산출한 기준선(동적 손절·R-배수 목표·리�
 
 1. "EMERGENCY_EXIT": 거래량 실린 윗꼬리 장대음봉, 대량 매도벽 출회, VWAP 이탈, 직전 저점 붕괴 등 돌이킬 수 없는 세력 덤핑/급락 징후 시 기계적 손절 전에 "즉시 시장가 전량 탈출" (※ 주의: 진입 초기 10분 이내의 단순 호가 흔들림, 손실률 -0.8% 이내의 미세 조정, 지지선 유지 상태에서는 절대 남발하지 말고 HOLD 선택)
 2. "RUNNER_HOLD": 거래량 급증 장대양봉 돌파, 신고가 랠리 강력 지속 시 "기계적 소액 익절을 보류하고 목표가를 상향하여 추세 최대 향유"
-3. "TIGHTEN_STOP": 현재 손익률이 최소 +2.0% 이상 확보된 안정적 수익권에서만 선택 가능하며, 수익 보전을 위해 손절가를 평단가 이상(안전 마진 확보)으로 상향 (※ 주의: 손익률 +2.0% 미만의 보합/미세수익 구간에서는 호가 노이즈 조기 털림 방지를 위해 절대 TIGHTEN_STOP을 선택하지 말고 HOLD 유지)
+3. "TIGHTEN_STOP": 현재 손익률이 최소 +{StrategyPolicy.BREAKEVEN_MIN_PROFIT_PCT * 100:.1f}% 이상 확보된 안정적 수익권에서만 선택 가능하며, 수익 보전을 위해 손절가를 평단가 이상(안전 마진 확보)으로 상향 (※ 주의: 손익률 +{StrategyPolicy.BREAKEVEN_MIN_PROFIT_PCT * 100:.1f}% 미만의 보합/미세수익 구간에서는 호가 노이즈 조기 털림 방지를 위해 절대 TIGHTEN_STOP을 선택하지 말고 HOLD 유지)
 4. "HOLD": 정상적인 추세 유지/건강한 숨고르기 상태
 
 ### [판단 가이드라인]
 - 손익률이 -0.8% 이내이거나 보유 시간이 짧은 경우, 단순 체결강도 저하나 일시적 매도벽만으로 EMERGENCY_EXIT을 선택하지 마십시오. 이는 정상적인 시장 노이즈일 수 있습니다.
 - 진짜 덤핑(장대음봉 + 거래량 급증 + 지지선 이탈)이 명백한 경우에만 높은 확신(CONFIDENCE 80 이상)으로 EMERGENCY_EXIT을 결정하십시오.
-- TIGHTEN_STOP은 반드시 현재 손익률이 +2.0% 이상일 때만 선택하십시오. +0.1%~+1.5% 수준의 미미한 수익 상태에서 조급하게 손절선을 평단가로 바짝 붙이면 정상적인 호가 흔들림에 털려 추세를 놓치게 되므로, 이 구간의 건강한 숨고르기는 반드시 HOLD로 대응하십시오.
+- TIGHTEN_STOP은 반드시 현재 손익률이 +{StrategyPolicy.BREAKEVEN_MIN_PROFIT_PCT * 100:.1f}% 이상일 때만 선택하십시오. 미미한 수익 상태에서 조급하게 손절선을 평단가로 바짝 붙이면 정상적인 호가 흔들림에 털려 추세를 놓치게 되므로, 이 구간의 건강한 숨고르기는 반드시 HOLD로 대응하십시오.
 - RUNNER_HOLD와 TIGHTEN_STOP에는 같은 손절 보호 기준이 적용됩니다. 현재 수익률이 +{StrategyPolicy.BREAKEVEN_MIN_PROFIT_PCT * 100:.1f}% 이상이고, 평단가 대비 +{StrategyPolicy.BREAKEVEN_STOP_PCT * 100:.1f}%와 현재가 대비 최소 {StrategyPolicy.MIN_TRAILING_GAP_PCT * 100:.1f}%의 여유를 동시에 충족할 수 있을 때만 제안하십시오. 그 외에는 HOLD를 선택하십시오.
 
 ### [현재 포지션 상태]
@@ -1862,9 +1978,9 @@ Python 정량 엔진이 산출한 기준선(동적 손절·R-배수 목표·리�
                 if act not in ("HOLD", "EMERGENCY_EXIT", "RUNNER_HOLD", "TIGHTEN_STOP"):
                     act = "HOLD"
 
-                adj_tp = float(parsed.get("ADJUSTED_TARGET_PRICE") or 0.0)
-                adj_sl = float(parsed.get("ADJUSTED_STOP_LOSS") or 0.0)
-                conf = int(parsed.get("CONFIDENCE") or 70)
+                adj_tp = _safe_finite_float(parsed.get("ADJUSTED_TARGET_PRICE"), 0.0)
+                adj_sl = _safe_finite_float(parsed.get("ADJUSTED_STOP_LOSS"), 0.0)
+                conf = int(_safe_finite_float(parsed.get("CONFIDENCE"), 70.0))
                 reason_txt = str(parsed.get("REASON", "AI 보유 포지션 평가 완료"))
 
                 res = {
@@ -1875,15 +1991,30 @@ Python 정량 엔진이 산출한 기준선(동적 손절·R-배수 목표·리�
                     "confidence": conf,
                 }
                 if hasattr(self, "_holding_eval_cache") and cache_key:
-                    # 보유 평가 캐시 저장 시 현재 캔들·호가 스냅샷을 함께 기록해 NameError를 방지한다.
-                    market_snapshot = _cache_market_snapshot(candles, orderbook)
-                    self._holding_eval_cache[cache_key] = {"cached_at": time.time(), "price": current_price, "market_snapshot": market_snapshot, "result": res}
+                    self._holding_eval_cache[cache_key] = {
+                        "cached_at": time.time(),
+                        "price": current_price,
+                        "peak_price": eff_peak,
+                        "dd_from_peak_pct": dd_from_peak_pct,
+                        "partial_tp_stage": int(partial_tp_stage or 0),
+                        "market_snapshot": market_snapshot,
+                        "result": res,
+                    }
                 logger.info(f"🤖 [{market}] AI 포지션 진단 ({used_provider_label}): {act} ({reason_txt}) | 현재 손익: {pnl_pct:+.2f}%")
                 return res
         except Exception as e:
             logger.warning(f"[{market}] evaluate_holding_position 예외: {e}")
             if hasattr(self, "_holding_eval_cache") and cache_key:
-                self._holding_eval_cache[cache_key] = {"cached_at": time.time(), "result": fallback_res}
+                self._holding_eval_cache[cache_key] = {
+                    "cached_at": time.time(),
+                    "price": current_price,
+                    "peak_price": eff_peak,
+                    "dd_from_peak_pct": dd_from_peak_pct,
+                    "partial_tp_stage": int(partial_tp_stage or 0),
+                    "market_snapshot": market_snapshot,
+                    "failure": True,
+                    "result": fallback_res,
+                }
 
         return fallback_res
 

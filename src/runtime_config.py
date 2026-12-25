@@ -653,79 +653,105 @@ class CommonConfigManager:
         import io
         import tempfile
         import time
+        from contextlib import contextmanager
 
         from dotenv.main import parse_stream, with_warn_for_invalid_lines
 
-        if not os.path.exists(self.env_path):
-            with open(self.env_path, "w", encoding=encoding) as f:
-                for k, v in updates.items():
-                    f.write(f"{k}={v}\n")
-            return
+        @contextmanager
+        def _env_file_lock(lock_path: str):
+            os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
+            with open(lock_path, "a+b") as lock_file:
+                if os.name == "nt":
+                    import msvcrt
+                    if lock_file.tell() == 0:
+                        lock_file.write(b"0")
+                        lock_file.flush()
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                    try:
+                        yield
+                    finally:
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                    try:
+                        yield
+                    finally:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
-        with open(self.env_path, "r", encoding=encoding) as f:
-            source_content = f.read()
+        with _env_file_lock(f"{self.env_path}.lock"):
+            if not os.path.exists(self.env_path):
+                with open(self.env_path, "w", encoding=encoding) as f:
+                    for k, v in updates.items():
+                        f.write(f"{k}={v}\n")
+                return
 
-        source_stream = io.StringIO(source_content)
-        output_lines: list[str] = []
-        seen_keys: set[str] = set()
+            with open(self.env_path, "r", encoding=encoding) as f:
+                source_content = f.read()
 
-        for mapping in with_warn_for_invalid_lines(parse_stream(source_stream)):
-            if mapping.key is not None and mapping.key in updates:
-                output_lines.append(f"{mapping.key}={updates[mapping.key]}\n")
-                seen_keys.add(mapping.key)
-            else:
-                output_lines.append(mapping.original.string)
+            source_stream = io.StringIO(source_content)
+            output_lines: list[str] = []
+            seen_keys: set[str] = set()
 
-        # 기존 파일에 없던 새로운 설정 키가 있으면 파일 끝에 추가
-        unseen_keys = [k for k in updates if k not in seen_keys]
-        if unseen_keys:
-            if output_lines and not output_lines[-1].endswith("\n"):
-                output_lines.append("\n")
-            for k in unseen_keys:
-                output_lines.append(f"{k}={updates[k]}\n")
+            for mapping in with_warn_for_invalid_lines(parse_stream(source_stream)):
+                if mapping.key is not None and mapping.key in updates:
+                    output_lines.append(f"{mapping.key}={updates[mapping.key]}\n")
+                    seen_keys.add(mapping.key)
+                else:
+                    output_lines.append(mapping.original.string)
 
-        final_content = "".join(output_lines)
+            # 기존 파일에 없던 새로운 설정 키가 있으면 파일 끝에 추가
+            unseen_keys = [k for k in updates if k not in seen_keys]
+            if unseen_keys:
+                if output_lines and not output_lines[-1].endswith("\n"):
+                    output_lines.append("\n")
+                for k in unseen_keys:
+                    output_lines.append(f"{k}={updates[k]}\n")
 
-        env_dir = os.path.dirname(os.path.abspath(self.env_path))
-        temp_file = tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding=encoding,
-            delete=False,
-            prefix=".tmp_",
-            dir=env_dir,
-        )
-        temp_path = temp_file.name
-        try:
-            temp_file.write(final_content)
-            temp_file.flush()
-            temp_file.close()
+            final_content = "".join(output_lines)
 
-            # Windows의 일시적 파일 핸들 잠금(백신/인덱서/타 프로세스)에 대비한 재시도 로직
-            replaced = False
-            last_err: Exception | None = None
-            for attempt in range(5):
-                try:
-                    os.replace(temp_path, self.env_path)
-                    replaced = True
-                    break
-                except (PermissionError, OSError) as e:
-                    last_err = e
-                    time.sleep(0.05 * (attempt + 1))
+            env_dir = os.path.dirname(os.path.abspath(self.env_path))
+            temp_file = tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding=encoding,
+                delete=False,
+                prefix=".tmp_",
+                dir=env_dir,
+            )
+            temp_path = temp_file.name
+            try:
+                temp_file.write(final_content)
+                temp_file.flush()
+                temp_file.close()
 
-            if not replaced:
-                # fallback: 원본 파일 직접 열어 덮어쓰기
-                try:
-                    with open(self.env_path, "w", encoding=encoding) as f:
-                        f.write(final_content)
-                    replaced = True
-                except Exception as e:
-                    raise last_err or e
-        finally:
-            if os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except Exception:
-                    pass
+                # Windows의 일시적 파일 핸들 잠금(백신/인덱서/타 프로세스)에 대비한 재시도 로직
+                replaced = False
+                last_err: Exception | None = None
+                for attempt in range(5):
+                    try:
+                        os.replace(temp_path, self.env_path)
+                        replaced = True
+                        break
+                    except (PermissionError, OSError) as e:
+                        last_err = e
+                        time.sleep(0.05 * (attempt + 1))
+
+                if not replaced:
+                    # fallback: 원본 파일 직접 열어 덮어쓰기
+                    try:
+                        with open(self.env_path, "w", encoding=encoding) as f:
+                            f.write(final_content)
+                        replaced = True
+                    except Exception as e:
+                        raise last_err or e
+            finally:
+                if os.path.exists(temp_path):
+                    try:
+                        os.remove(temp_path)
+                    except Exception:
+                        pass
 
     def _parse_env_value(self, field_def: ConfigFieldDef, raw_val: str | None) -> Any:
         """환경 변수 원본 문자열을 타입에 맞게 안전 변환"""
@@ -947,5 +973,86 @@ class ConfigPresetStore:
                 return []
         entries.reverse()
         return entries[: max(1, int(limit or 50))]
+
+
+def _runtime_override_path(exchange: str = "upbit", data_dir: str | None = None) -> str:
+    """거래소별 핫 리로드 오버라이드 영속 파일 경로를 반환한다."""
+    scope = str(exchange or "upbit").strip().lower() or "upbit"
+    if data_dir:
+        base_dir = data_dir
+    else:
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        base_dir = os.path.join(project_root, "data", scope)
+    return os.path.join(base_dir, "runtime_config_overrides.json")
+
+
+def save_runtime_overrides(
+    exchange: str,
+    updates: dict[str, Any],
+    *,
+    data_dir: str | None = None,
+) -> dict[str, Any]:
+    """대시보드 핫 리로드 설정을 크로스 프로세스 락과 원자적 교체로 영속 저장한다."""
+    from state_store import write_json_atomically
+
+    path = _runtime_override_path(exchange, data_dir=data_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    lock_path = f"{path}.lock"
+    filtered = {
+        k: v for k, v in updates.items()
+        if k in COMMON_CONFIG_SCHEMA
+    }
+    if not filtered:
+        return {}
+    with open(lock_path, "a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+            if lock_file.tell() == 0:
+                lock_file.write(b"0")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            existing = load_runtime_overrides(exchange, data_dir=data_dir)
+            existing.update(filtered)
+            write_json_atomically(path, existing)
+            return existing
+        finally:
+            if os.name == "nt":
+                import msvcrt
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def load_runtime_overrides(exchange: str, *, data_dir: str | None = None) -> dict[str, Any]:
+    """저장된 핫 리로드 설정 오버라이드를 읽기 전용으로 반환한다."""
+    path = _runtime_override_path(exchange, data_dir=data_dir)
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        if not isinstance(payload, dict):
+            return {}
+        return {k: v for k, v in payload.items() if k in COMMON_CONFIG_SCHEMA}
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return {}
+
+
+def apply_runtime_overrides_to_environ(exchange: str, *, data_dir: str | None = None) -> dict[str, Any]:
+    """저장된 핫 리로드 오버라이드를 .env 재로드 이후 os.environ에 재적용해 유지한다."""
+    overrides = load_runtime_overrides(exchange, data_dir=data_dir)
+    for key, val in overrides.items():
+        if isinstance(val, bool):
+            os.environ[key] = "true" if val else "false"
+        else:
+            os.environ[key] = str(val)
+    return overrides
 
 

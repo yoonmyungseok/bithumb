@@ -221,6 +221,11 @@ def test_holding_eval_loss_alert_300s_ttl():
 
     analyzer = GeminiAnalyzer(api_key="test-key", provider=mock_provider)
     sample_candles = [{"opening_price": 1000.0, "high_price": 1010.0, "low_price": 950.0, "trade_price": 970.0, "candle_acc_trade_volume": 10.0}]
+    sample_orderbook = {
+        "total_bid_size": 100.0,
+        "total_ask_size": 120.0,
+        "orderbook_units": [{"bid_price": 969.0, "ask_price": 971.0}],
+    }
 
     # 평단가 1,000원, 현재가 970원 = -3.0% (LOSS_ALERT)
     res1 = analyzer.evaluate_holding_position(
@@ -228,16 +233,18 @@ def test_holding_eval_loss_alert_300s_ttl():
         current_price=970.0,
         avg_buy_price=1000.0,
         candles=sample_candles,
+        orderbook=sample_orderbook,
     )
     assert res1["action"] == "HOLD"
     assert mock_provider.complete_json.call_count == 1
 
-    # 10초 후 재호출 (300초 미만이므로 캐시 적중)
+    # 10초 후 재호출 (동일 가격·낙폭·호가 스냅샷이고 300초 미만이므로 캐시 적중)
     res2 = analyzer.evaluate_holding_position(
         market="KRW-TEST",
         current_price=970.0,
         avg_buy_price=1000.0,
         candles=sample_candles,
+        orderbook=sample_orderbook,
     )
     assert res2["action"] == "HOLD"
     assert mock_provider.complete_json.call_count == 1

@@ -627,7 +627,7 @@ class TradingCycleEngine:
         return False, "QUIET_MIDDLE_ZONE"
 
     def _load_cycle_environment(self) -> None:
-        """공통 .env 로드 후 거래소 전용 env_file로 오버라이드하여 계층적으로 환경을 갱신한다."""
+        """공통 .env 로드 후 거래소 전용 env_file로 오버라이드하고 핫 리로드 설정을 재적용한다."""
         common_env = self.config.common_env_file
         if common_env and os.path.exists(common_env):
             load_dotenv(common_env, override=True)
@@ -636,6 +636,12 @@ class TradingCycleEngine:
             load_dotenv(env_file, override=True)
         elif not (common_env and os.path.exists(common_env)):
             load_dotenv(override=True)
+        try:
+            from runtime_config import apply_runtime_overrides_to_environ
+            exchange_key = str(getattr(self.profile, "exchange_key", "upbit") or "upbit").strip().lower()
+            apply_runtime_overrides_to_environ(exchange_key)
+        except Exception as exc:
+            self.context.logger.debug("핫 리로드 오버라이드 재적용 실패(무시): %s", exc)
 
     def run_cycle_prefix(self, timings: dict[str, float] | None = None) -> CyclePrefixResult:
         """환경 로드 -> REST 대사 -> 포트폴리오 -> BTC 레짐 -> 스크리닝 -> WS -> audit."""

@@ -999,6 +999,16 @@ class BotController:
             if guard_updates:
                 self.risk_guard.update_limits(**guard_updates)
 
+        # 4. 5분 사이클 .env 재로드에 덮어써지지 않도록 핫 리로드 오버라이드를 영속 저장
+        try:
+            from runtime_config import save_runtime_overrides
+            exchange_key = (getattr(self.order_journal, "exchange_scope", "") or "upbit").lower()
+            if "업비트" in self.exchange_name:
+                exchange_key = "upbit"
+            save_runtime_overrides(exchange_key, normalized_updates)
+        except Exception as ov_exc:
+            logger.debug(f"핫 리로드 오버라이드 영속 저장 실패(무시): {ov_exc}")
+
         logger.info(f"⚙️ [{self.exchange_name}] 런타임 설정 동적 갱신 완료: {list(normalized_updates.keys())}")
         return {
             "success": True,

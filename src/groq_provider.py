@@ -573,33 +573,17 @@ class GroqProvider:
 
     @staticmethod
     def _validate_schema(data: Any, schema: dict[str, Any]) -> bool:
-        """필수 키, 타입 및 enum 제약을 로컬에서 검증한다."""
+        """ai_provider 공통 재귀 스키마 검증기(bool/NaN/Infinity 차단)를 재사용한다."""
         if not isinstance(data, dict):
             return False
         for field in schema.get("required", []):
             if field not in data or data[field] is None:
                 return False
-        properties = schema.get("properties")
-        if isinstance(properties, dict):
-            for key, spec in properties.items():
-                if key not in data or not isinstance(spec, dict):
-                    continue
-                val = data[key]
-                expected_type = spec.get("type")
-                if expected_type == "string" and not isinstance(val, str):
-                    return False
-                if expected_type == "number" and not isinstance(val, (int, float)):
-                    return False
-                if expected_type == "integer" and (not isinstance(val, int) or isinstance(val, bool)):
-                    return False
-                if expected_type == "boolean" and not isinstance(val, bool):
-                    return False
-                if expected_type == "array" and not isinstance(val, list):
-                    return False
-                enum_vals = spec.get("enum")
-                if isinstance(enum_vals, list) and val not in enum_vals:
-                    return False
-        return True
+        try:
+            from ai_provider import _validate_schema as shared_validate_schema
+        except ImportError:
+            from src.ai_provider import _validate_schema as shared_validate_schema
+        return shared_validate_schema(data, schema)
 
     @staticmethod
     def _extract_usage_tokens(data: Any) -> tuple[int, int, int]:
@@ -832,8 +816,11 @@ class GroqProvider:
 
                     raw_content = choices[0].get("message", {}).get("content", "")
                     try:
-                        parsed_json = json.loads(raw_content)
-                    except json.JSONDecodeError:
+                        from ai_provider import _parse_json_text as shared_parse_json_text
+                    except ImportError:
+                        from src.ai_provider import _parse_json_text as shared_parse_json_text
+                    parsed_json = shared_parse_json_text(raw_content)
+                    if parsed_json is None:
                         last_error_kind = "JSON_PARSE_ERROR"
                         self.failed_calls += 1
                         self._record_telemetry(

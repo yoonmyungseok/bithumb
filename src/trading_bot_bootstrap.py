@@ -231,91 +231,103 @@ class TradingBotBootstrap:
             "cron",
             hour=9,
             minute=0,
+            second=15,
             id=self.profile.scheduler_morning_job_id,
             max_instances=1,
             coalesce=True,
             misfire_grace_time=600,
         )
-        # 24시간 수동 종목 분석 보고서 스케줄러 (매일 오전 09:00 실행 및 1시간 후 재시도 지원)
-        run_24h_report_fn = getattr(self.ctx, "run_24h_analysis_report", None)
-        if callable(run_24h_report_fn):
-            report_24h_job_id = getattr(self.profile, "scheduler_24h_report_job_id", "") or f"{self.profile.exchange_key}_24h_analysis_report"
-            retry_24h_job_id = f"{report_24h_job_id}_retry"
+        # 무거운 일일 AI 리포트 3종은 09:00 정각 부하 집중 및 5분 매매 사이클 경합을 피하기 위해
+        # 시차 분산(09:03 / 09:06 / 09:09 KST)하며, DISABLE_IN_BOT_DAILY_REPORTS=true 시 외부 워커로 분리한다.
+        disable_in_bot_reports = os.getenv("DISABLE_IN_BOT_DAILY_REPORTS", "false").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        if not disable_in_bot_reports:
+            # 24시간 수동 종목 분석 보고서 스케줄러 (매일 오전 09:03:00 KST 실행 및 1시간 후 재시도 지원)
+            run_24h_report_fn = getattr(self.ctx, "run_24h_analysis_report", None)
+            if callable(run_24h_report_fn):
+                report_24h_job_id = getattr(self.profile, "scheduler_24h_report_job_id", "") or f"{self.profile.exchange_key}_24h_analysis_report"
+                retry_24h_job_id = f"{report_24h_job_id}_retry"
 
-            def _wrapped_24h_report_runner(is_retry: bool = False) -> None:
-                """보고서 생성 실행 및 실패 시 1시간 후 1회성 재시도 등록."""
-                failed_items: list[str] = []
-                try:
-                    res = run_24h_report_fn()
-                    if isinstance(res, (list, tuple)) and len(res) == 2:
-                        _, failed_items = res
-                except Exception as ex:
-                    self.ctx.logger.error("24h 분석 보고서 실행 중 예외: %s", ex, exc_info=True)
-                    failed_items = ["ALL"]
+                def _wrapped_24h_report_runner(is_retry: bool = False) -> None:
+                    """보고서 생성 실행 및 실패 시 1시간 후 1회성 재시도 등록."""
+                    failed_items: list[str] = []
+                    try:
+                        res = run_24h_report_fn()
+                        if isinstance(res, (list, tuple)) and len(res) == 2:
+                            _, failed_items = res
+                    except Exception as ex:
+                        self.ctx.logger.error("24h 분석 보고서 실행 중 예외: %s", ex, exc_info=True)
+                        failed_items = ["ALL"]
 
-                if not is_retry:
-                    if failed_items:
-                        retry_time = datetime.now() + timedelta(hours=1)
-                        self.ctx.logger.warning(
-                            "⚠️ [24h 분석 보고서] 미완료 종목(%s) 감지 -> 1시간 뒤(%s) 재시도 스케줄 등록",
-                            ", ".join(failed_items),
-                            retry_time.strftime("%H:%M:%S"),
-                        )
-                        if self._scheduler:
-                            try:
-                                self._scheduler.add_job(
-                                    _wrapped_24h_report_runner,
-                                    "date",
-                                    run_date=retry_time,
-                                    id=retry_24h_job_id,
-                                    args=[True],
-                                    replace_existing=True,
-                                    misfire_grace_time=600,
-                                )
-                            except Exception as s_err:
-                                self.ctx.logger.error("24h 보고서 재시도 잡 등록 실패: %s", s_err)
-                    else:
-                        # 모두 성공한 경우 이전 남아있던 재시도 잡이 있다면 제거
-                        if self._scheduler and self._scheduler.get_job(retry_24h_job_id):
-                            try:
-                                self._scheduler.remove_job(retry_24h_job_id)
-                            except Exception:
-                                pass
+                    if not is_retry:
+                        if failed_items:
+                            retry_time = datetime.now() + timedelta(hours=1)
+                            self.ctx.logger.warning(
+                                "⚠️ [24h 분석 보고서] 미완료 종목(%s) 감지 -> 1시간 뒤(%s) 재시도 스케줄 등록",
+                                ", ".join(failed_items),
+                                retry_time.strftime("%H:%M:%S"),
+                            )
+                            if self._scheduler:
+                                try:
+                                    self._scheduler.add_job(
+                                        _wrapped_24h_report_runner,
+                                        "date",
+                                        run_date=retry_time,
+                                        id=retry_24h_job_id,
+                                        args=[True],
+                                        replace_existing=True,
+                                        misfire_grace_time=600,
+                                    )
+                                except Exception as s_err:
+                                    self.ctx.logger.error("24h 보고서 재시도 잡 등록 실패: %s", s_err)
+                        else:
+                            # 모두 성공한 경우 이전 남아있던 재시도 잡이 있다면 제거
+                            if self._scheduler and self._scheduler.get_job(retry_24h_job_id):
+                                try:
+                                    self._scheduler.remove_job(retry_24h_job_id)
+                                except Exception:
+                                    pass
 
-            self._scheduler.add_job(
-                _wrapped_24h_report_runner,
-                "cron",
+                self._scheduler.add_job(
+                    _wrapped_24h_report_runner,
+                    "cron",
+                    hour=9,
+                    minute=3,
+                    second=0,
+                    id=report_24h_job_id,
+                    max_instances=1,
+                    coalesce=True,
+                    misfire_grace_time=600,
+                )
+
+            # 24시간 롤링 매매 성과 분석 리포트 AI 생성기 스케줄러 (매일 오전 09:06:00 KST 실행 및 지연 재시도 지원)
+            self._register_daily_report_job_with_retry(
+                runner=getattr(self.ctx, "run_daily_quant_report", None),
+                job_id=getattr(self.profile, "scheduler_daily_quant_report_job_id", "") or f"{self.profile.exchange_key}_daily_quant_report",
+                label="일일 퀀트 보고서",
                 hour=9,
-                minute=0,
-                id=report_24h_job_id,
-                max_instances=1,
-                coalesce=True,
-                misfire_grace_time=600,
+                minute=6,
+                second=0,
             )
 
-        # 24시간 롤링 매매 성과 분석 리포트 AI 생성기 스케줄러 (매일 오전 09:00:30 KST 실행 및 지연 재시도 지원)
-        self._register_daily_report_job_with_retry(
-            runner=getattr(self.ctx, "run_daily_quant_report", None),
-            job_id=getattr(self.profile, "scheduler_daily_quant_report_job_id", "") or f"{self.profile.exchange_key}_daily_quant_report",
-            label="일일 퀀트 보고서",
-            hour=9,
-            minute=0,
-            second=30,
-        )
-
-        # 통합형 외부 시장 환경 + 봇 대응 복기 리포트 AI 생성기 스케줄러 (매일 오전 09:01:00 KST 실행 및 지연 재시도 지원)
-        self._register_daily_report_job_with_retry(
-            runner=getattr(self.ctx, "run_market_context_report", None),
-            job_id=getattr(self.profile, "scheduler_market_context_report_job_id", "") or f"{self.profile.exchange_key}_market_context_report",
-            label="시장 환경 복기 보고서",
-            hour=9,
-            minute=1,
-            second=0,
-        )
+            # 통합형 외부 시장 환경 + 봇 대응 복기 리포트 AI 생성기 스케줄러 (매일 오전 09:09:00 KST 실행 및 지연 재시도 지원)
+            self._register_daily_report_job_with_retry(
+                runner=getattr(self.ctx, "run_market_context_report", None),
+                job_id=getattr(self.profile, "scheduler_market_context_report_job_id", "") or f"{self.profile.exchange_key}_market_context_report",
+                label="시장 환경 복기 보고서",
+                hour=9,
+                minute=9,
+                second=0,
+            )
+            report_mode_desc = "매일 09:00 모닝 / 09:03·09:06·09:09 시차 분산 AI 리포트"
+        else:
+            report_mode_desc = "매일 09:00 모닝 리포트 (무거운 AI 리포트 3종은 외부 워커 분리)"
         self._scheduler.start()
         self.ctx.logger.info(
-            "⏰ APScheduler 가동 완료 (%d분 주기 매매 및 매일 09:00 모닝/일일/시장환경 리포트)",
+            "⏰ APScheduler 가동 완료 (%d분 주기 매매 및 %s)",
             interval_minutes,
+            report_mode_desc,
         )
 
     def _register_daily_report_job_with_retry(
@@ -442,6 +454,12 @@ class TradingBotBootstrap:
                 self._scheduler.shutdown(wait=False)
             except Exception as exc:
                 self.ctx.logger.debug("%s스케줄러 종료 예외: %s", prefix, exc)
+        stop_exit_worker = getattr(getattr(self.ctx, "realtime_engine", None), "stop_exit_worker", None)
+        if callable(stop_exit_worker):
+            try:
+                stop_exit_worker()
+            except Exception as exc:
+                self.ctx.logger.debug("%s실시간 청산 워커 종료 예외: %s", prefix, exc)
         try:
             scope = getattr(self.profile, "exchange_key", "upbit").lower()
             MarketIntelligenceService.get_instance(exchange_scope=scope).stop_periodic_updater()
