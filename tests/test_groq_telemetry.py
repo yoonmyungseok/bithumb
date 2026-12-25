@@ -37,7 +37,8 @@ class TestGroqTelemetry(unittest.TestCase):
         self.tmpdir.cleanup()
 
     def test_scope_isolation_and_persistence(self) -> None:
-        """업비트와 빗썸의 Groq 호출·토큰 통계가 서로 섞이지 않고 파일로 영속화된다."""
+        """업비트 단독 운영에서 모든 스코프가 upbit으로 정규화되고 호출·토큰·오류 통계가 파일로 영속화된다."""
+        GroqTelemetry.reset_for_tests("upbit", storage_path=self.upbit_path)
         GroqTelemetry.record_call(
             exchange_scope="upbit",
             model="openai/gpt-oss-120b",
@@ -49,6 +50,7 @@ class TestGroqTelemetry(unittest.TestCase):
             completion_tokens=120,
             total_tokens=420,
         )
+        # 업비트 단독 운영: bithumb 스코프 입력도 upbit 단일 스코프로 정규화된다.
         GroqTelemetry.record_call(
             exchange_scope="bithumb",
             model="qwen/qwen3.8-27b",
@@ -62,23 +64,21 @@ class TestGroqTelemetry(unittest.TestCase):
         up_snap = GroqTelemetry.snapshot("upbit")
         bt_snap = GroqTelemetry.snapshot("bithumb")
 
-        self.assertEqual(up_snap["total_calls"], 1)
+        self.assertEqual(up_snap["total_calls"], 2)
         self.assertEqual(up_snap["success_calls"], 1)
-        self.assertEqual(up_snap["failed_calls"], 0)
+        self.assertEqual(up_snap["failed_calls"], 1)
+        self.assertEqual(up_snap["rate_limited"], 1)
+        self.assertEqual(up_snap["last_error"], "RATE_LIMIT_EXCEEDED")
         self.assertEqual(up_snap["total_tokens"], 420)
         self.assertEqual(up_snap["models"]["openai/gpt-oss-120b"]["total_tokens"], 420)
         self.assertEqual(up_snap["by_task"]["market_intelligence"]["calls"], 1)
-
-        self.assertEqual(bt_snap["total_calls"], 1)
-        self.assertEqual(bt_snap["success_calls"], 0)
-        self.assertEqual(bt_snap["failed_calls"], 1)
-        self.assertEqual(bt_snap["rate_limited"], 1)
-        self.assertEqual(bt_snap["last_error"], "RATE_LIMIT_EXCEEDED")
+        self.assertEqual(up_snap["by_task"]["analysis_24h"]["calls"], 1)
+        self.assertEqual(bt_snap["total_calls"], up_snap["total_calls"])
 
         # 디스크 재적재 후에도 누적 유지 확인
         GroqTelemetry.configure_storage("upbit", self.upbit_path, reset_memory=True)
         reloaded = GroqTelemetry.snapshot("upbit", refresh_from_disk=False)
-        self.assertEqual(reloaded["total_calls"], 1)
+        self.assertEqual(reloaded["total_calls"], 2)
         self.assertEqual(reloaded["total_tokens"], 420)
 
     def test_groq_provider_records_tokens_and_errors(self) -> None:

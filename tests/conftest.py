@@ -113,8 +113,8 @@ def _restore_attrs(target: Any, saved: dict[str, Any]) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_global_test_state():
-    """각 테스트 실행 전후로 env·전략 상태·AI 캐시·Groq 프로바이더·텔레메트리를 격리·복원한다."""
+def _isolate_global_test_state(tmp_path):
+    """각 테스트 실행 전후로 env·전략 상태·AI 캐시·모델 쿨다운·Groq 프로바이더·텔레메트리를 격리·복원한다."""
     env_backup = dict(os.environ)
 
     # 1) 전략 전역 매크로 쇼크 상태 백업 및 초기화
@@ -165,12 +165,52 @@ def _isolate_global_test_state():
             if hasattr(cls, attr):
                 setattr(cls, attr, 0.0)
 
-    # 3) AIProviderTelemetry / GeminiTelemetry / GroqTelemetry 스냅샷 백업
+    # 3) AIProviderTelemetry / BaseGeminiProvider / GroqProvider / GeminiTelemetry / GroqTelemetry 스냅샷 백업
     ai_tel_backups: list[tuple[Any, dict[str, Any]]] = []
+    gemini_cd_backups: list[tuple[Any, dict[str, Any]]] = []
     for mod in _iter_loaded_modules("ai_provider"):
         cls = getattr(mod, "AIProviderTelemetry", None)
         if cls is not None:
             ai_tel_backups.append((cls, _snapshot_attrs(cls, _AI_TELEMETRY_ATTRS)))
+        base_cls = getattr(mod, "BaseGeminiProvider", None)
+        if base_cls is not None:
+            cd_attrs = (
+                "_COOLDOWNS_BY_EXCHANGE",
+                "_COOLDOWN_REASONS_BY_EXCHANGE",
+                "_CONSECUTIVE_FAILURES_BY_EXCHANGE",
+                "_COOLDOWN_LOADED_PATH",
+                "_COOLDOWN_STORE_PATH_OVERRIDE",
+            )
+            gemini_cd_backups.append((base_cls, _snapshot_attrs(base_cls, cd_attrs)))
+            # 테스트가 실제 운영 data/upbit/gemini_model_cooldowns.json을 읽거나 오염시키지 않도록 격리
+            for attr in ("_COOLDOWNS_BY_EXCHANGE", "_COOLDOWN_REASONS_BY_EXCHANGE", "_CONSECUTIVE_FAILURES_BY_EXCHANGE"):
+                obj = getattr(base_cls, attr, None)
+                if isinstance(obj, dict):
+                    obj.clear()
+            base_cls._COOLDOWN_LOADED_PATH = ""
+            base_cls._COOLDOWN_STORE_PATH_OVERRIDE = str(tmp_path / "gemini_model_cooldowns.json")
+
+    groq_cd_backups: list[tuple[Any, dict[str, Any]]] = []
+    for mod in _iter_loaded_modules("groq_provider"):
+        g_cls = getattr(mod, "GroqProvider", None)
+        if g_cls is not None:
+            cd_attrs = (
+                "_COOLDOWNS_BY_EXCHANGE",
+                "_COOLDOWN_REASONS_BY_EXCHANGE",
+                "_CONSECUTIVE_FAILURES_BY_EXCHANGE",
+                "_COOLDOWN_LOADED_PATHS",
+                "_COOLDOWN_STORE_PATH_OVERRIDE",
+            )
+            groq_cd_backups.append((g_cls, _snapshot_attrs(g_cls, cd_attrs)))
+            # 테스트가 실제 운영 data/upbit/groq_model_cooldowns.json을 읽거나 오염시키지 않도록 격리
+            for attr in ("_COOLDOWNS_BY_EXCHANGE", "_COOLDOWN_REASONS_BY_EXCHANGE", "_CONSECUTIVE_FAILURES_BY_EXCHANGE"):
+                obj = getattr(g_cls, attr, None)
+                if isinstance(obj, dict):
+                    obj.clear()
+            loaded_paths = getattr(g_cls, "_COOLDOWN_LOADED_PATHS", None)
+            if isinstance(loaded_paths, set):
+                loaded_paths.clear()
+            g_cls._COOLDOWN_STORE_PATH_OVERRIDE = str(tmp_path / "groq_model_cooldowns.json")
 
     gem_tel_backups: list[tuple[Any, dict[str, Any]]] = []
     for mod in _iter_loaded_modules("gemini_telemetry"):
@@ -201,6 +241,12 @@ def _isolate_global_test_state():
 
         for cls, saved in gem_tel_backups:
             _restore_attrs(cls, saved)
+
+        for g_cls, saved in groq_cd_backups:
+            _restore_attrs(g_cls, saved)
+
+        for base_cls, saved in gemini_cd_backups:
+            _restore_attrs(base_cls, saved)
 
         for cls, saved in ai_tel_backups:
             _restore_attrs(cls, saved)
