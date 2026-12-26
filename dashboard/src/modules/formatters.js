@@ -447,3 +447,9 @@ export function formatTradeSideBadge(side, isWin, pnlKrw) {
   }
   return '<span class="px-2 py-0.5 rounded text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 whitespace-nowrap">손절매도</span>';
 }
+
+export function formatStatusTime(value) {
+  return Number.isFinite(value) && value > 0
+    ? new Date(value * 1000).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', hour12: false })
+    : '기록 없음';
+}
