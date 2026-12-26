@@ -556,8 +556,14 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
 
     def test_show_chart_modal_exchange_routing(self):
         """showChartModal이 전달된 exchange 파라미터를 우선 반영하는지 검증"""
-        self.assertIn("window.showChartModal = function (market, exchange)", self.app_js_content)
-        self.assertIn("targetEx = (exchange || state.activeExchange || 'upbit')", self.app_js_content)
+        charts_js_path = os.path.join(
+            os.path.dirname(__file__), "..", "dashboard", "src", "modules", "charts.js"
+        )
+        with open(charts_js_path, "r", encoding="utf-8") as f:
+            charts_js_content = f.read()
+        self.assertIn("window.showChartModal = showChartModal", self.app_js_content)
+        self.assertIn("export function showChartModal(market, exchange)", charts_js_content)
+        self.assertIn("targetEx = (exchange || state.activeExchange || 'upbit')", charts_js_content)
 
     def test_render_policy_guide_dynamic_ssot(self):
         """renderPolicyGuide가 breakeven_stop_pct 및 min_profit_buffer_pct를 올바르게 바인딩하는지 검증"""

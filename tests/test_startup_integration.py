@@ -6,13 +6,13 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from upbit_api import UpbitAPI
 from bot_controller import BotController
 from order_safety import CooldownManager, OrderJournal, OrderStatus, SafeOrderExecutor
 from realtime_engine import RealtimeRiskEngine
 from risk_manager import DailyRiskManager, TrailingStopTracker
 from telegram_alert import TelegramAlert
 from trade_memory import TradeMemoryManager
+from upbit_api import UpbitAPI
 from web_server import DashboardWebServer
 
 

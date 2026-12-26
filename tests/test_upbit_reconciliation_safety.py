@@ -11,9 +11,9 @@ from unittest.mock import MagicMock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from order_safety import OrderFillProcessor, OrderJournal, OrderStatus
-from upbit_private_websocket import UpbitPrivateWebSocketClient
 from risk_manager import DailyRiskManager, TrailingStopTracker
 from trade_memory import TradeMemoryManager
+from upbit_private_websocket import UpbitPrivateWebSocketClient
 from upbit_websocket import UpbitWebSocketClient
 
 

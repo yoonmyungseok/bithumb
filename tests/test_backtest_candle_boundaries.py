@@ -1,6 +1,6 @@
 """백테스트 시간봉 경계와 누락 자료에 대한 보수적 처리를 검증한다."""
-from datetime import datetime, timedelta, timezone
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from backtest import QuantBacktester, synthesize_4h_candles

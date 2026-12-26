@@ -76,6 +76,7 @@ class ExchangeAdapterContractTests(unittest.TestCase):
 
     def test_shared_market_selection_merges_manual_and_held_markets(self):
         from unittest.mock import patch
+
         from strategy_engine import StrategyPolicy
 
         class Screener:

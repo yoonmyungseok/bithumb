@@ -8,7 +8,7 @@ from order_safety.fill_processor import OrderFillProcessor
 from order_safety.journal import OrderJournal
 from order_safety.types import OrderStatus
 from realtime_engine import RealtimeRiskEngine
-from strategy_engine import StrategyPolicy, evaluate_swing_trend_entry
+from strategy_engine import evaluate_swing_trend_entry
 
 
 class SwingImprovementsTests(unittest.TestCase):

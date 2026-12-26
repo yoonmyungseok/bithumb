@@ -13,10 +13,10 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from backtest import QuantBacktester
+from market_screener import MarketScreener
 from order_safety import OrderFillProcessor, OrderStatus
 from realtime_engine import RealtimeRiskEngine
 from risk_manager import TrailingStopTracker
-from market_screener import MarketScreener
 from strategy_engine import (
     StrategyPolicy,
     calculate_atr,

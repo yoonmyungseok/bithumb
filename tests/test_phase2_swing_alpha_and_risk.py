@@ -23,7 +23,6 @@ from strategy_engine import (
     calculate_swing_alpha_score,
     calculate_swing_dynamic_exit_plan,
     calculate_volume_zscore,
-    entry_signal,
 )
 from trade_memory import TradeMemoryManager
 from trading_runtime import MarketBuyInputs, TradingCycleEngine

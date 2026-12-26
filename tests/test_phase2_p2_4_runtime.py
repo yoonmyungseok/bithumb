@@ -6,7 +6,6 @@ import logging
 import os
 import sys
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -19,7 +18,7 @@ from runtime_config import (
     load_runtime_overrides,
     save_runtime_overrides,
 )
-from trading_bot_bootstrap import ExchangeBootstrapProfile, TradingBotBootstrap, TradingBootstrapContext
+from trading_bot_bootstrap import ExchangeBootstrapProfile, TradingBotBootstrap
 
 
 def test_runtime_overrides_persist_across_dotenv_reload(tmp_path):

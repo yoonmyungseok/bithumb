@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from order_safety import OrderJournal, OrderStatus
 from upbit_private_websocket import UpbitPrivateWebSocketClient
-from upbit_private_websocket import UpbitPrivateWebSocketClient
 
 
 class PrivateWsQueueOverflowTests(unittest.TestCase):

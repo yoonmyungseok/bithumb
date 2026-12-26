@@ -152,6 +152,7 @@ class TestMarketContextReporter(unittest.TestCase):
 
     def test_web_common_dated_markdown_reports_and_traversal_guard(self) -> None:
         import re
+
         from web_common import list_dated_markdown_reports, read_dated_markdown_report
 
         pattern = re.compile(r"^market_context_report_(\d{8})\.md$")

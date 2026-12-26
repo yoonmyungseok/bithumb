@@ -162,6 +162,7 @@ class StorageAndFillBoundaryTests(unittest.TestCase):
     def test_realized_replay_after_midnight_uses_original_day(self):
         """자정 이후 아직 적용하지 못한 전날 체결은 전날 통계만 갱신한다."""
         from datetime import datetime, timedelta, timezone
+
         from risk_manager import DailyRiskManager
 
         kst = timezone(timedelta(hours=9))
@@ -179,8 +180,9 @@ class StorageAndFillBoundaryTests(unittest.TestCase):
 
     def test_cooldown_failed_write_rolls_back_count_and_replays_once(self):
         """실패 시 적용 지문과 손절 횟수가 함께 복원되고 재시작 후에도 중복되지 않는다."""
-        from order_safety.cooldown import CooldownManager
         import time
+
+        from order_safety.cooldown import CooldownManager
 
         with tempfile.TemporaryDirectory() as tmp:
             cooldown = CooldownManager(data_dir=tmp)

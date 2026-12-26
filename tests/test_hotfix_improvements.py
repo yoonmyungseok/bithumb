@@ -9,9 +9,8 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from strategy_engine import entry_signal
-from upbit_websocket import UpbitWebSocketClient
-from upbit_websocket import WebSocketHealthState as UpbitWebSocketHealthState
 from upbit_websocket import UpbitWebSocketClient, WebSocketHealthState
+from upbit_websocket import WebSocketHealthState as UpbitWebSocketHealthState
 
 
 class TestHotfixImprovements(unittest.TestCase):

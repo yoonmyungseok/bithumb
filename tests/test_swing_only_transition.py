@@ -295,6 +295,7 @@ class TestSwingOnlyTransition(unittest.TestCase):
     def test_reconcile_markets_restores_swing_mode_from_order_journal_for_altcoin(self):
         """상태 파일 유실 후 reconcile_markets() 복구 시 비메이저 알트코인도 order_journal의 SWING 모드를 복원한다."""
         import tempfile
+
         from risk_manager import TrailingStopTracker
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -355,6 +356,7 @@ class TestSwingOnlyTransition(unittest.TestCase):
     def test_swing_prompt_and_system_instruction_include_option_a_guards(self):
         """SWING 프롬프트와 GeminiProvider.SYSTEM_INSTRUCTION에 방안 A 단기 과열/전고점 상한이 반영되는지 검증한다."""
         from unittest.mock import patch
+
         from gemini_analyzer import GeminiAnalyzer
 
         self.assertIn("RSI > 70", GeminiProvider.SYSTEM_INSTRUCTION)
