@@ -1,7 +1,16 @@
 # 변경 이력
 
+> [!NOTE]
+> 변경 이력의 단일 원본(SSOT)은 [docs/project-design/changelog.md](docs/project-design/changelog.md)이며(`PROJECT_DESIGN.md` 및 `tools/check_design_docs.py` 기준), 이 루트 문서는 주요 변경 요약 인덱스 역할을 병행합니다.
+
 ## 2026-12-26
 
+- **Phase 3 `P3-2` Stage C-0~C-5 대시보드 프론트엔드 ES Module 분리 (`9abf4fc`, `3514534`)**:
+  - `dashboard/src/app.js`(5,178줄 → 2,234줄)에서 `dashboard/src/modules/{state,api,portfolio,analytics,settings,charts,reports}.js` 7개 모듈을 추가 분리하고 `formatters.js`에 `formatStatusTime()`을 공용화했다(기존 `window.*` 바인딩 및 토큰 인증·XSS 방어 계약 유지).
+  - `docs/project-design/architecture.md` 및 `tests/test_dashboard_frontend_korean.py`, `tests/test_dashboard_server.py`를 현행화했다.
+- **Phase 3 `P3-1` Step 6~10 사이클 구조 리팩터링 마감 (`1c253a2`, `3514534`)**:
+  - `src/trading_runtime.py`(3,909줄 → 660줄)의 실행 로직을 `src/runtime/{cycle_prefix,priority_exits,buy_execution,shadow_recovery,entry_gating,market_loop}.py`로 분리하고 `TradingCycleEngine` 파사드 위임 구조로 전환했다(기존 `mock.patch`·안전 불변식 보존).
+  - `docs/project-design/architecture.md`에 `src/runtime/` 12개 모듈 구성표를 반영했다.
 - **안 B 관찰 전용 `MACRO_RECOVERY` 스윙 로그(`SHADOW_RECOVERY_SWING`) 구현**:
   - `StrategyPolicy`에 관찰 전용 상수·헬퍼(`MACRO_RECOVERY_SHADOW_ENABLED`, `MACRO_RECOVERY_EMA_PERIOD=20`, `MACRO_RECOVERY_MIN_BTC_7D_PCT=0.0`, `MACRO_RECOVERY_REQUIRE_SLOPE_UP=True`, `MACRO_RECOVERY_OBSERVE_MARKETS=("KRW-BTC", "KRW-ETH", "KRW-SOL")`, `is_macro_recovery_shadow_enabled()`)를 추가하고, `classify_btc_macro_regime()`이 기존 `allow_trend_swing` 계약은 무변경으로 유지하면서 관찰 보조 필드(`recovery_eligible`, `btc_1d_ema20`, `ema20_gap_pct`, `ema20_slope_1d`, `recovery_reason`)를 반환하도록 확장했다.
   - `TradingOrchestrator.select_target_markets()`는 `MACRO_RECOVERY` 구간에서 기존 후보 목록에 없는 메이저 3종만 `candidate_type="RECOVERY_OBSERVE"`로 후미에 중복 없이 추가한다.
@@ -11,6 +20,9 @@
 
 ## 2026-12-25
 
+- **Phase 3 `P3-3` 운영 위생 정비 및 `P3-1` Step 1~5 구조 리팩터링**:
+  - 임시 테스트 파일(`_test.vbs`, `_wtest.txt`) Git 추적 제거, `.gitignore` 정비, `src/`/`tests/` Ruff 린트 0 errors 정리, `tests/conftest.py` 백그라운드 워커·`GeminiTelemetry` 테스트 격리 보강.
+  - `src/runtime/{models,guards,cycle_stop_loss,macro_warmup,ai_priority}.py` 분리 및 `src/trading_runtime.py` re-export 호환 경계 구축(상세 내역은 `docs/project-design/changelog.md` 참조).
 - `StrategyPolicy.MACRO_BTC_EMA_PERIOD`를 `100` → `60`으로 전환하고 `GeminiProvider.SYSTEM_INSTRUCTION`, Groq 거시 분석 프롬프트, 설계 문서, 회귀 테스트를 동기화했다(기존 `ema100`/`btc_1d_ema100` 키는 호환 보존).
 - BTC 일봉 워밍업 캔들 수를 `120` → `200`(업비트 단일 요청 상한)으로 상향해 초기 시드 오차를 줄였다.
 - Groq `market_intelligence.json`에 선택 필드 `macro_regime`을 저장해 대시보드 거시 시장 인텔리전스 카드에 실제 `1D MACRO_BEAR/BULL · 스윙 차단/허용` 배지와 종가 비교를 표시한다.

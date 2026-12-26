@@ -37,6 +37,14 @@
   - `TradingCycleEngine._load_cycle_environment()` 및 `run_cycle_prefix()` 본문을 `src/runtime/cycle_prefix.py`의 `load_cycle_environment()`, `execute_cycle_prefix()`로 분리하고 위임 호출로 전환했다(`src/trading_runtime.py` 3,909줄 → 3,493줄).
   - `load_dotenv`, `load_runtime_risk_settings`, `get_kst_now`, `get_kst_now_str`, `get_fear_and_greed_index`, `get_exchange_env_setting`, `format_krw_display`, `GeminiAnalyzer`를 인자로 주입해 기존 `trading_runtime.*` `mock.patch` 호환성과 `CyclePrefixResult` 계약을 100% 유지했다.
 
+## 2026-12-26 MACRO_RECOVERY 관찰 전용(`SHADOW_RECOVERY_SWING`) 기능 추가
+
+- **안 B 관찰 전용 `MACRO_RECOVERY` 스윙 로그(`SHADOW_RECOVERY_SWING`) 구현 (`9d62150`, 루트 `changelog.md`와 동기화)**:
+  - `StrategyPolicy`에 관찰 전용 상수·헬퍼(`MACRO_RECOVERY_SHADOW_ENABLED`, `MACRO_RECOVERY_EMA_PERIOD=20`, `MACRO_RECOVERY_MIN_BTC_7D_PCT=0.0`, `MACRO_RECOVERY_REQUIRE_SLOPE_UP=True`, `MACRO_RECOVERY_OBSERVE_MARKETS=("KRW-BTC", "KRW-ETH", "KRW-SOL")`, `is_macro_recovery_shadow_enabled()`)를 추가하고, `classify_btc_macro_regime()`이 기존 `allow_trend_swing` 계약은 무변경으로 유지하면서 관찰 보조 필드(`recovery_eligible`, `btc_1d_ema20`, `ema20_gap_pct`, `ema20_slope_1d`, `recovery_reason`)를 반환하도록 확장했다.
+  - `TradingOrchestrator.select_target_markets()`는 `MACRO_RECOVERY` 구간에서 기존 후보 목록에 없는 메이저 3종만 `candidate_type="RECOVERY_OBSERVE"`로 후미에 중복 없이 추가한다.
+  - `TradingCycleEngine.process_entry_gating()`은 `RECOVERY_OBSERVE`를 MR·AI·실주문 경로와 완전 격리하고, 4H 확정봉 기준 중복 없이 `SHADOW_RECOVERY_SWING`(`MACRO_RECOVERY_OBSERVE`) 감사 로그만 기록한 뒤 `should_continue=True`로 종료한다(이후 `P3-1` Step 9에서 `src/runtime/shadow_recovery.py`로 분리).
+  - `tests/test_macro_recovery_shadow.py`, `scripts/recovery_shadow_report.py`, `tests/test_recovery_shadow_report.py` 및 `docs/project-design/strategy-and-risk.md`를 추가·갱신했다.
+
 ## 2026-12-25 Phase 3 P3-3 운영 위생 정비 및 P3-1 리팩터링 Step 1 설계
 
 - **임시 테스트 파일 Git 추적 제거 및 `.gitignore` 정비 (`.gitignore`, `_test.vbs`, `_wtest.txt`)**:
