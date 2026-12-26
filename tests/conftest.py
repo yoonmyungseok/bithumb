@@ -278,6 +278,19 @@ def _isolate_global_test_state(tmp_path):
         cls = getattr(mod, "GeminiTelemetry", None)
         if cls is not None:
             gem_tel_backups.append((cls, _snapshot_attrs(cls, _GEMINI_TELEMETRY_ATTRS)))
+            # 테스트가 실제 운영 data/gemini_telemetry.json 쿼터(90%/95% 임계선)를 읽거나 오염시키지 않도록 격리
+            cls._api_calls = 0
+            cls._api_success = 0
+            cls._rate_limited = 0
+            cls._http_errors = 0
+            cls._list_models_calls = 0
+            cls._local_fallback = 0
+            cls._cache_hits = 0
+            cls._last_event_at = 0.0
+            cls._last_event = ""
+            cls._by_model = {}
+            cls._storage_path = str(tmp_path / "gemini_telemetry.json")
+            cls._configured = True
 
     groq_tel_backups: list[tuple[Any, dict[str, Any]]] = []
     for mod in _iter_loaded_modules("groq_telemetry"):
