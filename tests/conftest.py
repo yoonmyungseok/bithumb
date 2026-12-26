@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import copy
+import functools
 import os
 import sys
+import weakref
 from typing import Any
 
 import pytest
@@ -59,6 +61,9 @@ def _capture_clean_env() -> dict[str, str]:
     env = dict(os.environ)
     for key in _SENSITIVE_LIVE_ENV_KEYS:
         env.pop(key, None)
+    # 테스트 중 거래 복기 백그라운드 워커가 실제 로컬 LLM/외부 API를 호출하며
+    # 데몬 스레드를 누수시키지 않도록 기본 비활성화한다(필요한 테스트는 명시적으로 override).
+    env["TRADE_MEMORY_AI_REVIEW_ENABLED"] = "false"
     return env
 
 
@@ -112,10 +117,66 @@ def _restore_attrs(target: Any, saved: dict[str, Any]) -> None:
         setattr(target, attr, val)
 
 
+# 테스트 종료 시 stop()이 누락된 백그라운드 데몬 스레드가 다음 테스트의 mock(requests.post 등)을
+# 간섭하지 않도록 생성/시작된 워커 인스턴스를 추적한다.
+_ACTIVE_WORKER_INSTANCES: weakref.WeakSet[Any] = weakref.WeakSet()
+_WRAPPED_WORKER_METHODS: set[tuple[int, str]] = set()
+
+
+def _install_worker_tracker(cls: Any, method_name: str) -> None:
+    """대상 클래스의 워커 시작 메서드를 1회 래핑해 인스턴스를 추적한다."""
+    key = (id(cls), method_name)
+    if key in _WRAPPED_WORKER_METHODS:
+        return
+    orig = getattr(cls, method_name, None)
+    if not callable(orig):
+        return
+
+    @functools.wraps(orig)
+    def _tracked(self, *args: Any, **kwargs: Any):
+        result = orig(self, *args, **kwargs)
+        try:
+            _ACTIVE_WORKER_INSTANCES.add(self)
+        except TypeError:
+            pass
+        return result
+
+    setattr(cls, method_name, _tracked)
+    _WRAPPED_WORKER_METHODS.add(key)
+
+
+def _install_loaded_worker_trackers() -> None:
+    for mod in _iter_loaded_modules("telegram_alert"):
+        cls = getattr(mod, "TelegramAlert", None)
+        if cls is not None:
+            _install_worker_tracker(cls, "__init__")
+    for mod in _iter_loaded_modules("trade_lesson_reviewer"):
+        cls = getattr(mod, "TradeLessonReviewer", None)
+        if cls is not None:
+            _install_worker_tracker(cls, "_ensure_worker_started")
+
+
+def _stop_tracked_workers() -> None:
+    # 테스트가 새로 로드한 모듈도 다음 테스트부터 추적되도록 함께 설치한다.
+    _install_loaded_worker_trackers()
+    instances = list(_ACTIVE_WORKER_INSTANCES)
+    _ACTIVE_WORKER_INSTANCES.clear()
+    for inst in instances:
+        stop_fn = getattr(inst, "stop", None)
+        if callable(stop_fn):
+            try:
+                stop_fn(timeout=0.5)
+            except Exception:
+                pass
+
+
 @pytest.fixture(autouse=True)
 def _isolate_global_test_state(tmp_path):
     """각 테스트 실행 전후로 env·전략 상태·AI 캐시·모델 쿨다운·Groq 프로바이더·텔레메트리를 격리·복원한다."""
     env_backup = dict(os.environ)
+
+    # 0) 이미 로드된 백그라운드 워커 클래스 추적 훅 설치(미종료 데몬 스레드의 mock 간섭 방지)
+    _install_loaded_worker_trackers()
 
     # 1) 전략 전역 매크로 쇼크 상태 백업 및 초기화
     macro_backups: list[tuple[Any, dict[str, Any]]] = []
@@ -228,6 +289,9 @@ def _isolate_global_test_state(tmp_path):
     try:
         yield
     finally:
+        # 테스트 중 시작되고 stop()이 호출되지 않은 백그라운드 워커 스레드 정리
+        _stop_tracked_workers()
+
         # GroqProvider 캐시에 테스트 중 새로 생성된 세션 정리 및 원복
         for cls, saved_caches, saved_providers, live_providers in gemini_backups:
             _close_groq_providers({k: v for k, v in live_providers.items() if k not in saved_providers})

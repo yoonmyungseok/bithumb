@@ -7,9 +7,14 @@
   - `config/macro_events.json`은 미국 CPI/FOMC/PCE/NFP 발표 일정만 포함된 공개 캘린더로 민감정보가 없음을 확인해 `.gitignore`에 `!config/macro_events.json` 예외 규칙을 반영했다(`config/service_account.json` 제외 유지).
 - **`src/` Ruff 잔여 7건 정리 (`ruff check src` 0 errors)**:
   - `I001` import 정렬 5건(`src/backtest.py`, `src/backtest_runner.py`, `src/buy_consensus_shadow.py`, `src/order_safety/fill_processor.py`, `src/trading_runtime.py`)과 `F401` 미사용 import 2건(`src/bot_controller.py`의 `AIProviderTelemetry`, `src/market_context_reporter.py`의 `dataclass`)을 제거/정렬했다.
-- **P3-1 구조 리팩터링 Step 1~2 구현 완료 (`src/runtime/models.py`, `src/runtime/guards.py`, `src/trading_runtime.py`)**:
+- **P3-1 구조 리팩터링 Step 1~4 구현 완료 (`src/runtime/models.py`, `src/runtime/guards.py`, `src/runtime/cycle_stop_loss.py`, `src/runtime/macro_warmup.py`, `src/trading_runtime.py`)**:
   - Step 1: `src/trading_runtime.py` L63-L387의 순수 DTO 12종 및 `format_krw_display()`를 `src/runtime/models.py`로 분리하고(`TYPE_CHECKING`으로 순환 import 차단), `src/trading_runtime.py`에서 모든 심볼을 그대로 re-export해 기존 import 경로·외부 인터페이스·테스트 `mock.patch` 경로를 100% 보존했다.
   - Step 2: `validate_emergency_exit_safety()`, `_load_external_macro_event_context()`(`src/runtime/guards.py` 기준 `repo_root` 3단계 상위 보정 포함), `_is_event_driven_holding_eval_enabled()`를 `src/runtime/guards.py`로 분리하고 `src/trading_runtime.py`에서 re-export했다.
+  - Step 3: `TradingCycleEngine.process_cycle_stop_loss()` 본문을 `src/runtime/cycle_stop_loss.py`의 `execute_cycle_stop_loss()`로 분리하고 위임 호출로 전환해 외부 인터페이스와 테스트 `mock.patch` 호환성을 유지했다.
+  - Step 4: `TradingCycleEngine.warmup_macro_regime()` 본문을 `src/runtime/macro_warmup.py`의 `run_macro_regime_warmup()`으로 분리하고(`fetch_fng_index` 인자 주입으로 `trading_runtime.get_fear_and_greed_index` patch 호환 유지), `src/trading_runtime.py`의 미사용 `MarketIntelligenceService` import를 제거했다.
+- **테스트 백그라운드 데몬 스레드·텔레메트리 격리 보강 (`tests/conftest.py`, `tests/test_ai_priority_queue.py`)**:
+  - 전체 `pytest` 실행 중 미종료 `TelegramQueueWorker`·`TradeLessonReviewer` 데몬 스레드가 누적되어(17개 확인) 후속 테스트의 `@patch("requests.post")` 카운트(`test_gemini_prompt_uses_current_policy_context`: `45 != 2`, `7 != 2`)를 간섭하던 원인을 해소하기 위해, `tests/conftest.py`에 `TRADE_MEMORY_AI_REVIEW_ENABLED="false"` 기본 격리와 테스트별 워커 인스턴스 자동 추적·종료(`stop(timeout=0.5)`)를 추가했다.
+  - `test_run_market_loop_sorts_allow_buy_first`가 실제 운영 `GeminiTelemetry` 상태(`is_tight=True`, `is_pacing_restricted=True`)에 의존해 `max_ai_candidates`가 1로 압축되던 문제를 해소하기 위해 `get_daily_quota_budget`·`get_pacing_budget` mock을 추가해 결정적으로 격리했다.
 
 ## 2026-12-25 Phase 2 잔여 P2-4 리포트 시차 분산 · 실시간 잔고/청산 비동기 경계 · 핫 리로드 영속화
 

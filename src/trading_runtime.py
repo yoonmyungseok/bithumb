@@ -15,7 +15,6 @@ from dotenv import load_dotenv
 
 from cycle_observability import CycleGeminiDerivedBlockAggregator, CyclePerformanceSlice
 from gemini_analyzer import GeminiAnalyzer
-from market_intelligence import MarketIntelligenceService
 from order_safety import (
     calculate_partial_take_profit_volume,
     calculate_risk_position_size,
@@ -24,11 +23,13 @@ from order_safety import (
 from risk_controls import estimate_cost_adjusted_reward_risk
 from risk_manager import get_fear_and_greed_index, get_kst_now, get_kst_now_str
 from runtime import evaluate_swing_entry_cached
+from runtime.cycle_stop_loss import execute_cycle_stop_loss
 from runtime.guards import (
     _is_event_driven_holding_eval_enabled,
     _load_external_macro_event_context,
     validate_emergency_exit_safety,
 )
+from runtime.macro_warmup import run_macro_regime_warmup
 from runtime.models import (
     CyclePrefixResult,
     EntryGatingResult,
@@ -2781,64 +2782,12 @@ class TradingCycleEngine:
 
     def process_cycle_stop_loss(self, market_inputs: MarketStopLossInputs) -> bool:
         """5분 사이클 손절 검사. True면 마켓 루프 continue."""
-        buy_profile = self.buy_profile
-        if not buy_profile.enable_cycle_stop_loss:
-            return False
-
-        ctx = self.context
-        logger = ctx.logger
-        min_order_krw = self.config.min_order_krw
-
-        market = market_inputs.market
-        korean_name = market_inputs.korean_name
-        exchange = market_inputs.exchange
-        coin_available = market_inputs.coin_available
-        avg_buy_price = market_inputs.avg_buy_price
-        current_price = market_inputs.current_price
-        coin_value = market_inputs.coin_value
-        stop_loss = market_inputs.stop_loss
-
-        if not (
-            coin_value >= min_order_krw
-            and stop_loss > 0
-            and current_price <= stop_loss
-            and not ctx.order_journal.has_active_exit_order(market)
-        ):
-            return False
-
-        if ctx.trailing_tracker.acquire_exit_lock(market):
-            try:
-                logger.warning(
-                    f"🚨 [{market} 손절 발생] 현재가({current_price:,.8f}원) <= 손절가({stop_loss:,.8f}원). 전량 시장가 매도!"
-                )
-                ctx.cancel_bot_open_orders(exchange, market)
-                ctx.order_executor.submit(
-                    exchange,
-                    market=market,
-                    side="ask",
-                    volume=coin_available,
-                    ord_type="market",
-                    position_id=market,
-                    exit_reason="STOP_LOSS",
-                    avg_buy_price=avg_buy_price,
-                    expected_price=current_price,
-                )
-                # 손절 주문도 REST 대사 전에는 쿨다운·손익을 기록하지 않는다.
-            finally:
-                ctx.trailing_tracker.release_exit_lock(market)
-
-        if buy_profile.render_stop_loss_chart:
-            ctx.chart_renderer.render_trade_chart(
-                market=market,
-                korean_name=korean_name,
-                candles=market_inputs.candles_5m,
-                entry_price=avg_buy_price,
-                target_price=market_inputs.target_price,
-                stop_loss=stop_loss,
-                action="SELL",
-                reason=market_inputs.reason,
-            )
-        return True
+        return execute_cycle_stop_loss(
+            buy_profile=self.buy_profile,
+            context=self.context,
+            min_order_krw=self.config.min_order_krw,
+            market_inputs=market_inputs,
+        )
 
     def process_buy_execution(self, market_inputs: MarketBuyInputs) -> bool:
         """신규 매수 실행. True면 마켓 루프 continue(차단 또는 완료 후 다음 종목)."""
@@ -3820,57 +3769,12 @@ class TradingCycleEngine:
 
     def warmup_macro_regime(self) -> None:
         """봇 기동 시 백그라운드로 거시 레짐 진단을 선제 웜업하여 첫 사이클 지연을 방지한다."""
-        scope = self.profile.exchange_key.lower()
-        try:
-            # 1. Groq 정기 시장 분석기 가동 (15분 주기) 및 즉시 웜업 요청
-            mi_service = MarketIntelligenceService.get_instance(exchange_scope=scope)
-            if mi_service.is_available():
-                def _fetch_data():
-                    ex = self.context.create_exchange_client()
-                    c1h = ex.get_candles(unit=60, count=50, market="KRW-BTC")
-                    c4h = ex.get_candles(unit=240, count=30, market="KRW-BTC") if hasattr(ex, "get_candles") else None
-                    fng_idx = get_fear_and_greed_index()
-                    macro_regime_state = None
-                    orchestrator = getattr(self.context, "orchestrator", None)
-                    if orchestrator is not None and hasattr(orchestrator, "classify_macro_trend_regime"):
-                        try:
-                            macro_regime_state = orchestrator.classify_macro_trend_regime(ex)
-                        except Exception as macro_exc:
-                            self.context.logger.debug("Groq용 BTC 1D 거시 레짐 조회 예외 (무시): %s", macro_exc)
-                    return c1h, c4h, fng_idx, macro_regime_state
-
-                interval_sec = float(os.getenv("GROQ_MARKET_UPDATE_INTERVAL_SEC", "900.0"))
-                mi_service.start_periodic_updater(interval_sec=interval_sec, data_fetcher=_fetch_data)
-
-                # 첫 사이클 대비 선제 비동기 갱신 트리거
-                c1h, c4h, fng_idx, macro_regime_state = _fetch_data()
-                mi_service.update_intelligence(
-                    c1h,
-                    c4h,
-                    fng_idx,
-                    background=True,
-                    macro_regime_state=macro_regime_state,
-                )
-                self.context.logger.info(f"⚡ [{scope.upper()}] Groq 시장 분석 백그라운드 웜업 및 정기 스레드 가동")
-        except Exception as exc:
-            self.context.logger.debug("Groq 시장 분석 웜업 예외 (무시): %s", exc)
-
-        analyzer = self.analyzer
-        if analyzer is None or not hasattr(analyzer, "diagnose_macro_regime"):
-            return
-        try:
-            exchange = self.context.create_exchange_client()
-            candles_1h = exchange.get_candles(unit=60, count=50, market="KRW-BTC")
-            fng = get_fear_and_greed_index()
-            if candles_1h:
-                analyzer.diagnose_macro_regime(
-                    btc_candles_1h=candles_1h,
-                    fng_index=fng,
-                    background=True,
-                )
-                self.context.logger.info("🚀 [거시 레짐 선제 웜업] 백그라운드 AI 거시 진단 비동기 요청 완료")
-        except Exception as exc:
-            self.context.logger.debug("거시 레짐 선제 웜업 예외 (무시): %s", exc)
+        run_macro_regime_warmup(
+            profile=self.profile,
+            context=self.context,
+            analyzer=self.analyzer,
+            fetch_fng_index=get_fear_and_greed_index,
+        )
 
     def _capture_rest_metrics(self) -> dict[str, float]:
         """사이클 전후의 공용 REST 계측값을 비교하기 위한 안전한 스냅샷을 반환한다."""

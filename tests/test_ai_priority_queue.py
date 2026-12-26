@@ -183,9 +183,19 @@ class AIPriorityQueueTests(unittest.TestCase):
         prefix.krw_available = 100_000.0
         config.min_order_krw = 5000.0
 
-        with patch("trading_runtime.entry_signal", side_effect=mock_entry_signal):
-            with patch.dict(os.environ, {"MAX_AI_CANDIDATES_PER_CYCLE": "2"}):
-                engine.run_market_loop(prefix)
+        with (
+            patch("trading_runtime.entry_signal", side_effect=mock_entry_signal),
+            patch(
+                "gemini_telemetry.GeminiTelemetry.get_daily_quota_budget",
+                return_value={"is_critical": False, "is_tight": False, "is_exhausted": False},
+            ),
+            patch(
+                "gemini_telemetry.GeminiTelemetry.get_pacing_budget",
+                return_value={"is_pacing_restricted": False, "allowed_candidates": 4},
+            ),
+            patch.dict(os.environ, {"MAX_AI_CANDIDATES_PER_CYCLE": "2"}),
+        ):
+            engine.run_market_loop(prefix)
 
         self.assertEqual(evaluated_order, ["KRW-B", "KRW-C", "KRW-A"])
         self.assertTrue(ai_allowed_for["KRW-B"])
