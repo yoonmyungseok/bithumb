@@ -595,6 +595,31 @@ class TradingOrchestrator:
                 finally:
                     swing_scan_sec = max(0.0, time.monotonic() - swing_started_at)
 
+            # [안 B 관찰 전용] MACRO_RECOVERY 구간에서 메이저(BTC/ETH/SOL) 표본 누락을 막기 위해
+            # 실거래 후보 목록 뒤에 관찰 전용 마커(RECOVERY_OBSERVE)로 중복 없이 덧붙인다.
+            if (
+                StrategyPolicy.is_macro_regime_switch_enabled(ex_key)
+                and StrategyPolicy.is_macro_recovery_shadow_enabled(ex_key)
+                and isinstance(macro_regime_state, dict)
+                and not bool(macro_regime_state.get("allow_trend_swing", True))
+                and bool(macro_regime_state.get("recovery_eligible", False))
+            ):
+                existing_markets = {
+                    str(item.get("market", "")).upper()
+                    for item in screened
+                    if isinstance(item, dict) and item.get("market")
+                } | {m.upper() for m in held if m}
+                for obs_market in StrategyPolicy.MACRO_RECOVERY_OBSERVE_MARKETS:
+                    obs_upper = obs_market.upper()
+                    if obs_upper not in existing_markets and exchange.is_tradeable_market(obs_upper):
+                        screened.append({
+                            "market": obs_upper,
+                            "candidate_type": "RECOVERY_OBSERVE",
+                            "strategy_mode": "RECOVERY_OBSERVE",
+                            "is_held": False,
+                        })
+                        existing_markets.add(obs_upper)
+
             if metrics is not None:
                 metrics["후보스캔"] = candidate_scan_sec
                 metrics["AI후보랭킹"] = ai_ranking_sec

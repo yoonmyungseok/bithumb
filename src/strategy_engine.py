@@ -183,6 +183,12 @@ class StrategyPolicy:
     MACRO_BTC_EMA_PERIOD: int = 60                       # 거시 추세 판정 일봉 확정 EMA 기간 (3.8년 연도별 검증 기반)
     MACRO_BTC_BULL_BUFFER_RATIO: float = 1.000           # 상승/회복장 판정 EMA 대비 버퍼 비율
     MACRO_REGIME_BEAR_BLOCK_SWING: bool = True           # MACRO_BEAR/UNKNOWN 시 신규 추세 스윙 진입 차단
+    # 관찰 전용 MACRO_RECOVERY (실거래 allow_trend_swing 계약 무변경)
+    MACRO_RECOVERY_SHADOW_ENABLED: bool = True           # 하락장 내 반등 구간 스윙 후보 SHADOW_RECOVERY_SWING 기록
+    MACRO_RECOVERY_EMA_PERIOD: int = 20                  # 회복 관찰 판정 BTC 1D 확정 EMA 기간
+    MACRO_RECOVERY_MIN_BTC_7D_PCT: float = 0.0           # 회복 관찰 최소 BTC 7일 변화율 (> 0.0%)
+    MACRO_RECOVERY_REQUIRE_SLOPE_UP: bool = True         # 회복 관찰 1D EMA20 전일 대비 기울기 양수 필수
+    MACRO_RECOVERY_OBSERVE_MARKETS: tuple[str, ...] = ("KRW-BTC", "KRW-ETH", "KRW-SOL")  # 관찰 전용 유입 메이저
     MR_ENABLED: bool = True                              # 하락장 1H 과매도 평균회귀 신호 평가·감사 기록 활성
     MR_ENFORCEMENT_ENABLED: bool = False                 # 기본 관찰/Shadow 모드 (실주문은 거래소별 env로 명시 승인)
     MR_RSI_MAX: float = 25.0                             # 1H 확정봉 Wilder RSI(14) 과매도 상한
@@ -215,6 +221,15 @@ class StrategyPolicy:
     def is_macro_regime_switch_enabled(cls, exchange: str | None = None) -> bool:
         """BTC 1D 거시 레짐 스위치 활성화 여부."""
         return cls._get_bool_env_flag("MACRO_REGIME_SWITCH_ENABLED", cls.MACRO_REGIME_SWITCH_ENABLED, exchange)
+
+    @classmethod
+    def is_macro_recovery_shadow_enabled(cls, exchange: str | None = None) -> bool:
+        """MACRO_RECOVERY 구간 스윙 후보 관찰(Shadow) 기록 활성화 여부 (실거래 영향 없음)."""
+        return cls._get_bool_env_flag(
+            "MACRO_RECOVERY_SHADOW_ENABLED",
+            cls.MACRO_RECOVERY_SHADOW_ENABLED,
+            exchange,
+        )
 
     @classmethod
     def is_mr_enabled(cls, exchange: str | None = None) -> bool:
@@ -1107,6 +1122,11 @@ def classify_btc_macro_regime(
             "btc_close": 0.0,
             "ema100": 0.0,
             "gap_pct": 0.0,
+            "btc_1d_ema20": 0.0,
+            "ema20_gap_pct": 0.0,
+            "ema20_slope_1d": 0.0,
+            "recovery_eligible": False,
+            "recovery_reason": "",
             "allow_trend_swing": False,
             "reason": f"BTC 일봉 확정봉 부족(<{ema_period}일, Fail-Closed 추세 스윙 차단)",
         }
@@ -1119,6 +1139,11 @@ def classify_btc_macro_regime(
             "btc_close": 0.0,
             "ema100": 0.0,
             "gap_pct": 0.0,
+            "btc_1d_ema20": 0.0,
+            "ema20_gap_pct": 0.0,
+            "ema20_slope_1d": 0.0,
+            "recovery_eligible": False,
+            "recovery_reason": "",
             "allow_trend_swing": False,
             "reason": "BTC 일봉 가격 이상(Fail-Closed 추세 스윙 차단)",
         }
@@ -1128,6 +1153,33 @@ def classify_btc_macro_regime(
         btc_7d_change_pct = round((closes[0] / closes[7]) - 1.0, 6)
     is_bull = btc_close >= ema_val * buf
     macro_regime = "MACRO_BULL" if is_bull else "MACRO_BEAR"
+
+    # 관찰 전용 MACRO_RECOVERY 보조 판정 (실거래 allow_trend_swing 계약에는 영향 없음)
+    rec_period = int(StrategyPolicy.MACRO_RECOVERY_EMA_PERIOD)
+    ema20_val = calculate_ema(closes, rec_period) if len(closes) >= rec_period else 0.0
+    ema20_prev = calculate_ema(closes[1:], rec_period) if len(closes) >= rec_period + 1 else 0.0
+    ema20_gap_pct = ((btc_close - ema20_val) / ema20_val * 100.0) if ema20_val > 0 else 0.0
+    ema20_slope_1d = ((ema20_val - ema20_prev) / ema20_prev) if ema20_prev > 0 else 0.0
+    rec_slope_ok = (not StrategyPolicy.MACRO_RECOVERY_REQUIRE_SLOPE_UP) or (ema20_slope_1d > 0.0)
+    rec_7d_ok = (
+        btc_7d_change_pct is not None
+        and btc_7d_change_pct > StrategyPolicy.MACRO_RECOVERY_MIN_BTC_7D_PCT
+    )
+    recovery_eligible = bool(
+        (not is_bull)
+        and ema20_val > 0
+        and btc_close >= ema20_val
+        and rec_7d_ok
+        and rec_slope_ok
+    )
+    recovery_reason = ""
+    if recovery_eligible and btc_7d_change_pct is not None:
+        recovery_reason = (
+            f"1D 종가 >= EMA{rec_period} ({ema20_gap_pct:+.2f}%), "
+            f"BTC 7d {btc_7d_change_pct * 100:+.2f}%, "
+            f"EMA{rec_period} 기울기 {ema20_slope_1d * 100:+.3f}%"
+        )
+
     candle_start = candle_end = None
     # 거래 시각(timestamp) 대신 계산에 사용한 봉의 실제 시작 필드를 사용한다.
     for key, source_tz in (("candle_date_time_utc", timezone.utc), ("candle_date_time_kst", KST)):
@@ -1148,6 +1200,11 @@ def classify_btc_macro_regime(
         "ema100": _round_indicator_value(ema_val, ema_val),
         "gap_pct": round(gap_pct, 2),
         "btc_7d_change_pct": btc_7d_change_pct,
+        "btc_1d_ema20": _round_indicator_value(ema20_val, ema20_val) if ema20_val > 0 else 0.0,
+        "ema20_gap_pct": round(ema20_gap_pct, 2),
+        "ema20_slope_1d": round(ema20_slope_1d, 6),
+        "recovery_eligible": recovery_eligible,
+        "recovery_reason": recovery_reason,
         "btc_1d_candle_start": candle_start,
         "btc_1d_candle_end": candle_end,
         "allow_trend_swing": is_bull,

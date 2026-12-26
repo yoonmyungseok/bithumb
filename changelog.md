@@ -1,5 +1,14 @@
 # 변경 이력
 
+## 2026-12-26
+
+- **안 B 관찰 전용 `MACRO_RECOVERY` 스윙 로그(`SHADOW_RECOVERY_SWING`) 구현**:
+  - `StrategyPolicy`에 관찰 전용 상수·헬퍼(`MACRO_RECOVERY_SHADOW_ENABLED`, `MACRO_RECOVERY_EMA_PERIOD=20`, `MACRO_RECOVERY_MIN_BTC_7D_PCT=0.0`, `MACRO_RECOVERY_REQUIRE_SLOPE_UP=True`, `MACRO_RECOVERY_OBSERVE_MARKETS=("KRW-BTC", "KRW-ETH", "KRW-SOL")`, `is_macro_recovery_shadow_enabled()`)를 추가하고, `classify_btc_macro_regime()`이 기존 `allow_trend_swing` 계약은 무변경으로 유지하면서 관찰 보조 필드(`recovery_eligible`, `btc_1d_ema20`, `ema20_gap_pct`, `ema20_slope_1d`, `recovery_reason`)를 반환하도록 확장했다.
+  - `TradingOrchestrator.select_target_markets()`는 `MACRO_RECOVERY` 구간에서 기존 후보 목록에 없는 메이저 3종만 `candidate_type="RECOVERY_OBSERVE"`로 후미에 중복 없이 추가한다.
+  - `TradingCycleEngine.process_entry_gating()`은 `RECOVERY_OBSERVE`를 MR·AI·실주문 경로와 완전 격리하고, 4H 확정봉 기준 중복 없이 `SHADOW_RECOVERY_SWING`(`MACRO_RECOVERY_OBSERVE`) 감사 로그만 기록한 뒤 `should_continue=True`로 종료한다(일반 후보의 기존 `MACRO_BEAR_SWING_BLOCK` 감사는 유지).
+  - `tests/test_macro_recovery_shadow.py` 및 `docs/project-design/strategy-and-risk.md`를 추가·갱신했다.
+  - 읽기 전용 사후 성과 리포트 CLI `scripts/recovery_shadow_report.py`(`--db`, `--fetch-outcomes`, `--majors-only`, `--no-dedup`, 4H 최대 15일/90봉 기준)와 단위 테스트 `tests/test_recovery_shadow_report.py`를 추가하고 설계 문서를 동기화했다.
+
 ## 2026-12-25
 
 - `StrategyPolicy.MACRO_BTC_EMA_PERIOD`를 `100` → `60`으로 전환하고 `GeminiProvider.SYSTEM_INSTRUCTION`, Groq 거시 분석 프롬프트, 설계 문서, 회귀 테스트를 동기화했다(기존 `ema100`/`btc_1d_ema100` 키는 호환 보존).

@@ -105,6 +105,93 @@ class TradingCycleEngine:
         self._swing_entry_cycle_cache: dict[tuple[str, float, int], tuple[bool, str]] = {}
         self._swing_4h_unavailable_since: dict[str, tuple[float, float]] = {}
         self._last_holding_eval_ts: dict[str, float] = {}
+        self._shadow_recovery_logged_keys: set[tuple[str, str]] = set()
+
+    def _maybe_record_shadow_recovery_swing(
+        self,
+        *,
+        market: str,
+        current_price: float,
+        candles_4h: list[dict[str, Any]] | None,
+        candles_1h: list[dict[str, Any]] | None,
+        macro_state: dict[str, Any],
+        macro_audit: dict[str, Any],
+        is_btc_crashing: bool,
+        audit_decision: Any,
+        signal_exchange: str | None,
+    ) -> None:
+        """MACRO_RECOVERY 구간에서 차단된 스윙 후보를 읽기 전용 SHADOW_RECOVERY_SWING으로 기록한다."""
+        logger = self.context.logger
+        try:
+            if not StrategyPolicy.is_macro_recovery_shadow_enabled(signal_exchange):
+                return
+            if not bool(macro_state.get("recovery_eligible", False)):
+                return
+            is_shock_now, _, _ = StrategyPolicy.is_macro_shock_active(self.exchange_scope)
+            if is_btc_crashing or is_shock_now:
+                return
+            if not candles_4h or current_price <= 0:
+                return
+            completed_4h = select_completed_candles(candles_4h, 20)
+            if not completed_4h:
+                return
+            completed_4h_utc = str(
+                completed_4h[0].get("candle_date_time_utc")
+                or completed_4h[0].get("candle_date_time_kst")
+                or ""
+            )
+            dedup_key = (market.upper(), completed_4h_utc)
+            if completed_4h_utc and dedup_key in self._shadow_recovery_logged_keys:
+                return
+
+            swing_ok, swing_reason = evaluate_swing_trend_entry(
+                candles_4h, current_price, candles_1h=candles_1h,
+            )
+            if not swing_ok:
+                macro_audit["recovery_eval_reject"] = swing_reason
+                return
+
+            exit_plan = calculate_swing_dynamic_exit_plan(
+                current_price, candles_4h, market=market, enabled=True,
+            )
+            recovery_payload = {
+                **macro_audit,
+                "recovery_eligible": True,
+                "recovery_reason": macro_state.get("recovery_reason", ""),
+                "btc_1d_ema20": macro_state.get("btc_1d_ema20", 0.0),
+                "ema20_gap_pct": macro_state.get("ema20_gap_pct", 0.0),
+                "ema20_slope_1d": macro_state.get("ema20_slope_1d", 0.0),
+                "btc_7d_change_pct": macro_state.get("btc_7d_change_pct"),
+                "completed_4h_utc": completed_4h_utc,
+                "is_major": bool(is_major_market(market)),
+                "current_price": current_price,
+                "swing_entry_reason": swing_reason,
+                "exit_plan": {
+                    "is_dynamic": bool(exit_plan.get("is_dynamic", False)),
+                    "stop_dist_pct": exit_plan.get("stop_dist_pct"),
+                    "stop_loss": exit_plan.get("stop_loss"),
+                    "tp1_pct": exit_plan.get("tp1_pct"),
+                    "tp2_pct": exit_plan.get("tp2_pct"),
+                    "target_price": exit_plan.get("target_price"),
+                    "atr_4h_pct": exit_plan.get("atr_4h_pct"),
+                },
+            }
+            logger.info(
+                "🧪 [%s] [MACRO_RECOVERY 관찰] %s (실거래 차단 유지)",
+                market,
+                swing_reason,
+            )
+            audit_decision(
+                market,
+                "SHADOW_RECOVERY_SWING",
+                "MACRO_RECOVERY_OBSERVE",
+                [],
+                recovery_payload,
+            )
+            if completed_4h_utc:
+                self._shadow_recovery_logged_keys.add(dedup_key)
+        except Exception as exc:
+            logger.debug("[%s] SHADOW_RECOVERY_SWING 관찰 기록 예외(무시): %s", market, exc)
 
     def _should_run_holding_eval(
         self,
@@ -1359,6 +1446,7 @@ class TradingCycleEngine:
 
         # BTC 1D EMA100 거시 레짐 스위치 (하락장 신규 추세 스윙 차단 + 1H 과매도 평균회귀 관찰/소액 모드)
         is_holding_for_macro = coin_value >= min_order_krw and avg_buy_price > 0
+        is_recovery_observe_only = str(candidate_type or "").upper() == "RECOVERY_OBSERVE"
         macro_state = market_inputs.macro_regime_state
         if macro_state is None:
             macro_state = getattr(self, "_macro_regime_state", None)
@@ -1379,6 +1467,20 @@ class TradingCycleEngine:
                 "btc_1d_ema100": macro_state.get("ema100"),
                 "btc_1d_cache_status": macro_state.get("btc_1d_cache_status", "UNKNOWN"),
             }
+            # 안 B 관찰 전용 유입 메이저는 MR/실주문/AI 경로로 새어나가지 않도록 관찰 기록 후 즉시 종료한다.
+            if is_recovery_observe_only:
+                self._maybe_record_shadow_recovery_swing(
+                    market=market,
+                    current_price=current_price,
+                    candles_4h=candles_4h,
+                    candles_1h=candles_1h,
+                    macro_state=macro_state,
+                    macro_audit=macro_audit,
+                    is_btc_crashing=is_btc_crashing,
+                    audit_decision=audit_decision,
+                    signal_exchange=entry_profile.signal_exchange,
+                )
+                return EntryGatingResult(should_continue=True)
             mr_enabled = StrategyPolicy.is_mr_enabled(entry_profile.signal_exchange)
             if mr_enabled and candles_1h:
                 is_shock_now, _, _ = StrategyPolicy.is_macro_shock_active(self.exchange_scope)
@@ -1452,6 +1554,18 @@ class TradingCycleEngine:
                             latest_strategy_record=mr_record,
                         )
 
+            self._maybe_record_shadow_recovery_swing(
+                market=market,
+                current_price=current_price,
+                candles_4h=candles_4h,
+                candles_1h=candles_1h,
+                macro_state=macro_state,
+                macro_audit=macro_audit,
+                is_btc_crashing=is_btc_crashing,
+                audit_decision=audit_decision,
+                signal_exchange=entry_profile.signal_exchange,
+            )
+
             if StrategyPolicy.MACRO_REGIME_BEAR_BLOCK_SWING:
                 audit_decision(
                     market,
@@ -1461,6 +1575,10 @@ class TradingCycleEngine:
                     macro_audit,
                 )
                 return EntryGatingResult(should_continue=True)
+
+        # 거시 스위치 비활성화 또는 레짐 전환 직후에도 관찰 전용 마커는 절대 실거래 진입으로 진행하지 않는다.
+        if is_recovery_observe_only:
+            return EntryGatingResult(should_continue=True)
 
         listing_maturity = classify_listing_maturity(
             candles_4h, candles_1h, candles_5m, market_inputs.four_hour_history_status,
