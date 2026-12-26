@@ -1,5 +1,42 @@
 # 변경 이력
 
+## 2026-12-26 Phase 3 P3-2 Stage C-0~C-5 대시보드 프론트엔드 모듈화 최종 마감
+
+- **대시보드 차트·리포트 뷰 모듈 분리 및 Stage D 현행화 (`dashboard/src/modules/charts.js`, `dashboard/src/modules/reports.js`, `dashboard/src/app.js`, `docs/project-design/architecture.md`)**:
+  - 14일 자산 Canvas 차트·일일 이력 테이블·TradingView 종목 차트 모달(`renderDailyPerformanceChart`, `renderDailyHistoryTable`, `showChartModal`, `closeChartModal`)을 `dashboard/src/modules/charts.js`로 분리했다.
+  - 일일 퀀트/외부 시장 보고서 및 24h 종목 분석 보고서 뷰(`fetchReportList`, `loadReport`, `fetchAnalysis24hList`, `loadAnalysis24h` 등 15개 함수)를 `dashboard/src/modules/reports.js`로 분리했다(`dashboard/src/app.js` 2,960줄 → 2,234줄, 최초 5,178줄 대비 56.9% 축소).
+  - `docs/project-design/architecture.md`에 `dashboard/src/modules/` 8개 모듈 구성표를 반영해 Phase 3 `P3-2`를 최종 마감했다.
+- **대시보드 설정·프리셋·변경 이력·백테스트 비교·제어 액션 모달 분리 (`dashboard/src/modules/settings.js`, `dashboard/src/app.js`)**:
+  - `openConfigModal`, `applySelectedPresetToForm`, `saveCurrentAsPreset`, `fetchConfigHistory`, `renderConfigHistoryPanel`, `resetConfigDefaults`, `runConfigBacktest`, `saveAndApplyConfig` 및 제어 액션 모달(`triggerAction`, `confirmAndExecuteAction`, `updateActionTarget`, `closeActionModal`, `formatActionResult`)을 `dashboard/src/modules/settings.js`로 분리했다(`dashboard/src/app.js` 3,583줄 → 2,960줄).
+  - `initSettingsHandlers()` 콜백 주입으로 순환 참조를 제거하고, `window.*` 전역 바인딩과 `X-Dashboard-Action-Token` / `sessionStorage` 토큰 인증 계약을 그대로 보존했다.
+- **대시보드 전략 분석·AI 진단·백테스트 연동 모듈 분리 (`dashboard/src/modules/analytics.js`, `dashboard/src/modules/formatters.js`, `dashboard/src/app.js`)**:
+  - `fetchStrategyAnalytics`, `renderAnalyticsAdvisor`, `runAnalyticsAdvisor`, `runAdvisorBacktest`, `renderAnalyticsGroupList`, `renderStrategyAnalytics`를 `dashboard/src/modules/analytics.js`로 분리하고 `formatStatusTime()`을 `dashboard/src/modules/formatters.js`로 공용화했다(`dashboard/src/app.js` 4,061줄 → 3,583줄).
+  - `window.runAnalyticsAdvisor`, `window.runAdvisorBacktest`, `window.onAnalyticsDaysChange`, `window.refreshStrategyAnalytics` 전역 바인딩과 백테스트 토큰 인증·XSS 방어 계약을 그대로 유지했다.
+- **대시보드 포트폴리오·후보·체결·저널·의사결정 피드 모듈 분리 (`dashboard/src/modules/portfolio.js`, `dashboard/src/app.js`)**:
+  - `renderPositionsTable`, `renderCandidatesTable`, `renderDecisionFeed`, `renderConfirmedFillReport`, `renderRecentTradesTable`, `renderOrderJournalTable` 및 관련 포맷·우선순위·진입가능성 헬퍼를 `dashboard/src/modules/portfolio.js`로 분리했다(`dashboard/src/app.js` 5,125줄 → 4,061줄).
+  - `escapeHtml`·`textContent` 기반 XSS 방어와 `window.onCandidateSearch`·`window.onOrderSearch` 등 기존 `window.*` 전역 바인딩 및 테스트 계약을 그대로 유지했다.
+- **대시보드 `state`·`api` 모듈 분리 (`dashboard/src/modules/state.js`, `dashboard/src/modules/api.js`, `dashboard/src/app.js`)**:
+  - `dashboard/src/app.js` 내부의 전역 `state`, `exchangeNames`를 `dashboard/src/modules/state.js`로, `getApiBaseUrl()`·토큰 저장/헤더 헬퍼(`getStoredActionToken`, `setStoredActionToken`, `buildActionAuthHeaders`)·`apiFetch`/`apiFetchJson`을 `dashboard/src/modules/api.js`로 분리했다.
+  - 기존 `window.*` 전역 바인딩 32개와 `/src/app.js` 정적 서빙·XSS/토큰 인증 계약을 그대로 유지했다.
+
+## 2026-12-26 Phase 3 P3-1 Step 6~10 사이클 구조 리팩터링 최종 마감 및 설계 문서 현행화
+
+- **P3-1 구조 리팩터링 Step 10 및 Stage D 최종 마감 (`src/runtime/market_loop.py`, `src/trading_runtime.py`, `docs/project-design/architecture.md`)**:
+  - `TradingCycleEngine.run_market_loop()` 상단의 AI 예산·BTC 4H 캔들·우선순위 큐 정렬·포트폴리오 유효 베타 산출을 `src/runtime/market_loop.py`의 `prepare_market_loop_context()`로 분리하고, `run_market_loop()` 내부에는 청산(`process_priority_exits`) → 진입(`process_entry_gating`) → 손절(`process_cycle_stop_loss`) → 매수(`process_buy_execution`) 오케스트레이션 루프만 유지해 `inspect.getsource` 계약 및 `mock.patch` 호환성을 보존했다(`src/trading_runtime.py` 745줄 → 660줄).
+  - `docs/project-design/architecture.md`에 `src/runtime/` 12개 모듈 구성표와 `TradingCycleEngine` 파사드 책임을 현행화하여 `P3-1`을 최종 마감했다.
+- **P3-1 구조 리팩터링 Step 9 구현 완료 (`src/runtime/shadow_recovery.py`, `src/runtime/entry_gating.py`, `src/trading_runtime.py`)**:
+  - `TradingCycleEngine._maybe_record_shadow_recovery_swing()` 및 `process_entry_gating()` 본문을 `src/runtime/shadow_recovery.py`(`record_shadow_recovery_swing`)와 `src/runtime/entry_gating.py`(`execute_entry_gating`)로 분리하고 위임 호출로 전환했다(`src/trading_runtime.py` 2,296줄 → 745줄).
+  - 거시 레짐·1H 평균회귀 분기(`_evaluate_macro_regime_and_mr`), 병행 평가 감사 메타데이터(`_populate_parallel_eval_audit_metadata`)를 내부 헬퍼로 정돈하고, `entry_signal`, `recovery_rebound_signal`, `select_completed_candles`, `StrategyPolicy`, `time` 등을 인자로 주입해 `entry_audit_payload` 계약과 기존 `mock.patch` 호환성을 100% 보존했다.
+- **P3-1 구조 리팩터링 Step 8 구현 완료 (`src/runtime/buy_execution.py`, `src/trading_runtime.py`)**:
+  - `TradingCycleEngine.process_buy_execution()` 본문을 `src/runtime/buy_execution.py`의 `execute_buy_execution()`으로 분리하고 위임 호출로 전환했다(`src/trading_runtime.py` 2,819줄 → 2,296줄).
+  - `time`, `StrategyPolicy`, `calculate_planned_entry_price_cap`, `calculate_risk_position_size`, `estimate_cost_adjusted_reward_risk`, `is_major_market`, `evaluate_swing_entry_cached`, `evaluate_swing_trend_entry`, `is_night_session`, `calculate_btc_beta_72h`, `evaluate_buy_orderbook_impact`를 인자로 주입해 기존 `mock.patch` 호환성, Fail-Closed 게이트, 포지션 사이징, 호가 보정 불변식을 100% 보존했다.
+- **P3-1 구조 리팩터링 Step 7 구현 완료 (`src/runtime/priority_exits.py`, `src/trading_runtime.py`)**:
+  - `TradingCycleEngine._should_run_holding_eval()` 및 `process_priority_exits()` 본문을 `src/runtime/priority_exits.py`의 `should_run_holding_eval()`, `execute_priority_exits()`로 분리하고 위임 호출로 전환했다(`src/trading_runtime.py` 3,493줄 → 2,819줄).
+  - `time`, `StrategyPolicy`, `calculate_vwap`, `calculate_ema`, `validate_emergency_exit_safety`, `calculate_partial_take_profit_volume`, `calculate_partial_tp_limit_price`, `evaluate_swing_trend_exit` 등을 인자로 주입하고 `engine._is_bot_managed_position()` / `engine._should_run_holding_eval()`을 경유해 기존 `mock.patch` 호환성, 안전 락(`acquire_exit_lock`/`release_exit_lock`), 수동 자산 보호 계약을 100% 보존했다.
+- **P3-1 구조 리팩터링 Step 6 구현 완료 (`src/runtime/cycle_prefix.py`, `src/trading_runtime.py`)**:
+  - `TradingCycleEngine._load_cycle_environment()` 및 `run_cycle_prefix()` 본문을 `src/runtime/cycle_prefix.py`의 `load_cycle_environment()`, `execute_cycle_prefix()`로 분리하고 위임 호출로 전환했다(`src/trading_runtime.py` 3,909줄 → 3,493줄).
+  - `load_dotenv`, `load_runtime_risk_settings`, `get_kst_now`, `get_kst_now_str`, `get_fear_and_greed_index`, `get_exchange_env_setting`, `format_krw_display`, `GeminiAnalyzer`를 인자로 주입해 기존 `trading_runtime.*` `mock.patch` 호환성과 `CyclePrefixResult` 계약을 100% 유지했다.
+
 ## 2026-12-25 Phase 3 P3-3 운영 위생 정비 및 P3-1 리팩터링 Step 1 설계
 
 - **임시 테스트 파일 Git 추적 제거 및 `.gitignore` 정비 (`.gitignore`, `_test.vbs`, `_wtest.txt`)**:

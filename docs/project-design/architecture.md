@@ -6,11 +6,45 @@ Python과 `process_manager.py` 기반의 업비트 전용 자동매매 시스템
 
 | 구성 | 업비트 | 공통·대시보드 |
 | --- | --- | --- |
-| 진입점 | `src/main_upbit.py`, `src/watchdog_upbit.py` | `exchange_runtime_factory.py`, `trading_runtime.py`, `trading_bot_bootstrap.py` |
+| 진입점 | `src/main_upbit.py`, `src/watchdog_upbit.py` | `exchange_runtime_factory.py`, `trading_runtime.py` (`src/runtime/`), `trading_bot_bootstrap.py` |
 | 통신 | `upbit_api.py`, Public·Private WS | `base_websocket.py` |
 | 상태 | `data/upbit/` | 거래소 범위 원장·`state_store.py` |
 | 로그·내부 API | `logs/trading_upbit.log`, 17980 | `dashboard_server.py`, `process_manager.py`, 7979 |
 | 리포팅/동기화 | - | `src/sheets/` (`sync_worker.py`), 구글 스프레드시트 5분 동기화 |
+
+### `src/runtime/` 사이클 모듈 구성 (`TradingCycleEngine` 위임)
+
+`src/trading_runtime.py`의 `TradingCycleEngine`은 5분 사이클 전체 오케스트레이션 파사드와 기존 import/패치 호환성 경계만 유지하며, 세부 실행 로직은 `src/runtime/` 하위 모듈로 분리되어 있다.
+
+| 모듈 | 역할 |
+| --- | --- |
+| `models.py` | 런타임 설정·컨텍스트·프로필·입출력 DTO 12종 및 `format_krw_display()` |
+| `guards.py` | 긴급청산 안전 검증, 외부 거시 일정 컨텍스트 로더, 이벤트 기반 보유평가 스위치 |
+| `swing_cache.py` | 사이클 단위 스윙 진입 판정 캐시 (`evaluate_swing_entry_cached`) |
+| `cycle_prefix.py` | `.env`/오버라이드 로드(`load_cycle_environment`) 및 사이클 사전 준비(`execute_cycle_prefix`) |
+| `macro_warmup.py` | 봇 기동 시 Groq·Gemini 거시 레짐 선제 웜업(`run_macro_regime_warmup`) |
+| `ai_priority.py` | 사이클 AI 예산 산출(`resolve_cycle_ai_budget`) 및 우선순위 큐 정렬(`sort_markets_by_ai_priority`) |
+| `market_loop.py` | 마켓 루프 사전 컨텍스트(AI 예산·BTC 4H·우선순위 정렬·유효 베타) 준비(`prepare_market_loop_context`) |
+| `priority_exits.py` | 이벤트 기반 보유평가 판정 및 분할익절·트레일링·타임스탑·AI 긴급청산(`execute_priority_exits`) |
+| `shadow_recovery.py` | `MACRO_RECOVERY` 구간 스윙 후보 읽기 전용 관찰 기록(`record_shadow_recovery_swing`) |
+| `entry_gating.py` | 거시 레짐·평균회귀·반등·모멘텀·AI 진입 게이팅 및 감사 페이로드 조립(`execute_entry_gating`) |
+| `cycle_stop_loss.py` | 5분 사이클 손절 검사(`execute_cycle_stop_loss`) |
+| `buy_execution.py` | Fail-Closed 게이트·포지션 사이징·호가 보정·매수 주문 제출(`execute_buy_execution`) |
+
+### `dashboard/src/modules/` 대시보드 프론트엔드 모듈 구성 (`app.js` 진입점)
+
+`dashboard/src/app.js`는 상태 폴링·뷰 라우팅·`window.*` 전역 바인딩 파사드 역할을 유지하며, 도메인 로직은 무빌드 ES Module(`dashboard/src/modules/*.js`)로 분리되어 있다.
+
+| 모듈 | 역할 |
+| --- | --- |
+| `state.js` | 대시보드 전역 `state` 및 `exchangeNames` 단일 원본 |
+| `api.js` | `getApiBaseUrl()`, 세션 제어 토큰(`X-Dashboard-Action-Token`) 헤더 및 `apiFetch`/`apiFetchJson` |
+| `formatters.js` | 원화·퍼센트·시각(`formatStatusTime`)·전략/레짐/체결 배지 포매터 |
+| `portfolio.js` | 보유 포지션·신규 후보·의사결정 피드·확정 체결·최근 거래·주문 저널 렌더링 |
+| `analytics.js` | 전략 분석(`#view-analytics`), AI 진단 카드, 7일 비교 백테스트 연동 |
+| `settings.js` | 제어 액션 모달·설정 모달·프리셋·변경 이력·7일 백테스트 비교 |
+| `charts.js` | 14일 자산 Canvas 차트·일일 이력 테이블·TradingView 종목 차트 모달 |
+| `reports.js` | 일일 퀀트/외부 시장 보고서 및 24h 종목 분석 보고서 뷰 |
 
 ## 핵심 흐름
 
