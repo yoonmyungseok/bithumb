@@ -1082,7 +1082,9 @@ class GeminiAnalyzer:
         candidate_type: str = "CONFIRMED",
     ) -> dict[str, Any]:
         """
-        AI API 소진(429) 시 100% 자립 작동하는 7대 복합 팩터 앙상블 퀀트 엔진
+        AI API 소진(429) 시 100% 자립 작동하는 7대 복합 팩터 앙상블 퀀트 엔진.
+        참고: 업비트 실거래(GeminiProvider)는 is_entry_fail_closed=True로 미도달하며,
+        비-fail-closed 테스트/커스텀 Provider 폴백 경로에서만 사용된다.
         """
         alpha_score = 0
         reasons = []
@@ -1151,11 +1153,20 @@ class GeminiAnalyzer:
         # 판정: 레짐·경로별 StrategyPolicy 알파 기준을 따른다 (60점 고정 BUY 우회 방지)
         normalized_candidate_type = str(candidate_type or "CONFIRMED").upper()
         if normalized_candidate_type == "SWING":
-            buy_threshold = (
-                StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
-                if str(btc_regime or "NORMAL").upper() == "RISK_OFF"
-                else StrategyPolicy.SWING_MIN_ALPHA_SCORE
-            )
+            exchange_scope = str(getattr(getattr(self, "provider", None), "exchange", "default")).lower()
+            use_swing_mtf_alpha = StrategyPolicy.is_swing_mtf_alpha_enabled(exchange_scope)
+            if str(btc_regime or "NORMAL").upper() == "RISK_OFF":
+                buy_threshold = (
+                    StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE_RISK_OFF
+                    if use_swing_mtf_alpha
+                    else StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+                )
+            else:
+                buy_threshold = (
+                    StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE
+                    if use_swing_mtf_alpha
+                    else StrategyPolicy.SWING_MIN_ALPHA_SCORE
+                )
         elif normalized_candidate_type == "MOMENTUM_BREAKOUT":
             buy_threshold = get_momentum_breakout_alpha_threshold(btc_regime, is_night)
         elif normalized_candidate_type == "NEW_LISTING":

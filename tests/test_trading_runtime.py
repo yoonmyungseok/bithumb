@@ -1561,6 +1561,191 @@ class UpbitCycleMarketCapTests(TradingRuntimePrefixTests):
             {"krw_available": 4196.0, "min_order_krw": 5000.0},
         )
 
+    def test_risk_off_swing_entry_gating_uses_mtf_alpha_and_rolling_rs(self):
+        """RISK_OFF 스윙 후단 가드가 MTF 토글(65↔60)과 rolling_rs_composite 우선 참조를 따르는지 검증한다."""
+        profile = ExchangeCycleProfile(
+            exchange_key="upbit",
+            reconcile_label="업비트 ",
+            decision_exchange="upbit",
+            log_prefix="업비트 ",
+            extra_excluded_markets=frozenset(),
+            create_screener=self.create_screener,
+            cycle_start_label="5분 AI 퀀트 트레이딩",
+            tier_label="스마트 자산 티어",
+            tier_top_wording="상위",
+            summary_label="자산 요약",
+            btc_crash_label="비트코인 급락 위험 감지",
+        )
+        candles_4h = [{"trade_price": 100.0} for _ in range(21)]
+        candles_5m = [{"trade_price": 102.0} for _ in range(60)]
+        candles_1h = [{"trade_price": 102.0} for _ in range(60)]
+        cases = [
+            ("true", 62, 0.020, 0.020, "HOLD", "62점 < 65점"),
+            ("true", 66, 0.010, 0.020, "BUY", ""),
+            ("false", 62, 0.020, 0.005, "BUY", ""),
+        ]
+        for flag_val, alpha_score, ticker_rs, rolling_rs, expected_action, expected_substr in cases:
+            with self.subTest(mtf_enabled=flag_val, alpha=alpha_score, ticker_rs=ticker_rs, rolling_rs=rolling_rs):
+                engine = self._build_engine(profile)
+                audit_mock = MagicMock()
+                fake_analyzer = MagicMock()
+                fake_analyzer.analyze.return_value = {
+                    "status": "ACTIVE",
+                    "action": "BUY",
+                    "entry_price": 102.0,
+                    "target_price": 110.0,
+                    "stop_loss": 97.0,
+                    "alloc_pct": 0.25,
+                    "alpha_score": alpha_score,
+                    "reason": "AI BUY 승인",
+                }
+                fake_signal = {
+                    "allow_buy": True,
+                    "reason": "스윙 진입 허용",
+                    "entry_price": 102.0,
+                    "target_price": 110.0,
+                    "stop_loss": 97.0,
+                    "alpha_score": alpha_score,
+                    "pct_b": 0.55,
+                    "is_rs_leader": True,
+                    "entry_type": "SWING",
+                    "strategy_snapshot": {
+                        "factor_breakdown": {"rolling_rs_composite": rolling_rs},
+                        "indicators": {"orderbook_smoothed_ratio": 1.2},
+                    },
+                }
+                inputs = MarketEntryInputs(
+                    exchange=self.exchange,
+                    market="KRW-XRP",
+                    korean_name="리플",
+                    candidate_type="SWING",
+                    candidate_metadata={"strategy_mode": "SWING", "relative_strength": ticker_rs},
+                    analyzer=fake_analyzer,
+                    coin_available=0.0,
+                    avg_buy_price=0.0,
+                    current_price=102.0,
+                    coin_value=0.0,
+                    krw_available=1_000_000.0,
+                    candles_5m=candles_5m,
+                    candles_1h=candles_1h,
+                    orderbook={"orderbook_units": [{"ask_price": 102.0, "bid_price": 102.0, "ask_size": 100.0, "bid_size": 120.0}]},
+                    btc_regime="RISK_OFF",
+                    btc_status_msg="약세",
+                    is_btc_crashing=False,
+                    is_cooldown=False,
+                    is_extreme_fear=False,
+                    is_bot_paused=False,
+                    is_kill_switch=False,
+                    is_entry_ready=True,
+                    dyn_max_pos_pct=0.25,
+                    now_str="2026-12-27 19:00:00",
+                    audit_decision=audit_mock,
+                    candles_4h=candles_4h,
+                    macro_regime_state={"macro_regime": "MACRO_BULL", "allow_trend_swing": True},
+                )
+                with (
+                    patch.dict(os.environ, {"SWING_MTF_ALPHA_ENABLED": flag_val}, clear=False),
+                    patch("trading_runtime.entry_signal", return_value=fake_signal),
+                ):
+                    res = engine.process_entry_gating(inputs)
+                self.assertEqual(res.action, expected_action)
+                if expected_substr:
+                    self.assertIn(expected_substr, res.reason)
+
+    def test_rs_leader_pct_b_cap_aligned_with_entry_signal(self):
+        """RS 주도주(비-스윙·비-돌파)는 %B 0.75 상한으로 차단되고 MOMENTUM_BREAKOUT은 0.90 상한을 유지한다."""
+        profile = ExchangeCycleProfile(
+            exchange_key="upbit",
+            reconcile_label="업비트 ",
+            decision_exchange="upbit",
+            log_prefix="업비트 ",
+            extra_excluded_markets=frozenset(),
+            create_screener=self.create_screener,
+            cycle_start_label="5분 AI 퀀트 트레이딩",
+            tier_label="스마트 자산 티어",
+            tier_top_wording="상위",
+            summary_label="자산 요약",
+            btc_crash_label="비트코인 급락 위험 감지",
+        )
+        candles_5m = [{"trade_price": 100.0} for _ in range(65)]
+        candles_1h = [{"trade_price": 100.0} for _ in range(60)]
+        candles_4h = [{"trade_price": 100.0} for _ in range(25)]
+        for candidate_type, expected_cap, expected_dip_support in [
+            ("CONFIRMED", 0.75, False),
+            ("MOMENTUM_BREAKOUT", 0.90, True),
+        ]:
+            with self.subTest(candidate_type=candidate_type):
+                engine = self._build_engine(profile)
+                audit_mock = MagicMock()
+                fake_analyzer = MagicMock()
+                fake_analyzer.analyze.return_value = {
+                    "status": "ACTIVE",
+                    "action": "BUY",
+                    "entry_price": 100.0,
+                    "target_price": 106.0,
+                    "stop_loss": 97.0,
+                    "alloc_pct": 0.25,
+                    "alpha_score": 80,
+                    "reason": "AI BUY 승인",
+                }
+                fake_signal = {
+                    "allow_buy": candidate_type == "MOMENTUM_BREAKOUT",
+                    "reason": "진입 테스트",
+                    "entry_price": 100.0,
+                    "target_price": 106.0,
+                    "stop_loss": 97.0,
+                    "alpha_score": 80,
+                    "pct_b": 0.80,
+                    "is_rs_leader": True,
+                    "entry_type": candidate_type,
+                    "momentum_breakout_passed": candidate_type == "MOMENTUM_BREAKOUT",
+                    "strategy_snapshot": {
+                        "factor_breakdown": {},
+                        "indicators": {
+                            "orderbook_smoothed_ratio": 1.2,
+                            "rebound_confirmed": True,
+                            "macd_slope": 0.1,
+                        },
+                    },
+                }
+                inputs = MarketEntryInputs(
+                    exchange=self.exchange,
+                    market="KRW-SOL",
+                    korean_name="솔라나",
+                    candidate_type=candidate_type,
+                    candidate_metadata={"candidate_type": candidate_type, "relative_strength": 0.03},
+                    analyzer=fake_analyzer,
+                    coin_available=0.0,
+                    avg_buy_price=0.0,
+                    current_price=100.0,
+                    coin_value=0.0,
+                    krw_available=1_000_000.0,
+                    candles_5m=candles_5m,
+                    candles_1h=candles_1h,
+                    candles_4h=candles_4h,
+                    orderbook={"orderbook_units": [{"ask_price": 100.0, "bid_price": 100.0, "ask_size": 100.0, "bid_size": 120.0}]},
+                    btc_regime="NORMAL",
+                    btc_status_msg="정상",
+                    is_btc_crashing=False,
+                    is_cooldown=False,
+                    is_extreme_fear=False,
+                    is_bot_paused=False,
+                    is_kill_switch=False,
+                    is_entry_ready=True,
+                    dyn_max_pos_pct=0.25,
+                    now_str="2026-12-27 19:00:00",
+                    audit_decision=audit_mock,
+                    macro_regime_state={"macro_regime": "MACRO_BULL", "allow_trend_swing": True},
+                )
+                with (
+                    patch.dict(os.environ, {"SWING_ONLY_MODE": "false"}, clear=False),
+                    patch("trading_runtime.entry_signal", return_value=fake_signal),
+                ):
+                    engine.process_entry_gating(inputs)
+                payload = audit_mock.call_args[0][4]
+                self.assertEqual(payload["public_market_features"]["pct_b_cap"], expected_cap)
+                self.assertEqual(payload["gating_checks"]["is_dip_support"], expected_dip_support)
+
 
 if __name__ == "__main__":
     unittest.main()

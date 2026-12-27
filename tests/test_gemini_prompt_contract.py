@@ -354,6 +354,68 @@ class TestGeminiEntryPromptContract(unittest.TestCase):
                 self.assertIn(f"- 현재 알파 승인 기준: {expected_score}점 이상", sent_prompt)
                 self.assertIn(f"현재 알파 승인 기준({expected_score}점) 이상", sent_prompt)
 
+    def test_local_quant_swing_uses_mtf_alpha_threshold_toggle(self):
+        """로컬 퀀트 폴백의 SWING 임계값도 MTF 토글 및 레짐(60/65 ↔ 55/60)과 일치해야 한다."""
+        analyzer = GeminiAnalyzer(api_key="test-key")
+        base_kwargs = {
+            "current_price": 1000.0,
+            "mtf_1h": {"trend": "BULLISH"},         # +15
+            "disparity_ma20": 110.0,                # +0 (과열)
+            "bb": {"pct_b": 0.95},
+            "vol_info": {"is_spike": False},        # +5
+            "candle_pattern": "양봉",
+            "trade_strength": {"trade_power_pct": 80.0},  # +0
+            "ob_info": {"spread_pct": 1.0},
+            "dynamic_tp": 1050.0,
+            "dynamic_sl": 970.0,
+            "is_holding": False,
+            "pnl_pct": 0.0,
+            "vwap_info": {"is_above": True},        # +15
+            "macd_acc": {"is_accelerating": True, "momentum_state": "POSITIVE"},  # +15
+            "is_night": False,
+            "candidate_type": "SWING",
+        }
+        # RSI 50(+15) => 총 65점, RSI 40(+10) => 총 60점, RSI 30(+0) => 총 50점
+        # 수급 양호(spread 0.5, power 95 => +10) 대신 위 조합에 맞춰 rsi_val로 60/55점 경계를 직접 검증한다.
+        cases = [
+            # (mtf_enabled, regime, rsi_val, spread, t_power, expected_score, expected_action, expected_marker)
+            ("true", "NORMAL", 40.0, 1.0, 80.0, 60, "BUY", "60/60점"),
+            ("true", "RISK_OFF", 40.0, 1.0, 80.0, 60, "HOLD", "60/100점"),
+            ("false", "RISK_OFF", 40.0, 1.0, 80.0, 60, "BUY", "60/60점"),
+            ("true", "NORMAL", 30.0, 0.5, 95.0, 60, "BUY", "60/60점"),
+        ]
+        for flag_val, regime, rsi_val, spread, t_power, expected_score, expected_action, expected_marker in cases:
+            with self.subTest(mtf_enabled=flag_val, regime=regime, rsi=rsi_val, spread=spread):
+                with patch.dict(os.environ, {"SWING_MTF_ALPHA_ENABLED": flag_val}, clear=False):
+                    res = analyzer._run_local_quant_engine(
+                        **{
+                            **base_kwargs,
+                            "rsi_val": rsi_val,
+                            "trade_strength": {"trade_power_pct": t_power},
+                            "ob_info": {"spread_pct": spread},
+                            "btc_regime": regime,
+                        }
+                    )
+                self.assertEqual(res["alpha_score"], expected_score)
+                self.assertEqual(res["action"], expected_action)
+                self.assertIn(expected_marker, res["reason"])
+
+        # 55점 경계: 1H(+15) + VWAP(+15) + MACD(+5) + RSI 40(+10) + 이격(+0) + 수급(+5? 없음 -> 0) + 거래량(+10) = 55점
+        for flag_val, expected_action in [("true", "HOLD"), ("false", "BUY")]:
+            with self.subTest(mtf_enabled=flag_val, regime="NORMAL", score=55):
+                with patch.dict(os.environ, {"SWING_MTF_ALPHA_ENABLED": flag_val}, clear=False):
+                    res = analyzer._run_local_quant_engine(
+                        **{
+                            **base_kwargs,
+                            "macd_acc": {"is_accelerating": False, "momentum_state": "NEUTRAL"},  # +5
+                            "rsi_val": 40.0,                                                      # +10
+                            "vol_info": {"is_spike": True},                                       # +10
+                            "btc_regime": "NORMAL",
+                        }
+                    )
+                self.assertEqual(res["alpha_score"], 55)
+                self.assertEqual(res["action"], expected_action)
+
 
 if __name__ == "__main__":
     unittest.main()

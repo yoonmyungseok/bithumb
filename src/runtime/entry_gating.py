@@ -1056,7 +1056,7 @@ def execute_entry_gating(
         effective_candidate_type == "SWING"
         or str(candidate_metadata.get("strategy_mode", "")).upper() == "SWING"
     )
-    # 상투/과열 차단 (%B 상한: 스윙은 SWING_MAX_PCT_B, 돌파/RS 주도주는 0.90, 일반 단타는 레짐별 상한)
+    # 상투/과열 차단 (%B 상한: 스윙은 SWING_MAX_PCT_B, 돌파는 0.90, RS 주도주는 entry_signal과 동일하게 최소 0.75 보장)
     sel_pct_b = float(selected_entry.get("pct_b", 0.5))
     cand_rs = float(candidate_metadata.get("relative_strength", 0.0) or getattr(market_inputs, "relative_strength", 0.0) or 0.0)
     is_breakout_mode = (
@@ -1064,14 +1064,19 @@ def execute_entry_gating(
         or str(candidate_metadata.get("candidate_type", "")).upper() == "MOMENTUM_BREAKOUT"
     )
     is_rs_lead_coin = is_rs_leader_fn(cand_rs, btc_regime) or bool(selected_entry.get("is_rs_leader", False))
+    base_pct_b_cap = (
+        strategy_policy.PCT_B_MAX_RISK_OFF
+        if btc_regime == "RISK_OFF"
+        else strategy_policy.PCT_B_MAX
+    )
     if is_swing_candidate:
         pct_b_cap = strategy_policy.SWING_MAX_PCT_B
-    elif is_breakout_mode or is_rs_lead_coin:
+    elif is_breakout_mode:
         pct_b_cap = 0.90
-    elif btc_regime == "RISK_OFF":
-        pct_b_cap = strategy_policy.PCT_B_MAX_RISK_OFF
+    elif is_rs_lead_coin:
+        pct_b_cap = max(base_pct_b_cap, 0.75)
     else:
-        pct_b_cap = strategy_policy.PCT_B_MAX
+        pct_b_cap = base_pct_b_cap
     is_dip_support = sel_pct_b <= pct_b_cap
 
     # 전 레짐 공통 호가 잔량비 하드 가드 (매도벽 우위 추격 진입 차단) + 레짐별 추가 가드
@@ -1094,16 +1099,33 @@ def execute_entry_gating(
     if btc_regime == "RISK_OFF":
         cand_alpha = max(ai_alpha, local_alpha_score, int(selected_entry.get("alpha_score", 0) or 0))
         if is_swing_candidate:
-            # 스윙 후보는 단타용 5m 반등·MACD·72점 허들 대신 스윙 전용 RISK_OFF 기준(60점, RS +1.5%)을 적용한다.
-            min_swing_ro_alpha = strategy_policy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+            # 1차 entry_signal()과 동일하게 MTF 토글(65↔60) 및 rolling_rs_composite 우선 기준으로 단일화한다.
+            use_swing_mtf_alpha = (
+                bool(strategy_policy.is_swing_mtf_alpha_enabled(entry_profile.signal_exchange))
+                if hasattr(strategy_policy, "is_swing_mtf_alpha_enabled")
+                else False
+            )
+            min_swing_ro_alpha = (
+                strategy_policy.SWING_MTF_MIN_ALPHA_SCORE_RISK_OFF
+                if use_swing_mtf_alpha
+                else strategy_policy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+            )
             min_swing_ro_rs_ratio = strategy_policy.SWING_RISK_OFF_MIN_RS_PCT / 100.0
+            snapshot_fb = selected_entry.get("strategy_snapshot", {}).get("factor_breakdown", {})
+            rolling_rs_raw = snapshot_fb.get("rolling_rs_composite") if isinstance(snapshot_fb, dict) else None
+            if use_swing_mtf_alpha and rolling_rs_raw is not None:
+                eff_swing_rs = float(rolling_rs_raw)
+                eff_swing_rs_label = "rolling_RS"
+            else:
+                eff_swing_rs = cand_rs
+                eff_swing_rs_label = "RS"
             if cand_alpha < min_swing_ro_alpha:
                 risk_off_alpha_ok = False
                 risk_off_guard_reason = f"RISK_OFF 스윙 알파 점수 미달({cand_alpha}점 < {min_swing_ro_alpha}점) 매수 차단"
-            elif cand_rs < min_swing_ro_rs_ratio:
+            elif eff_swing_rs < min_swing_ro_rs_ratio:
                 risk_off_alpha_ok = False
                 risk_off_guard_reason = (
-                    f"RISK_OFF 스윙 상대강도 미달(RS {cand_rs * 100.0:+.2f}% < +{strategy_policy.SWING_RISK_OFF_MIN_RS_PCT:.1f}%) 매수 차단"
+                    f"RISK_OFF 스윙 상대강도 미달({eff_swing_rs_label} {eff_swing_rs * 100.0:+.2f}% < +{strategy_policy.SWING_RISK_OFF_MIN_RS_PCT:.1f}%) 매수 차단"
                 )
         else:
             rebound_val = entry_indicators.get("rebound_confirmed", selected_entry.get("rebound_confirmed", True))

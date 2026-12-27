@@ -3238,7 +3238,7 @@ def entry_signal(
     rsi_hard_max = StrategyPolicy.RSI_MAX_NORMAL
     hard_gate_rsi = (rsi_hard_min <= rsi <= rsi_hard_max)
     is_leader = is_rs_leader(relative_strength, regime_upper)
-    # 볼린저 밴드 %B 상한: 일반장 PCT_B_MAX, RISK_OFF PCT_B_MAX_RISK_OFF (entry_signal에서는 RS 주도주 최소 0.75 보장; 후단 entry_gating은 0.90)
+    # 볼린저 밴드 %B 상한: 일반장 PCT_B_MAX, RISK_OFF PCT_B_MAX_RISK_OFF (RS 주도주는 entry_signal·entry_gating 모두 최소 0.75 보장; 돌파 모드만 0.90)
     pct_b_hard_max = (
         StrategyPolicy.PCT_B_MAX_RISK_OFF
         if regime_upper == "RISK_OFF"

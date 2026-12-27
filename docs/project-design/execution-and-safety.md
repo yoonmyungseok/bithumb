@@ -23,6 +23,7 @@ ACK, `OPEN`, `PARTIALLY_FILLED`, Private WebSocket 이벤트는 체결 확정이
 - **계좌 단위 진입 차단:** 한 종목이라도 대사 대기·UNKNOWN 등 미확정 상태가 있으면 같은 거래소의 모든 신규 BUY를 차단한다. 거래소 간 대사 상태는 분리한다.
 - **BUY 관찰 2중 합의 경계:** `TradingCycleEngine.process_entry_gating()`의 `buy_consensus_shadow` 훅은 `refreshed_provider_block` 등 모든 신규 BUY 안전 게이트를 통과한 최종 `BUY` 건에만 비블로킹 관찰 큐 적재를 수행하며, 실매매 주문 제출·가격·비중·`entry_safety` fail-closed 판정에 영향을 주지 않는다.
 - **`SHADOW_BEAR_RS_ALT` 관찰 전용 격리 경계:** `MACRO_BEAR` / `MACRO_UNKNOWN` 구간의 `BEAR_RS_ALT_OBSERVE` 마커 후보는 `src/runtime/entry_gating.py`의 `_evaluate_macro_regime_and_mr()`에서 호가·4H 정배열 점검 후 감사 테이블(`SHADOW_BEAR_RS_ALT`)에만 기록하고 즉시 반환(`should_continue=True`)하며, MR·AI·실주문 경로로 진입하지 않도록 이중 fail-closed로 차단한다. 기본값은 비활성(`MACRO_BEAR_RS_ALT_SHADOW_ENABLED=False`)이며, `CRASH`·매크로 쇼크 시 관찰 기록도 생략한다.
+- **`RISK_OFF` 스윙 이중 검증 및 RS 주도주 `%B` 정렬 경계:** `src/runtime/entry_gating.py`의 `RISK_OFF` 스윙 가드는 `entry_signal()`과 동일하게 `is_swing_mtf_alpha_enabled()` 기준(`65↔60`) 및 `strategy_snapshot.factor_breakdown.rolling_rs_composite` 우선 참조(폴백 `cand_rs`)를 사용한다. RS 주도주(비-스윙·비-돌파) `%B` 상한은 `max(레짐별 상한, 0.75)`로 `entry_signal()`과 일치시키며 `MOMENTUM_BREAKOUT`만 `0.90`을 유지한다.
 - 봇 관리 포지션은 저널의 REST 대사 처리 수량을 매수·매도 순서대로 누적해 판단한다. 해당 필드가 없는 과거 기록은 체결 근거로 추정하지 않으므로 배포 전 별도 확인이 필요하다.
 - 기존 포지션의 보호 청산은 계속 수행한다.
 - 4H 확정봉 장애에 따른 보호 청산은 보유 시간과 독립적으로 최초 실패 관측 후 12시간 연속 장애가 확인될 때 허용한다. 이미 진행 중인 청산은 주문 저널과 청산 락으로 중복 제출을 방지한다.

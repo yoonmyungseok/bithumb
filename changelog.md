@@ -5,8 +5,10 @@
 
 ## 2026-12-27
 
+- **`entry_gating.py` `RISK_OFF` 스윙 이중 검증 단일화 및 RS 주도주 `%B` 0.75 정렬**:
+  - 후단 `RISK_OFF` 스윙 가드를 `is_swing_mtf_alpha_enabled` 기준(`65↔60`)과 `rolling_rs_composite` 우선 참조(폴백 `cand_rs`)로 `entry_signal()`과 단일화하고, RS 주도주(비-스윙·비-돌파) `%B` 상한을 `0.75`로 정렬했다(`MOMENTUM_BREAKOUT`만 `0.90` 유지).
 - **미참조 RS 상수 제거, `SWING` AI 프롬프트 알파 기준 정렬 및 문서·폴백값 정비**:
-  - `StrategyPolicy.RS_LEADER_ALPHA_THRESHOLD_RISK_OFF`(미참조)를 제거하고, `GeminiAnalyzer.analyze()`의 `SWING` 프롬프트 `current_alpha_threshold`를 `is_swing_mtf_alpha_enabled(exchange_scope)` 기준(`60/65` ↔ `55/60`)으로 정렬했다(로컬 폴백 임계값 무변경).
+  - `StrategyPolicy.RS_LEADER_ALPHA_THRESHOLD_RISK_OFF`(미참조)를 제거하고, `GeminiAnalyzer.analyze()`의 `SWING` 프롬프트 `current_alpha_threshold` 및 `_run_local_quant_engine()` 폴백 임계값을 모두 `is_swing_mtf_alpha_enabled(exchange_scope)` 기준(`60/65` ↔ `55/60`)으로 정렬했다(`is_entry_fail_closed=True` 미도달 주석 병기).
   - `src/market_intelligence.py`의 `MACRO_BTC_EMA_PERIOD` 폴백값(`100` → `60`) 통일, `docs/project-design/execution-and-safety.md`의 `SHADOW_BEAR_RS_ALT` 격리 경계 보강 및 `tests/test_gemini_prompt_contract.py` 회귀 테스트를 추가했다.
 - **관찰 전용 `MACRO_BEAR` 알트 RS 주도주 로그(`SHADOW_BEAR_RS_ALT`) 구현 (실거래 진입 규칙 무변경, 기본 비활성 opt-in)**:
   - `StrategyPolicy` 상수·헬퍼(`MACRO_BEAR_RS_ALT_SHADOW_ENABLED=False`, `is_macro_bear_rs_alt_shadow_enabled()` 등)와 `MarketScreener.scan_bear_rs_alt_observe_markets()`(`ticker_seed` 재사용, `CRASH`/쇼크 Fail-Closed), `TradingOrchestrator.select_target_markets()` 후미 유입을 추가했다.
