@@ -301,6 +301,59 @@ class TestGeminiEntryPromptContract(unittest.TestCase):
         self.assertEqual(res["action"], "BUY")
         self.assertLessEqual(res["entry_price"], 1000.0)
 
+    @patch("requests.post")
+    def test_swing_prompt_uses_mtf_alpha_threshold_toggle(self, mock_post):
+        """SWING 프롬프트의 현재 알파 승인 기준이 MTF 토글 및 레짐(60/65 ↔ 55/60)과 일치해야 한다."""
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": (
+                '{"STATUS":"ACTIVE","ACTION":"HOLD","ENTRY_PRICE":1000,'
+                '"TARGET_PRICE":1030,"STOP_LOSS":980,"ALLOC_PCT":0,'
+                '"ALPHA_SCORE":0,"REASON":"판정불가"}'
+            )}]}}]
+        }
+        mock_post.return_value = mock_response
+
+        candles = [
+            {
+                "trade_price": 1000.0,
+                "opening_price": 995.0,
+                "high_price": 1005.0,
+                "low_price": 990.0,
+                "candle_acc_trade_volume": 100.0,
+                "candle_date_time_utc": "2026-09-06T00:00:00",
+            }
+            for _ in range(30)
+        ]
+
+        cases = [
+            ("true", "NORMAL", 60),
+            ("true", "RISK_OFF", 65),
+            ("false", "NORMAL", 55),
+            ("false", "RISK_OFF", 60),
+        ]
+        for flag_val, regime, expected_score in cases:
+            with self.subTest(mtf_enabled=flag_val, regime=regime):
+                analyzer = GeminiAnalyzer(api_key="test-key")
+                if hasattr(analyzer, "_analysis_cache"):
+                    analyzer._analysis_cache.clear()
+                with patch.dict(os.environ, {"SWING_MTF_ALPHA_ENABLED": flag_val}, clear=False):
+                    analyzer.analyze(
+                        market="KRW-TEST",
+                        current_price=1000.0,
+                        candles=candles,
+                        krw_balance=1_000_000.0,
+                        coin_balance=0.0,
+                        avg_buy_price=0.0,
+                        candidate_type="SWING",
+                        entry_policy_mode="STANDARD",
+                        btc_regime=regime,
+                    )
+                sent_prompt = mock_post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
+                self.assertIn(f"- 현재 알파 승인 기준: {expected_score}점 이상", sent_prompt)
+                self.assertIn(f"현재 알파 승인 기준({expected_score}점) 이상", sent_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

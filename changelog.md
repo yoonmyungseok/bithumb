@@ -5,6 +5,9 @@
 
 ## 2026-12-27
 
+- **미참조 RS 상수 제거, `SWING` AI 프롬프트 알파 기준 정렬 및 문서·폴백값 정비**:
+  - `StrategyPolicy.RS_LEADER_ALPHA_THRESHOLD_RISK_OFF`(미참조)를 제거하고, `GeminiAnalyzer.analyze()`의 `SWING` 프롬프트 `current_alpha_threshold`를 `is_swing_mtf_alpha_enabled(exchange_scope)` 기준(`60/65` ↔ `55/60`)으로 정렬했다(로컬 폴백 임계값 무변경).
+  - `src/market_intelligence.py`의 `MACRO_BTC_EMA_PERIOD` 폴백값(`100` → `60`) 통일, `docs/project-design/execution-and-safety.md`의 `SHADOW_BEAR_RS_ALT` 격리 경계 보강 및 `tests/test_gemini_prompt_contract.py` 회귀 테스트를 추가했다.
 - **관찰 전용 `MACRO_BEAR` 알트 RS 주도주 로그(`SHADOW_BEAR_RS_ALT`) 구현 (실거래 진입 규칙 무변경, 기본 비활성 opt-in)**:
   - `StrategyPolicy` 상수·헬퍼(`MACRO_BEAR_RS_ALT_SHADOW_ENABLED=False`, `is_macro_bear_rs_alt_shadow_enabled()` 등)와 `MarketScreener.scan_bear_rs_alt_observe_markets()`(`ticker_seed` 재사용, `CRASH`/쇼크 Fail-Closed), `TradingOrchestrator.select_target_markets()` 후미 유입을 추가했다.
   - `src/runtime/shadow_bear_rs.py`(`record_shadow_bear_rs_alt`)와 `src/runtime/entry_gating.py` 이중 Fail-Closed 가드로 `BEAR_RS_ALT_OBSERVE`의 MR·AI·실주문 진입을 원천 차단하고, 호가·4H 정배열 통과 시 `ticker_rs_24h`/`rolling_rs_composite`를 함께 기록한다.

@@ -926,7 +926,6 @@ class StrategyPolicy:
     RS_LEADER_MIN_RS: float = 0.020                 # BTC 대비 상대강도 +2.0% 이상
     RS_LEADER_EARLY_MAX_CHANGE_RATE: float = 0.150  # 주도주 모멘텀 초입(+15.0% 이하) 확장 허용
     RS_LEADER_BREAKOUT_TOLERANCE: float = 0.992     # 직전 고점 99.2% 이상 근접 지지 양봉 허용
-    RS_LEADER_ALPHA_THRESHOLD_RISK_OFF: int = 50    # 알트코인 독립 매수: RISK_OFF 시 RS 주도주 임계값 50점 일원화 (적극 매수)
 
     @classmethod
     def get_momentum_breakout_alloc_ratio(cls) -> float:

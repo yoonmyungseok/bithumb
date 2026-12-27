@@ -112,7 +112,7 @@ class MarketIntelligenceService:
         btc_close = float(macro_regime_state.get("btc_close", 0.0) or 0.0)
         ema100 = float(macro_regime_state.get("ema100", 0.0) or 0.0)
         gap_pct = macro_regime_state.get("gap_pct")
-        ema_period = int(getattr(StrategyPolicy, "MACRO_BTC_EMA_PERIOD", 100))
+        ema_period = int(getattr(StrategyPolicy, "MACRO_BTC_EMA_PERIOD", 60))
 
         if btc_close > 0 and ema100 > 0:
             gap_str = f" ({float(gap_pct):+.2f}%)" if gap_pct is not None else ""
@@ -272,7 +272,7 @@ class MarketIntelligenceService:
                             else None
                         ),
                         "allow_trend_swing": bool(macro_regime_state.get("allow_trend_swing", False)),
-                        "ema_period": int(getattr(StrategyPolicy, "MACRO_BTC_EMA_PERIOD", 100)),
+                        "ema_period": int(getattr(StrategyPolicy, "MACRO_BTC_EMA_PERIOD", 60)),
                     }
 
                 with self._lock:

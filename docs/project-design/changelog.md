@@ -2,6 +2,10 @@
 
 ## 2026-12-27 MACRO_BEAR 알트 RS 주도주 관찰 전용(`SHADOW_BEAR_RS_ALT`) 추가
 
+- **미참조 상수 정리 및 `SWING` AI 프롬프트 알파 기준 정렬 (`src/strategy_engine.py`, `src/gemini_analyzer.py`, `src/market_intelligence.py`, `docs/project-design/execution-and-safety.md`)**:
+  - `src/`·`tests/`에서 미참조 상태였던 `StrategyPolicy.RS_LEADER_ALPHA_THRESHOLD_RISK_OFF`를 제거했다(과거 변경 이력은 보존).
+  - `GeminiAnalyzer.analyze()`의 `SWING` `current_alpha_threshold` 계산(`1420`행 부근)을 `StrategyPolicy.is_swing_mtf_alpha_enabled(exchange_scope)` 기준(`60/65` ↔ 롤백 시 `55/60`)으로 정렬해 `policy_details`와 프롬프트 승인 기준 간 불일치를 해소했다(`_run_local_quant_engine()` 로컬 폴백 임계값은 미변경).
+  - `src/market_intelligence.py`의 `MACRO_BTC_EMA_PERIOD` 폴백값을 `60`으로 통일하고, `docs/project-design/execution-and-safety.md`에 `SHADOW_BEAR_RS_ALT` 이중 Fail-Closed 격리 경계를 추가했다.
 - **관찰 전용 알트 RS 주도주 기록 파이프라인 구현 (실거래 진입 규칙 무변경, 기본 비활성 opt-in)**:
   - `StrategyPolicy`에 `MACRO_BEAR_RS_ALT_SHADOW_ENABLED=False` 및 필터 상수(`MIN_RS_PCT=2.0`, `MIN_CHANGE_RATE=0.005`, `MAX_CHANGE_RATE=0.150`, `MIN_TRADE_VALUE_KRW=100억`, `TOP_COUNT=3`, `REQUIRE_4H_TREND=True`)와 거래소 우선 env 헬퍼 `is_macro_bear_rs_alt_shadow_enabled()`를 추가했다(`src/strategy_engine.py`, `.env.sample`).
   - `MarketScreener.scan_bear_rs_alt_observe_markets()`가 기존 `ticker_seed`를 재사용해 추가 티커 REST 호출 없이 알트 RS 주도주 후보(`BEAR_RS_ALT_OBSERVE`)를 선별하며(`CRASH`/매크로 쇼크 Fail-Closed), `TradingOrchestrator.select_target_markets()`가 `MACRO_BEAR`/`MACRO_UNKNOWN` 구간에서 `RECOVERY_OBSERVE` 후미에 중복 없이 추가한다.

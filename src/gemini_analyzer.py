@@ -1416,11 +1416,20 @@ class GeminiAnalyzer:
 
         # 6. 현재 StrategyPolicy를 AI 요청에도 그대로 주입해 정책 불일치를 방지한다.
         if normalized_candidate_type == "SWING":
-            current_alpha_threshold = (
-                StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
-                if regime_upper == "RISK_OFF"
-                else StrategyPolicy.SWING_MIN_ALPHA_SCORE
-            )
+            # entry_signal()과 동일하게 MTF 알파 토글(롤백 시 55/60 복귀) 기준으로 프롬프트 승인선을 맞춘다.
+            use_swing_mtf_alpha = StrategyPolicy.is_swing_mtf_alpha_enabled(exchange_scope)
+            if regime_upper == "RISK_OFF":
+                current_alpha_threshold = (
+                    StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE_RISK_OFF
+                    if use_swing_mtf_alpha
+                    else StrategyPolicy.SWING_MIN_ALPHA_SCORE_RISK_OFF
+                )
+            else:
+                current_alpha_threshold = (
+                    StrategyPolicy.SWING_MTF_MIN_ALPHA_SCORE
+                    if use_swing_mtf_alpha
+                    else StrategyPolicy.SWING_MIN_ALPHA_SCORE
+                )
             policy_details = (
                 "중기/추세추종 스윙(SWING) 전용 경로입니다. 대형 메이저 및 24h 거래대금 100억 원 이상 우량 알트코인을 대상으로 하며, "
                 "4시간봉 확정 EMA20 상단 지지(>= +0.5%)와 1시간봉 EMA20/EMA50 정배열·추세 지지를 필수 검증합니다. "
