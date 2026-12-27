@@ -1069,3 +1069,153 @@ class MarketScreener:
             logger.error("평균회귀 마켓 스크리닝 중 오류: %s", exc)
             return []
 
+    def scan_bear_rs_alt_observe_markets(
+        self,
+        top_count: int = 3,
+        held_markets: list[str] | None = None,
+        excluded_markets: set[str] | frozenset[str] | None = None,
+        btc_regime: str = "RISK_OFF",
+        ticker_seed: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        거시 하락장(MACRO_BEAR/MACRO_UNKNOWN) 알트 RS 주도주 관찰 전용(Shadow) 후보 스크리닝.
+        - BTC CRASH 또는 매크로 쇼크 중에는 빈 리스트를 반환한다 (Fail-Closed).
+        - 메이저 3종(RECOVERY_OBSERVE 대상), 스테이블, 유의/경고, 보유, 수동 보호, 기유입 제외 종목을 배제한다.
+        - ticker_seed가 제공되면 추가 전종목 티커 REST 호출 없이 재사용한다.
+        - 실주문·AI 분석 경로에는 절대 사용되지 않는 BEAR_RS_ALT_OBSERVE 마커만 반환한다.
+        """
+        cap = max(0, int(top_count or 0))
+        if cap <= 0:
+            return []
+        regime_upper = str(btc_regime or "RISK_OFF").upper()
+        if regime_upper in ("CRASH", "BEAR_VOLATILE"):
+            return []
+        ex_scope = str(self._exchange_name() or "upbit").lower()
+        shock_raw = StrategyPolicy.is_macro_shock_active(ex_scope)
+        is_macro_shock = bool(shock_raw[0]) if isinstance(shock_raw, (tuple, list)) else bool(shock_raw)
+        if is_macro_shock:
+            return []
+
+        held_set = {str(m).upper() for m in (held_markets or []) if m}
+        excluded_set = {str(m).upper() for m in (excluded_markets or set()) if m}
+        excluded_manual = get_excluded_manual_holdings()
+
+        try:
+            warning_markets: set[str] = set()
+            all_markets_data = []
+            try:
+                all_markets_data = self.api.get_all_markets(is_details=True)
+            except TypeError:
+                all_markets_data = self.api.get_all_markets()
+
+            krw_market_codes: list[str] = []
+            for m in (all_markets_data or []):
+                if not isinstance(m, dict):
+                    continue
+                code = str(m.get("market", "")).upper()
+                if not code.startswith("KRW-"):
+                    continue
+                is_warning = (
+                    (isinstance(m.get("market_event"), dict) and m.get("market_event", {}).get("warning") is True)
+                    or m.get("market_warning") in ("CAUTION", "WARNING")
+                )
+                if is_warning:
+                    warning_markets.add(code)
+                    continue
+                krw_market_codes.append(code)
+
+            if ticker_seed:
+                all_tickers = [t for t in ticker_seed if isinstance(t, dict)]
+            else:
+                if not krw_market_codes:
+                    return []
+                chunk_size = 50
+                all_tickers = []
+                get_tickers_fn = getattr(self.api, "get_tickers", None)
+                if callable(get_tickers_fn):
+                    for i in range(0, len(krw_market_codes), chunk_size):
+                        chunk = krw_market_codes[i : i + chunk_size]
+                        all_tickers.extend(get_tickers_fn(chunk) or [])
+                elif callable(getattr(self.api, "get_ticker", None)):
+                    ticker_res = self.api.get_ticker(krw_market_codes)
+                    if isinstance(ticker_res, list):
+                        all_tickers.extend(ticker_res)
+                    elif isinstance(ticker_res, dict):
+                        all_tickers.append(ticker_res)
+                if all_tickers:
+                    self.last_scan_tickers = list(all_tickers)
+
+            if not all_tickers:
+                return []
+
+            btc_ticker = next((t for t in all_tickers if str(t.get("market", "")).upper() == "KRW-BTC"), None)
+            btc_change_rate = (
+                _safe_float(btc_ticker.get("signed_change_rate", btc_ticker.get("change_rate", 0.0)))
+                if btc_ticker
+                else 0.0
+            )
+            min_rs_ratio = StrategyPolicy.MACRO_BEAR_RS_ALT_MIN_RS_PCT / 100.0
+            min_chg = StrategyPolicy.MACRO_BEAR_RS_ALT_MIN_CHANGE_RATE
+            max_chg = StrategyPolicy.MACRO_BEAR_RS_ALT_MAX_CHANGE_RATE
+            min_val = StrategyPolicy.MACRO_BEAR_RS_ALT_MIN_TRADE_VALUE_KRW
+
+            candidates: list[dict[str, Any]] = []
+            for t in all_tickers:
+                market = str(t.get("market", "")).upper()
+                if not market.startswith("KRW-"):
+                    continue
+                if market in warning_markets:
+                    continue
+                if (
+                    market in EXCLUDED_STABLE_MARKETS
+                    or market in EXCLUDED_MAJOR_SCALPING_MARKETS
+                    or market in held_set
+                    or market in excluded_set
+                    or market in excluded_manual
+                    or market.replace("KRW-", "") in excluded_manual
+                ):
+                    continue
+                trade_price = _safe_float(t.get("trade_price"))
+                change_rate = _safe_float(t.get("signed_change_rate", t.get("change_rate")))
+                acc_price_24h = _safe_float(t.get("acc_trade_price_24h", t.get("acc_trade_value_24h", 0.0)))
+                if trade_price <= 0 or acc_price_24h < min_val:
+                    continue
+                if change_rate < min_chg or change_rate > max_chg:
+                    continue
+                relative_strength = change_rate - btc_change_rate
+                if relative_strength < min_rs_ratio:
+                    continue
+
+                rs_score = (relative_strength * 100.0) + (math.log10(max(1.0, acc_price_24h)) * 2.0)
+                candidates.append({
+                    "market": market,
+                    "trade_price": trade_price,
+                    "change_rate": change_rate,
+                    "acc_trade_price_24h": acc_price_24h,
+                    "relative_strength": relative_strength,
+                    "score": rs_score,
+                    "is_major": False,
+                    "candidate_type": "BEAR_RS_ALT_OBSERVE",
+                    "strategy_mode": "BEAR_RS_ALT_OBSERVE",
+                    "is_held": False,
+                })
+
+            candidates.sort(key=lambda x: x.get("score", 0.0), reverse=True)
+            selected = candidates[:cap]
+            if selected:
+                summary = ", ".join(
+                    f"{c['market']}(chg {c['change_rate'] * 100:+.1f}%, RS {c['relative_strength'] * 100:+.1f}%)"
+                    for c in selected
+                )
+                logger.info(
+                    "🧪 [알트 RS 관찰 스캔] 후보 풀=%d개 ➜ 상위 %d/%d개: %s",
+                    len(candidates),
+                    len(selected),
+                    cap,
+                    summary,
+                )
+            return selected
+        except Exception as exc:
+            logger.debug("알트 RS 주도주 관찰 스크리닝 예외(무시): %s", exc)
+            return []
+

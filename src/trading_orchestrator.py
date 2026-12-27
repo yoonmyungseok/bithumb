@@ -620,6 +620,43 @@ class TradingOrchestrator:
                         })
                         existing_markets.add(obs_upper)
 
+            # [관찰 전용] MACRO_BEAR 구간 알트 RS 주도주 표본 누락을 막기 위해
+            # 실거래/RECOVERY_OBSERVE 후보 목록 뒤에 BEAR_RS_ALT_OBSERVE 마커로 중복 없이 덧붙인다.
+            if (
+                StrategyPolicy.is_macro_regime_switch_enabled(ex_key)
+                and StrategyPolicy.is_macro_bear_rs_alt_shadow_enabled(ex_key)
+                and isinstance(macro_regime_state, dict)
+                and not bool(macro_regime_state.get("allow_trend_swing", True))
+                and hasattr(screener, "scan_bear_rs_alt_observe_markets")
+            ):
+                existing_markets_rs = {
+                    str(item.get("market", "")).upper()
+                    for item in screened
+                    if isinstance(item, dict) and item.get("market")
+                } | {m.upper() for m in held if m}
+                try:
+                    rs_seed = ticker_seed or getattr(screener, "last_scan_tickers", None) or []
+                    bear_rs_candidates = screener.scan_bear_rs_alt_observe_markets(
+                        top_count=StrategyPolicy.MACRO_BEAR_RS_ALT_TOP_COUNT,
+                        held_markets=held,
+                        excluded_markets=existing_markets_rs,
+                        btc_regime=btc_regime,
+                        ticker_seed=rs_seed,
+                    )
+                    for item in (bear_rs_candidates or []):
+                        obs_market = str(item.get("market", "")).upper() if isinstance(item, dict) else ""
+                        if obs_market and obs_market not in existing_markets_rs and exchange.is_tradeable_market(obs_market):
+                            screened.append({
+                                **item,
+                                "market": obs_market,
+                                "candidate_type": "BEAR_RS_ALT_OBSERVE",
+                                "strategy_mode": "BEAR_RS_ALT_OBSERVE",
+                                "is_held": False,
+                            })
+                            existing_markets_rs.add(obs_market)
+                except Exception as exc:
+                    self.logger.debug("알트 RS 관찰 후보 스크리닝 예외(무시): %s", exc)
+
             if metrics is not None:
                 metrics["후보스캔"] = candidate_scan_sec
                 metrics["AI후보랭킹"] = ai_ranking_sec

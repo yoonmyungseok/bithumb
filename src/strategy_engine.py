@@ -189,6 +189,14 @@ class StrategyPolicy:
     MACRO_RECOVERY_MIN_BTC_7D_PCT: float = 0.0           # 회복 관찰 최소 BTC 7일 변화율 (> 0.0%)
     MACRO_RECOVERY_REQUIRE_SLOPE_UP: bool = True         # 회복 관찰 1D EMA20 전일 대비 기울기 양수 필수
     MACRO_RECOVERY_OBSERVE_MARKETS: tuple[str, ...] = ("KRW-BTC", "KRW-ETH", "KRW-SOL")  # 관찰 전용 유입 메이저
+    # 관찰 전용 MACRO_BEAR 알트 RS 주도주 (실거래 allow_trend_swing 계약 무변경, 기본 비활성 opt-in)
+    MACRO_BEAR_RS_ALT_SHADOW_ENABLED: bool = False       # 하락장 알트 RS 주도주 SHADOW_BEAR_RS_ALT 기록 (기본 False)
+    MACRO_BEAR_RS_ALT_MIN_RS_PCT: float = 2.0            # 최소 BTC 대비 당일 상대강도 (+2.0%, RS_LEADER_MIN_RS 정합)
+    MACRO_BEAR_RS_ALT_MIN_CHANGE_RATE: float = 0.005     # 최소 당일 상승률 (+0.5%, 단순 덜 하락 종목 배제)
+    MACRO_BEAR_RS_ALT_MAX_CHANGE_RATE: float = 0.150     # 최대 당일 상승률 (+15.0%, 급등 상투 제외)
+    MACRO_BEAR_RS_ALT_MIN_TRADE_VALUE_KRW: float = 10_000_000_000.0  # 최소 24시간 거래대금 (100억 원)
+    MACRO_BEAR_RS_ALT_TOP_COUNT: int = 3                 # 사이클당 관찰 전용 유입 최대 알트 종목 수
+    MACRO_BEAR_RS_ALT_REQUIRE_4H_TREND: bool = True      # 4H 추세 정배열(evaluate_swing_trend_entry) 통과 시에만 기록
     MR_ENABLED: bool = True                              # 하락장 1H 과매도 평균회귀 신호 평가·감사 기록 활성
     MR_ENFORCEMENT_ENABLED: bool = False                 # 기본 관찰/Shadow 모드 (실주문은 거래소별 env로 명시 승인)
     MR_RSI_MAX: float = 25.0                             # 1H 확정봉 Wilder RSI(14) 과매도 상한
@@ -228,6 +236,15 @@ class StrategyPolicy:
         return cls._get_bool_env_flag(
             "MACRO_RECOVERY_SHADOW_ENABLED",
             cls.MACRO_RECOVERY_SHADOW_ENABLED,
+            exchange,
+        )
+
+    @classmethod
+    def is_macro_bear_rs_alt_shadow_enabled(cls, exchange: str | None = None) -> bool:
+        """MACRO_BEAR 구간 알트 RS 주도주 관찰(Shadow) 기록 활성화 여부 (기본 False, 실거래 무영향)."""
+        return cls._get_bool_env_flag(
+            "MACRO_BEAR_RS_ALT_SHADOW_ENABLED",
+            cls.MACRO_BEAR_RS_ALT_SHADOW_ENABLED,
             exchange,
         )
 
@@ -939,7 +956,7 @@ class StrategyPolicy:
 
     @classmethod
     def get_momentum_early_max_change_rate(cls, relative_strength: float = 0.0) -> float:
-        """환경 변수 또는 기본 상한 반환. RS 주도주(RS >= 2.0%)는 최대 12.0%까지 초입으로 인정"""
+        """환경 변수 또는 기본 상한 반환. RS 주도주(RS >= 2.0%)는 기본 최대 15.0%까지 초입으로 인정"""
         raw = os.getenv("MOMENTUM_EARLY_MAX_CHANGE_RATE", "").strip()
         if raw:
             try:
@@ -3222,7 +3239,7 @@ def entry_signal(
     rsi_hard_max = StrategyPolicy.RSI_MAX_NORMAL
     hard_gate_rsi = (rsi_hard_min <= rsi <= rsi_hard_max)
     is_leader = is_rs_leader(relative_strength, regime_upper)
-    # 볼린저 밴드 %B 상한: 일반장 0.80, RISK_OFF 0.85 (RS 주도주는 0.90까지 허용)
+    # 볼린저 밴드 %B 상한: 일반장 PCT_B_MAX, RISK_OFF PCT_B_MAX_RISK_OFF (entry_signal에서는 RS 주도주 최소 0.75 보장; 후단 entry_gating은 0.90)
     pct_b_hard_max = (
         StrategyPolicy.PCT_B_MAX_RISK_OFF
         if regime_upper == "RISK_OFF"

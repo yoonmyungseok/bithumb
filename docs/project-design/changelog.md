@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 2026-12-27 MACRO_BEAR 알트 RS 주도주 관찰 전용(`SHADOW_BEAR_RS_ALT`) 추가
+
+- **관찰 전용 알트 RS 주도주 기록 파이프라인 구현 (실거래 진입 규칙 무변경, 기본 비활성 opt-in)**:
+  - `StrategyPolicy`에 `MACRO_BEAR_RS_ALT_SHADOW_ENABLED=False` 및 필터 상수(`MIN_RS_PCT=2.0`, `MIN_CHANGE_RATE=0.005`, `MAX_CHANGE_RATE=0.150`, `MIN_TRADE_VALUE_KRW=100억`, `TOP_COUNT=3`, `REQUIRE_4H_TREND=True`)와 거래소 우선 env 헬퍼 `is_macro_bear_rs_alt_shadow_enabled()`를 추가했다(`src/strategy_engine.py`, `.env.sample`).
+  - `MarketScreener.scan_bear_rs_alt_observe_markets()`가 기존 `ticker_seed`를 재사용해 추가 티커 REST 호출 없이 알트 RS 주도주 후보(`BEAR_RS_ALT_OBSERVE`)를 선별하며(`CRASH`/매크로 쇼크 Fail-Closed), `TradingOrchestrator.select_target_markets()`가 `MACRO_BEAR`/`MACRO_UNKNOWN` 구간에서 `RECOVERY_OBSERVE` 후미에 중복 없이 추가한다.
+  - `src/runtime/shadow_bear_rs.py`(`record_shadow_bear_rs_alt`), `src/trading_runtime.py`, `src/runtime/entry_gating.py` 이중 Fail-Closed 가드를 통해 AI·MR·실주문 경로 진입을 원천 차단하고, 호가·4H 정배열 충족 시 `ticker_rs_24h`와 `rolling_rs_composite`를 함께 `SHADOW_BEAR_RS_ALT`(`MACRO_BEAR_RS_ALT_OBSERVE`)로 4H 확정봉당 1회 기록한다.
+  - 읽기 전용 사후 성과 CLI `scripts/bear_rs_shadow_report.py`와 회귀 테스트 `tests/test_macro_bear_rs_alt_shadow.py`를 추가하고, `docs/project-design/strategy-and-risk.md`와 저위험 주석·독스트링(`cycle_prefix.py`, `strategy_engine.py`, `.env.sample`)을 동기화했다.
+
 ## 2026-12-26 Phase 3 P3-2 Stage C-0~C-5 대시보드 프론트엔드 모듈화 최종 마감
 
 - **대시보드 차트·리포트 뷰 모듈 분리 및 Stage D 현행화 (`dashboard/src/modules/charts.js`, `dashboard/src/modules/reports.js`, `dashboard/src/app.js`, `docs/project-design/architecture.md`)**:

@@ -18,6 +18,7 @@ from order_safety import (
     calculate_risk_position_size,
     evaluate_buy_orderbook_impact,
 )
+from order_safety.orderbook import calculate_tick_ratio
 from risk_controls import estimate_cost_adjusted_reward_risk
 from risk_manager import get_fear_and_greed_index, get_kst_now, get_kst_now_str
 from runtime import evaluate_swing_entry_cached
@@ -57,6 +58,7 @@ from runtime.models import (
     ExchangeExitProfile as ExchangeExitProfile,
 )
 from runtime.priority_exits import execute_priority_exits, should_run_holding_eval
+from runtime.shadow_bear_rs import record_shadow_bear_rs_alt
 from runtime.shadow_recovery import record_shadow_recovery_swing
 from runtime_config import get_exchange_env_setting, load_runtime_risk_settings
 from strategy_engine import (
@@ -68,6 +70,7 @@ from strategy_engine import (
     calculate_portfolio_effective_btc_beta,
     calculate_position_stop,
     calculate_relative_strength,
+    calculate_rolling_relative_strength,
     calculate_swing_dynamic_exit_plan,
     calculate_vwap,
     classify_listing_maturity,
@@ -110,6 +113,7 @@ class TradingCycleEngine:
         self._swing_4h_unavailable_since: dict[str, tuple[float, float]] = {}
         self._last_holding_eval_ts: dict[str, float] = {}
         self._shadow_recovery_logged_keys: set[tuple[str, str]] = set()
+        self._shadow_bear_rs_logged_keys: set[tuple[str, str]] = set()
 
     def _maybe_record_shadow_recovery_swing(
         self,
@@ -141,6 +145,45 @@ class TradingCycleEngine:
             evaluate_swing_trend_entry_fn=evaluate_swing_trend_entry,
             calculate_swing_dynamic_exit_plan_fn=calculate_swing_dynamic_exit_plan,
             is_major_market_fn=is_major_market,
+        )
+
+    def _maybe_record_shadow_bear_rs_alt(
+        self,
+        *,
+        market: str,
+        current_price: float,
+        candles_4h: list[dict[str, Any]] | None,
+        candles_1h: list[dict[str, Any]] | None,
+        btc_candles_4h: list[dict[str, Any]] | None,
+        orderbook: dict[str, Any] | None,
+        candidate_metadata: dict[str, Any] | None,
+        macro_state: dict[str, Any],
+        macro_audit: dict[str, Any],
+        is_btc_crashing: bool,
+        audit_decision: Any,
+        signal_exchange: str | None,
+    ) -> None:
+        """MACRO_BEAR 구간 알트 RS 주도주를 읽기 전용 SHADOW_BEAR_RS_ALT로 기록한다."""
+        record_shadow_bear_rs_alt(
+            self,
+            market=market,
+            current_price=current_price,
+            candles_4h=candles_4h,
+            candles_1h=candles_1h,
+            btc_candles_4h=btc_candles_4h,
+            orderbook=orderbook,
+            candidate_metadata=candidate_metadata,
+            macro_state=macro_state,
+            macro_audit=macro_audit,
+            is_btc_crashing=is_btc_crashing,
+            audit_decision=audit_decision,
+            signal_exchange=signal_exchange,
+            strategy_policy=StrategyPolicy,
+            select_completed_candles_fn=select_completed_candles,
+            evaluate_swing_trend_entry_fn=evaluate_swing_trend_entry,
+            calculate_rolling_relative_strength_fn=calculate_rolling_relative_strength,
+            calculate_swing_dynamic_exit_plan_fn=calculate_swing_dynamic_exit_plan,
+            calculate_tick_ratio_fn=calculate_tick_ratio,
         )
 
     def _should_run_holding_eval(

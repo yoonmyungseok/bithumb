@@ -27,6 +27,7 @@ Python과 `process_manager.py` 기반의 업비트 전용 자동매매 시스템
 | `market_loop.py` | 마켓 루프 사전 컨텍스트(AI 예산·BTC 4H·우선순위 정렬·유효 베타) 준비(`prepare_market_loop_context`) |
 | `priority_exits.py` | 이벤트 기반 보유평가 판정 및 분할익절·트레일링·타임스탑·AI 긴급청산(`execute_priority_exits`) |
 | `shadow_recovery.py` | `MACRO_RECOVERY` 구간 스윙 후보 읽기 전용 관찰 기록(`record_shadow_recovery_swing`) |
+| `shadow_bear_rs.py` | `MACRO_BEAR` 구간 알트 RS 주도주 읽기 전용 관찰 기록(`record_shadow_bear_rs_alt`) |
 | `entry_gating.py` | 거시 레짐·평균회귀·반등·모멘텀·AI 진입 게이팅 및 감사 페이로드 조립(`execute_entry_gating`) |
 | `cycle_stop_loss.py` | 5분 사이클 손절 검사(`execute_cycle_stop_loss`) |
 | `buy_execution.py` | Fail-Closed 게이트·포지션 사이징·호가 보정·매수 주문 제출(`execute_buy_execution`) |

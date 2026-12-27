@@ -246,7 +246,8 @@ def execute_cycle_prefix(
     if hasattr(ctx.risk_guard, "set_current_regime"):
         ctx.risk_guard.set_current_regime(btc_regime)
     ctx.trailing_tracker.set_macro_defensive_mode(is_btc_crashing)
-    # BTC 1D EMA100 거시 추세를 사이클당 1회 판정한다. 일봉 캐시는 09:00 KST에 만료된다.
+    # BTC 1D EMA60(MACRO_BTC_EMA_PERIOD) 거시 추세를 사이클당 1회 판정한다.
+    # 로그·감사 호환성을 위해 키 이름(btc_1d_ema100)은 유지하며 일봉 캐시는 09:00 KST에 만료된다.
     macro_state: dict[str, Any] | None = None
     if hasattr(ctx.orchestrator, "classify_macro_trend_regime"):
         macro_state = ctx.orchestrator.classify_macro_trend_regime(exchange)

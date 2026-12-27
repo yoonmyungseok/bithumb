@@ -23,6 +23,7 @@ def _evaluate_macro_regime_and_mr(
     *,
     is_holding_for_macro: bool,
     is_recovery_observe_only: bool,
+    is_bear_rs_alt_observe_only: bool = False,
     strategy_policy: Any,
     mean_reversion_signal_1h_fn: Callable[..., dict[str, Any]],
 ) -> EntryGatingResult | None:
@@ -76,6 +77,25 @@ def _evaluate_macro_regime_and_mr(
                 audit_decision=audit_decision,
                 signal_exchange=entry_profile.signal_exchange,
             )
+            return EntryGatingResult(should_continue=True)
+        # 관찰 전용 알트 RS 주도주 마커 역시 MR/AI/실주문 경로로 새어나가지 않도록 기록 후 즉시 종료한다.
+        if is_bear_rs_alt_observe_only:
+            maybe_record_bear_rs = getattr(engine, "_maybe_record_shadow_bear_rs_alt", None)
+            if callable(maybe_record_bear_rs):
+                maybe_record_bear_rs(
+                    market=market,
+                    current_price=current_price,
+                    candles_4h=candles_4h,
+                    candles_1h=candles_1h,
+                    btc_candles_4h=getattr(market_inputs, "btc_candles_4h", None),
+                    orderbook=orderbook,
+                    candidate_metadata=getattr(market_inputs, "candidate_metadata", None),
+                    macro_state=macro_state,
+                    macro_audit=macro_audit,
+                    is_btc_crashing=is_btc_crashing,
+                    audit_decision=audit_decision,
+                    signal_exchange=entry_profile.signal_exchange,
+                )
             return EntryGatingResult(should_continue=True)
         mr_enabled = strategy_policy.is_mr_enabled(entry_profile.signal_exchange)
         if mr_enabled and candles_1h:
@@ -440,14 +460,16 @@ def execute_entry_gating(
             )
             return EntryGatingResult(should_continue=True)
 
-    # BTC 1D EMA100 거시 레짐 스위치 (하락장 신규 추세 스윙 차단 + 1H 과매도 평균회귀 관찰/소액 모드)
+    # BTC 1D EMA60 거시 레짐 스위치 (하락장 신규 추세 스윙 차단 + 1H 과매도 평균회귀 관찰/소액 모드)
     is_holding_for_macro = coin_value >= min_order_krw and avg_buy_price > 0
     is_recovery_observe_only = str(candidate_type or "").upper() == "RECOVERY_OBSERVE"
+    is_bear_rs_alt_observe_only = str(candidate_type or "").upper() == "BEAR_RS_ALT_OBSERVE"
     macro_early_result = _evaluate_macro_regime_and_mr(
         engine,
         market_inputs,
         is_holding_for_macro=is_holding_for_macro,
         is_recovery_observe_only=is_recovery_observe_only,
+        is_bear_rs_alt_observe_only=is_bear_rs_alt_observe_only,
         strategy_policy=strategy_policy,
         mean_reversion_signal_1h_fn=mean_reversion_signal_1h_fn,
     )
@@ -455,7 +477,7 @@ def execute_entry_gating(
         return macro_early_result
 
     # 거시 스위치 비활성화 또는 레짐 전환 직후에도 관찰 전용 마커는 절대 실거래 진입으로 진행하지 않는다.
-    if is_recovery_observe_only:
+    if is_recovery_observe_only or is_bear_rs_alt_observe_only:
         return EntryGatingResult(should_continue=True)
 
     listing_maturity = classify_listing_maturity_fn(
