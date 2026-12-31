@@ -382,6 +382,34 @@ class TestBearRsAltShadow(unittest.TestCase):
             self.assertIn("ticker_rs >= +5%", joined)
             self.assertIn("rolling_rs +2% ~ +5%", joined)
 
+            # --fetch-outcomes 실행 시 candle_cache와 request_interval_sec를 전달해야 한다.
+            fake_outcome = {
+                "bars_forward": 1,
+                "outcome": "TP",
+                "tp1_hit": True,
+                "ret_pct": 7.8,
+                "mfe_pct": 8.5,
+                "mae_pct": -1.2,
+            }
+            with patch.object(report_cli, "fetch_forward_outcome", return_value=fake_outcome) as mock_fetch, \
+                 patch.object(
+                     sys,
+                     "argv",
+                     [
+                         "bear_rs_shadow_report.py",
+                         "--db",
+                         str(db_path),
+                         "--fetch-outcomes",
+                         "--request-interval-sec",
+                         "0.25",
+                     ],
+                 ):
+                rc = report_cli.main()
+            self.assertEqual(rc, 0)
+            mock_fetch.assert_called_once()
+            self.assertIsInstance(mock_fetch.call_args.kwargs["candle_cache"], dict)
+            self.assertEqual(mock_fetch.call_args.kwargs["request_interval_sec"], 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()

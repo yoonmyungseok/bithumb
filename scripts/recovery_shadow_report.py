@@ -12,6 +12,7 @@ import argparse
 import json
 import sqlite3
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -19,10 +20,30 @@ from typing import Any
 import requests
 
 MAX_FORWARD_4H_BARS = 90  # 최대 15일 (4H * 90)
+DEFAULT_CANDLE_CACHE_COUNT = 200  # 업비트 4H 캔들 단일 요청 상한 (약 33일)
+DEFAULT_REQUEST_INTERVAL_SEC = 0.15  # 업비트 공개 REST API 초당 호출 제한(429) 완화 간격
+_LAST_REQUEST_MONO = 0.0
+
+
+def _throttle_request(request_interval_sec: float) -> None:
+    """연속 공개 API 호출 사이에 최소 간격을 두어 429 오류를 예방한다."""
+    global _LAST_REQUEST_MONO
+    interval = max(0.0, float(request_interval_sec or 0.0))
+    if interval <= 0.0:
+        return
+    now = time.monotonic()
+    elapsed = now - _LAST_REQUEST_MONO
+    if _LAST_REQUEST_MONO > 0.0 and elapsed < interval:
+        time.sleep(interval - elapsed)
+    _LAST_REQUEST_MONO = time.monotonic()
 
 
 def _parse_entry_dt_utc(entry_ts_val: Any) -> datetime | None:
-    """epoch float/int 또는 ISO 문자열을 UTC datetime으로 변환한다."""
+    """epoch float/int 또는 ISO 문자열을 UTC datetime으로 변환한다.
+
+    타임존 표기가 없는 naive ISO 문자열은 업비트 UTC 봉 시각(예: completed_4h_utc)
+    기준에 맞춰 UTC로 해석한다.
+    """
     if entry_ts_val is None or entry_ts_val == "":
         return None
     if isinstance(entry_ts_val, (int, float)):
@@ -34,7 +55,7 @@ def _parse_entry_dt_utc(entry_ts_val: Any) -> datetime | None:
         try:
             dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone(timedelta(hours=9)))
+                dt = dt.replace(tzinfo=timezone.utc)
             return dt.astimezone(timezone.utc)
         except ValueError:
             return None
@@ -149,6 +170,32 @@ def evaluate_forward_candles(
     }
 
 
+def _request_4h_candles(
+    market: str,
+    *,
+    count: int,
+    to_utc: str | None = None,
+    request_interval_sec: float = DEFAULT_REQUEST_INTERVAL_SEC,
+) -> list[dict[str, Any]]:
+    """업비트 공개 4H 캔들을 오름차순(과거 -> 최신)으로 조회한다."""
+    _throttle_request(request_interval_sec)
+    params: dict[str, Any] = {"market": market, "count": count}
+    if to_utc:
+        params["to"] = to_utc
+    resp = requests.get(
+        "https://api.upbit.com/v1/candles/minutes/240",
+        params=params,
+        timeout=10,
+    )
+    resp.raise_for_status()
+    candles = resp.json()
+    if not isinstance(candles, list) or not candles:
+        return []
+    ordered = list(reversed(candles))
+    ordered.sort(key=lambda c: str(c.get("candle_date_time_utc") or ""))
+    return ordered
+
+
 def fetch_forward_outcome(
     market: str,
     entry_ts_val: Any,
@@ -158,25 +205,46 @@ def fetch_forward_outcome(
     *,
     tp1_pct: float = 0.0,
     round_trip_fee_pct: float = 0.0,
+    candle_cache: dict[str, list[dict[str, Any]]] | None = None,
+    request_interval_sec: float = DEFAULT_REQUEST_INTERVAL_SEC,
 ) -> dict[str, Any] | None:
-    """업비트 공개 4H 캔들로 SHADOW_RECOVERY_SWING 이후 최대 15일 결과를 계산한다."""
+    """업비트 공개 4H 캔들로 SHADOW_RECOVERY_SWING 이후 최대 15일 결과를 계산한다.
+
+    candle_cache가 주어지면 종목당 최신 200봉(약 33일)을 1회만 조회해 재사용하고,
+    캐시 범위보다 오래된 시점이 필요한 경우에만 to 파라미터로 추가 조회한다.
+    """
     dt_utc = _parse_entry_dt_utc(entry_ts_val)
     if entry_price <= 0 or dt_utc is None:
         return None
-    to_utc = (dt_utc + timedelta(hours=(MAX_FORWARD_4H_BARS + 2) * 4)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    resp = requests.get(
-        "https://api.upbit.com/v1/candles/minutes/240",
-        params={"market": market, "count": MAX_FORWARD_4H_BARS + 10, "to": to_utc},
-        timeout=10,
-    )
-    resp.raise_for_status()
-    candles = resp.json()
-    if not isinstance(candles, list) or not candles:
+    market_key = str(market or "").upper()
+    candles: list[dict[str, Any]] = []
+    if candle_cache is not None:
+        cached = candle_cache.get(market_key)
+        if cached is None:
+            cached = _request_4h_candles(
+                market,
+                count=DEFAULT_CANDLE_CACHE_COUNT,
+                request_interval_sec=request_interval_sec,
+            )
+            candle_cache[market_key] = cached
+        if cached:
+            oldest_ts = _parse_entry_dt_utc(cached[0].get("candle_date_time_utc"))
+            if oldest_ts is not None and dt_utc >= oldest_ts:
+                candles = cached
+    if not candles:
+        to_utc = (dt_utc + timedelta(hours=(MAX_FORWARD_4H_BARS + 2) * 4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        candles = _request_4h_candles(
+            market,
+            count=MAX_FORWARD_4H_BARS + 10,
+            to_utc=to_utc,
+            request_interval_sec=request_interval_sec,
+        )
+    if not candles:
         return None
     forward = []
-    for c in reversed(candles):
-        c_ts = datetime.fromisoformat(c["candle_date_time_utc"]).replace(tzinfo=timezone.utc)
-        if c_ts > dt_utc:
+    for c in candles:
+        c_ts = _parse_entry_dt_utc(c.get("candle_date_time_utc"))
+        if c_ts is not None and c_ts > dt_utc:
             forward.append(c)
     return evaluate_forward_candles(
         forward,
@@ -236,6 +304,12 @@ def main() -> int:
         default=0.0,
         help="사후 수익률에서 차감할 왕복 수수료·슬리피지(%%p, 예: 0.20)",
     )
+    parser.add_argument(
+        "--request-interval-sec",
+        type=float,
+        default=DEFAULT_REQUEST_INTERVAL_SEC,
+        help="업비트 공개 API 요청 간 최소 대기 시간(초, 429 방지)",
+    )
     args = parser.parse_args()
 
     events = load_shadow_events(
@@ -251,6 +325,7 @@ def main() -> int:
     print(f"총 SHADOW_RECOVERY_SWING 관찰 건수: {len(events)}건")
     if args.fetch_outcomes and args.round_trip_fee_pct > 0:
         print(f"적용 왕복 비용 차감: -{args.round_trip_fee_pct:.2f}%p")
+    candle_cache: dict[str, list[dict[str, Any]]] = {}
     all_outcomes: list[dict[str, Any]] = []
     major_outcomes: list[dict[str, Any]] = []
     alt_outcomes: list[dict[str, Any]] = []
@@ -273,6 +348,8 @@ def main() -> int:
                     float(plan.get("target_price") or 0.0),
                     tp1_pct=float(plan.get("tp1_pct") or 0.0),
                     round_trip_fee_pct=args.round_trip_fee_pct,
+                    candle_cache=candle_cache,
+                    request_interval_sec=args.request_interval_sec,
                 )
                 if out:
                     all_outcomes.append(out)

@@ -7,7 +7,9 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -156,6 +158,110 @@ class RecoveryShadowReportTests(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertTrue(lines[0].startswith("[월별 2026-11]"))
         self.assertTrue(lines[1].startswith("[월별 2026-12]"))
+
+    def test_parse_entry_dt_utc_treats_naive_iso_as_utc(self):
+        # naive ISO 문자열은 KST가 아닌 UTC로 해석해야 한다.
+        dt_naive = report._parse_entry_dt_utc("2026-12-30T04:00:00")
+        self.assertEqual(dt_naive, datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc))
+
+        # Z 및 명시 오프셋도 UTC로 정규화한다.
+        dt_z = report._parse_entry_dt_utc("2026-12-30T04:00:00Z")
+        self.assertEqual(dt_z, datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc))
+
+        dt_kst = report._parse_entry_dt_utc("2026-12-30T13:00:00+09:00")
+        self.assertEqual(dt_kst, datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc))
+
+        # epoch 숫자/문자열도 그대로 UTC 변환한다.
+        dt_epoch = report._parse_entry_dt_utc(1798245000.0)
+        self.assertEqual(dt_epoch, datetime.fromtimestamp(1798245000.0, tz=timezone.utc))
+
+    def test_fetch_forward_outcome_uses_utc_and_candle_cache(self):
+        # 업비트 API는 최신순(내림차순)으로 응답한다.
+        # 2026-12-29T20:00:00 봉은 저가가 SL(82.0)보다 낮지만,
+        # entry_ts_val="2026-12-30T04:00:00"(UTC) 이전 봉이므로 제외되어야 한다.
+        api_candles_desc = [
+            {"candle_date_time_utc": "2026-12-30T12:00:00", "low_price": 88.9, "high_price": 112.0, "trade_price": 109.0},
+            {"candle_date_time_utc": "2026-12-30T08:00:00", "low_price": 85.8, "high_price": 91.5, "trade_price": 90.1},
+            {"candle_date_time_utc": "2026-12-30T04:00:00", "low_price": 82.8, "high_price": 88.7, "trade_price": 86.2},
+            {"candle_date_time_utc": "2026-12-29T20:00:00", "low_price": 77.2, "high_price": 80.0, "trade_price": 79.0},
+        ]
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = api_candles_desc
+        mock_resp.raise_for_status.return_value = None
+
+        cache: dict[str, list[dict]] = {}
+        with patch.object(report.requests, "get", return_value=mock_resp) as mock_get:
+            out1 = report.fetch_forward_outcome(
+                "KRW-STRK",
+                "2026-12-30T04:00:00",
+                87.7,
+                82.0,
+                107.65,
+                tp1_pct=0.13,
+                round_trip_fee_pct=0.20,
+                candle_cache=cache,
+                request_interval_sec=0.0,
+            )
+            out2 = report.fetch_forward_outcome(
+                "KRW-STRK",
+                "2026-12-30T08:00:00",
+                90.1,
+                82.0,
+                107.65,
+                tp1_pct=0.13,
+                round_trip_fee_pct=0.20,
+                candle_cache=cache,
+                request_interval_sec=0.0,
+            )
+
+        # 동일 종목 2건 조회 시 1회만 API 요청해야 한다.
+        self.assertEqual(mock_get.call_count, 1)
+        self.assertIsNotNone(out1)
+        self.assertEqual(out1["outcome"], "TP")
+        self.assertEqual(out1["bars_forward"], 2)
+        self.assertTrue(out1["tp1_hit"])
+        self.assertIsNotNone(out2)
+        self.assertEqual(out2["outcome"], "TP")
+        self.assertEqual(out2["bars_forward"], 1)
+
+    def test_fetch_forward_outcome_fetches_older_range_on_cache_miss(self):
+        recent_desc = [
+            {"candle_date_time_utc": "2026-12-30T08:00:00", "low_price": 99.0, "high_price": 101.0, "trade_price": 100.0},
+        ]
+        older_desc = [
+            {"candle_date_time_utc": "2026-11-10T04:00:00", "low_price": 99.0, "high_price": 112.0, "trade_price": 111.0},
+            {"candle_date_time_utc": "2026-11-10T00:00:00", "low_price": 98.0, "high_price": 101.0, "trade_price": 100.0},
+        ]
+        r1, r2 = MagicMock(), MagicMock()
+        r1.json.return_value = recent_desc
+        r2.json.return_value = older_desc
+
+        cache: dict[str, list[dict]] = {}
+        with patch.object(report.requests, "get", side_effect=[r1, r2]) as mock_get:
+            out = report.fetch_forward_outcome(
+                "KRW-BTC",
+                "2026-11-10T00:00:00",
+                100.0,
+                95.0,
+                110.0,
+                candle_cache=cache,
+                request_interval_sec=0.0,
+            )
+
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertIn("to", mock_get.call_args_list[1].kwargs["params"])
+        self.assertIsNotNone(out)
+        self.assertEqual(out["outcome"], "TP")
+
+    def test_throttle_request_sleeps_when_called_too_fast(self):
+        report._LAST_REQUEST_MONO = 0.0
+        with patch.object(report.time, "monotonic", side_effect=[10.0, 10.0, 10.05, 10.15]), \
+             patch.object(report.time, "sleep") as mock_sleep:
+            report._throttle_request(0.15)
+            report._throttle_request(0.15)
+
+        mock_sleep.assert_called_once()
+        self.assertAlmostEqual(mock_sleep.call_args.args[0], 0.10, places=2)
 
 
 if __name__ == "__main__":

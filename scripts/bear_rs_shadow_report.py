@@ -21,6 +21,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from recovery_shadow_report import (  # noqa: E402
+    DEFAULT_REQUEST_INTERVAL_SEC,
     _resolve_month_key,
     fetch_forward_outcome,
     summarize_by_month,
@@ -165,6 +166,12 @@ def main() -> int:
         default=0.0,
         help="사후 수익률에서 차감할 왕복 수수료·슬리피지(%%p, 예: 0.20)",
     )
+    parser.add_argument(
+        "--request-interval-sec",
+        type=float,
+        default=DEFAULT_REQUEST_INTERVAL_SEC,
+        help="업비트 공개 API 요청 간 최소 대기 시간(초, 429 방지)",
+    )
     args = parser.parse_args()
 
     events = load_bear_rs_shadow_events(Path(args.db), limit=args.limit, dedup=not args.no_dedup)
@@ -187,6 +194,7 @@ def main() -> int:
     top3_desc = ", ".join(f"{m}:{c}" for m, c in top3)
     print(f"종목 집중도 상위 3개: {top3_desc} ({top3_sum}/{len(events)} = {top3_sum / len(events) * 100:.1f}%)")
 
+    candle_cache: dict[str, list[dict[str, Any]]] = {}
     paired_events: list[dict[str, Any]] = []
     outcomes: list[dict[str, Any]] = []
     for ev in events:
@@ -208,6 +216,8 @@ def main() -> int:
                     target_price=float(ep.get("target_price") or 0.0),
                     tp1_pct=float(ep.get("tp1_pct") or 0.0),
                     round_trip_fee_pct=args.round_trip_fee_pct,
+                    candle_cache=candle_cache,
+                    request_interval_sec=args.request_interval_sec,
                 )
             except Exception as exc:
                 print(f"{base} | 사후 조회 실패: {exc}")
