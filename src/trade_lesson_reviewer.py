@@ -2,7 +2,8 @@
 
 - 확정 체결 저장 경로(record_completed_trade)를 절대 블로킹하지 않으며,
   단일 백그라운드 데몬 스레드와 Bounded Queue로 비동기 복기를 수행합니다.
-- Gemini 실매매 쿼터를 사용하지 않고 로컬 Ollama(local) -> Groq(groq) 순으로 폴백합니다.
+- 관찰용 Gemini(gemini) -> Groq(groq) 순으로 폴백하며, 총 쿼터가 빠듯하면
+  Gemini를 건너뛰어 실매매 분석 쿼터를 보호합니다.
 - API 키, 계좌/주문 식별자, 잔고, 원화 절대 손익액은 LLM 입력에서 제외하고
   비율(%), 레짐, 전략 메타데이터, 지표 스냅샷만 정제해 전달합니다.
 - LLM 호출 실패·타임아웃·스키마 불일치 시 예외를 전파하지 않고 기존 템플릿 교훈을 유지합니다(Fail-Open).
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 KST_TZ = timezone(timedelta(hours=9))
 
 DEFAULT_REVIEW_ENABLED = True
-DEFAULT_PROVIDER_ORDER = ("local", "groq")
+DEFAULT_PROVIDER_ORDER = ("gemini", "groq")
 DEFAULT_REVIEW_TIMEOUT_SEC = 15.0
 DEFAULT_QUEUE_MAXSIZE = 32
 
@@ -110,12 +111,12 @@ def _parse_float_env(name: str, default: float, *, minimum: float = 1.0) -> floa
 def _parse_provider_order(raw_order: str | None) -> tuple[str, ...]:
     if not raw_order or not raw_order.strip():
         return DEFAULT_PROVIDER_ORDER
-    allowed = {"local", "groq"}
+    allowed = {"gemini", "groq"}
     parsed: list[str] = []
     for token in raw_order.split(","):
         item = token.strip().lower()
-        if item == "local_llm":
-            item = "local"
+        if item in ("local", "local_llm"):
+            item = "gemini"
         if item in allowed and item not in parsed:
             parsed.append(item)
     return tuple(parsed) if parsed else DEFAULT_PROVIDER_ORDER
@@ -242,12 +243,12 @@ def validate_review_output(raw: Any) -> dict[str, str] | None:
     }
 
 
-def _create_default_local_provider(timeout_sec: float) -> Any:
+def _create_default_gemini_provider(timeout_sec: float) -> Any:
     try:
-        from local_llm_provider import LocalLLMProvider
+        from gemini_observer import GeminiObserverProvider
     except ImportError:
-        from src.local_llm_provider import LocalLLMProvider
-    return LocalLLMProvider(timeout=timeout_sec)
+        from src.gemini_observer import GeminiObserverProvider
+    return GeminiObserverProvider(timeout=timeout_sec)
 
 
 def _create_default_groq_provider(exchange_scope: str, timeout_sec: float) -> Any:
@@ -301,9 +302,9 @@ class TradeLessonReviewer:
         self._stop_event = threading.Event()
 
     def _get_provider(self, name: str) -> Any:
-        if name == "local":
+        if name == "gemini":
             if self._local_provider is None:
-                self._local_provider = _create_default_local_provider(self.timeout_sec)
+                self._local_provider = _create_default_gemini_provider(self.timeout_sec)
             return self._local_provider
         if name == "groq":
             if self._groq_provider is None:
@@ -403,7 +404,7 @@ class TradeLessonReviewer:
                 self._queue.task_done()
 
     def review_sync(self, trade_record: dict[str, Any]) -> dict[str, Any] | None:
-        """Provider 우선순위(local -> groq)대로 복기를 동기 실행한다."""
+        """Provider 우선순위(gemini -> groq)대로 복기를 동기 실행한다."""
         if not self.enabled or not isinstance(trade_record, dict):
             return None
 
@@ -440,7 +441,7 @@ class TradeLessonReviewer:
                 logger.debug("거래 복기 Provider(%s) 출력 스키마 검증 실패", provider_name)
                 continue
 
-            lesson_source = "local_llm" if provider_name == "local" else "groq"
+            lesson_source = "gemini" if provider_name == "gemini" else "groq"
             return {
                 "lesson": validated["lesson_summary"],
                 "lesson_source": lesson_source,

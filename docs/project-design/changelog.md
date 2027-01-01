@@ -1,5 +1,18 @@
 # 변경 이력
 
+## 2027-01-01 로컬 LLM 제거 및 관찰 5종 Gemini 전환
+
+- 로컬 Ollama 모듈(`src/local_llm_provider.py`, `src/local_llm_telemetry.py`)과 `LOCAL_LLM_*`·`ANALYSIS_24H_PREFER_LOCAL_LLM` 분기를 삭제하고, 관찰 작업 공용 어댑터 `src/gemini_observer.py`(`GeminiObserverProvider`, Flash-Lite 2종 순차 시도·`x-goog-api-key` 헤더·`GeminiTelemetry` 시도 기록)를 추가했다.
+- 전략 진단(`analytics_advisor.py`), 거래 사후 복기(`trade_lesson_reviewer.py`, 기본 순서 `gemini,groq`), 거시 브리핑(`external_macro_briefing.py`)을 관찰 Gemini로 전환하고, 일일/시장 리포트는 `Groq → Gemini Flash → 팩트 템플릿` 3단계로, 24h 분석은 `Groq → 관찰 Gemini`로 단순화했다. 관찰 호출은 총 쿼터 `is_tight`(70%) 시 자발적으로 건너뛰어 실매매 분석 쿼터(95% 게이트)를 보호한다.
+- 대시보드 `#local_llm_panel`·`renderLocalLlmPanel`·`/api/status`의 `local_llm` 필드를 제거하고 AI 진단 배지·복기 출처 배지를 `Gemini` 표기로 교체했다(관찰 호출은 `GeminiTelemetry` 용도별 컨텍스트로 분리 집계).
+- `tests/test_local_llm_telemetry.py`를 삭제하고 관련 8종 테스트를 관찰 Gemini 기준으로 갱신했으며, 실매매 코어의 관찰 모듈 import 금지 AST 테스트는 `gemini_observer` 기준으로 유지했다. 실매매 진입·청산·주문·리스크 경로는 무변경이다.
+
+## 2027-01-01 관찰 Gemini 쿼터 상한 독립 노브 분리
+
+- 2026-12-25~31 운영 주간 실측 결과, 관찰 5종의 Gemini 전환 후 예상 일일 사용량은 평시 약 120회(12%), 스파이크 약 230회(23%)이며 Gemini 429는 주간 제로였다. 실매매 Gemini 사용량은 일 10회 미만으로, 합산해도 쿼터(1,000 RPD)에 크게 못 미친다.
+- 이에 따라 차단 임계 70% 값 자체는 유지하되, 트레이딩 `is_tight`(70% 압축 개시)와 결합되어 있던 관찰 스킵 판정을 `GEMINI_OBSERVER_MAX_QUOTA_PCT`(기본 70%, 5%~90% 클램프, NaN·비수치 방어) 독립 노브로 분리했다. 관찰 상한 조정은 트레이딩 압축·차단선에 영향을 주지 않는다.
+- `tests/test_external_macro_briefing.py`에 상한 기본값·클램프·경계(699/1,000 허용, 700/1,000 차단) 회귀 테스트를 추가했다.
+
 ## 2027-01-01 대시보드 리포트 Gemini 실패율 노출
 
 - `src/gemini_telemetry.py`에 리포트 용도별 집계(`daily_report`, `market_context_report`)를 추가했다. 시장명 등 트레이딩 컨텍스트는 제외하고 고정 2종만 성공/실패·429·오류를 집계하며, PT 자정 롤오버·리셋·영속 복원과 `snapshot().to_dict()["contexts"]` 노출까지 연결했다.

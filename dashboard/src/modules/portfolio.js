@@ -972,14 +972,14 @@ export function formatTradeReviewHtml(trade) {
   const tag = String(trade?.root_cause_tag || review.root_cause_tag || '').trim().toUpperCase();
   const lesson = String(trade?.lesson || '').trim();
   const rule = String(trade?.actionable_rule || review.actionable_rule || '').trim();
-  const isAiReviewed = source === 'local_llm' || source === 'groq';
+  const isAiReviewed = source === 'gemini' || source === 'groq';
 
   if (!isAiReviewed && !tag) {
     return '';
   }
 
-  const sourceLabel = source === 'local_llm' ? 'Ollama' : (source === 'groq' ? 'Groq' : 'AI');
-  const sourceCls = source === 'local_llm'
+  const sourceLabel = source === 'gemini' ? 'Gemini' : (source === 'groq' ? 'Groq' : 'AI');
+  const sourceCls = source === 'gemini'
     ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
     : 'bg-violet-500/15 text-violet-300 border-violet-500/30';
   const tagLabel = tag ? (TRADE_REVIEW_TAG_LABELS[tag] || tag) : '';

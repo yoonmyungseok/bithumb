@@ -5,8 +5,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from ai_provider import AIProviderTelemetry, GeminiProvider
+from gemini_observer import GeminiObserverProvider
 from groq_provider import GroqProvider
-from local_llm_provider import LocalLLMProvider
 
 
 class Phase2AIFixesTests(unittest.TestCase):
@@ -69,13 +69,26 @@ class Phase2AIFixesTests(unittest.TestCase):
         self.assertNotIn("?key=", called_url)
         self.assertEqual(called_headers.get("x-goog-api-key"), "dummy-test-key")
 
-    def test_local_llm_unavailable_when_no_models_installed(self):
-        """Ollama에 설치된 모델이 0개이면 is_available이 False를 반환하는지 검증."""
-        llm = LocalLLMProvider(enabled=True, model="qwen3.5:9b")
-        mock_resp = MagicMock(status_code=200, ok=True)
-        mock_resp.json.return_value = {"models": []}
-        with patch("local_llm_provider.requests.get", return_value=mock_resp):
-            self.assertFalse(llm.is_available(force_check=True))
+    def test_observer_unavailable_without_api_key(self):
+        """Gemini API 키가 없으면 관찰 Provider가 비가용으로 평가되는지 검증."""
+        with patch("gemini_observer.get_observer_api_key", return_value=""):
+            provider = GeminiObserverProvider(timeout=5.0)
+            self.assertFalse(provider.is_available())
+            result = provider.complete_json("test", task="observer_test")
+            self.assertFalse(result.success)
+            self.assertEqual(result.error_kind, "NO_API_KEY")
+
+    def test_observer_skips_gemini_when_quota_tight(self):
+        """총 쿼터가 빠듯하면 HTTP 호출 없이 관찰 건너뜀을 반환하는지 검증."""
+        with patch("gemini_observer.get_observer_api_key", return_value="dummy-key"), \
+             patch("gemini_observer.observer_quota_relaxed", return_value=False), \
+             patch("gemini_observer.requests.post") as mock_post:
+            provider = GeminiObserverProvider(timeout=5.0)
+            self.assertFalse(provider.is_available())
+            result = provider.complete_text("test", task="observer_test")
+            self.assertFalse(result.success)
+            self.assertEqual(result.error_kind, "QUOTA_TIGHT_OBSERVER_SKIP")
+            mock_post.assert_not_called()
 
     def test_groq_schema_validation_checks_type_and_enum(self):
         """GroqProvider 스키마 검증이 필드 존재뿐 아니라 타입과 enum까지 검증하는지 검증."""

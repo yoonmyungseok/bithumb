@@ -5,7 +5,7 @@
   공포·탐욕 지수, 글로벌 선물 펀딩비·미결제약정)와 거래소별 봇 내부 데이터
   (MarketIntelligence 레짐, strategy_decisions 차단 사유, trade_memory 확정 체결)를
   결합해 'reports/market_context_report_{YYYYMMDD}.md'를 생성합니다.
-- Groq -> Gemini Flash -> 로컬 Ollama -> 정량 팩트 템플릿 순으로 안전하게 폴백합니다.
+- Groq -> Gemini Flash -> 정량 팩트 템플릿 순으로 안전하게 폴백합니다.
 - 업비트 전용 DB·캐시 경로 격리 원칙(upbit)을 엄격히 준수합니다.
 """
 
@@ -458,28 +458,6 @@ class MarketContextReportGenerator:
                 logger.info(f"[Groq 폴백] 모델 {model} 예외: {exc}")
         return None, "GROQ_FAILED"
 
-    def _call_local_llm(self, prompt: str, timeout: float = 45.0) -> tuple[str | None, str]:
-        try:
-            from local_llm_provider import LocalLLMProvider
-
-            provider = LocalLLMProvider(timeout=timeout)
-            if not provider.is_available():
-                return None, "LOCAL_LLM_UNAVAILABLE"
-            res = provider.complete_text(
-                prompt,
-                system_instruction="당신은 암호화폐 거시시장 및 퀀트 시스템 수석 분석가입니다. 제공된 팩트 수치만 바탕으로 한국어 마크다운 보고서를 작성하세요.",
-                timeout=timeout,
-                temperature=0.2,
-                max_tokens=3072,
-                task="market_context_report",
-            )
-            if res.success and isinstance(res.value, str) and len(res.value.strip()) >= 200:
-                return res.value.strip(), res.model
-            return None, f"LOCAL_LLM_{res.error_kind or 'FAILED'}"
-        except Exception as exc:
-            logger.info(f"[로컬 LLM 폴백] 예외: {exc}")
-            return None, "LOCAL_LLM_EXCEPTION"
-
     def _build_prompt(
         self,
         start_dt: datetime.datetime,
@@ -701,14 +679,10 @@ class MarketContextReportGenerator:
             if content:
                 used_provider = "gemini_flash"
             else:
-                content, used_model = self._call_local_llm(prompt, timeout=45.0)
-                if content:
-                    used_provider = "local_llm"
-                else:
-                    content = self._generate_template_report(start_dt, end_dt, external_ctx, bot_reactions)
-                    used_provider = "template"
-                    used_model = "deterministic_template"
-                    error_msg = "Groq, Gemini Flash & Local LLM unavailable"
+                content = self._generate_template_report(start_dt, end_dt, external_ctx, bot_reactions)
+                used_provider = "template"
+                used_model = "deterministic_template"
+                error_msg = "Groq & Gemini Flash unavailable"
 
         filename = f"market_context_report_{end_dt.strftime('%Y%m%d')}.md"
         filepath = self.output_dir / filename

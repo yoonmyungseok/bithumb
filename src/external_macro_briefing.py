@@ -2,8 +2,8 @@
 
 - 실매매 의사결정 경로(매수·매도·레짐·비중·청산)에 일체 개입하지 않는 관찰자 전용 서비스입니다.
 - 김치 프리미엄(%), 원/달러 환율, 해외 BTC 시세, 거시 일정 카운트다운 등 모든 수치는 Python이 직접 계산합니다.
-- 로컬 LLM(Ollama qwen3.5:9b)은 계산된 확정 수치를 바탕으로 한국어 요약·주의 포인트만 JSON으로 생성하며,
-  장애·미가동 시 즉시 수치 기반 기본 요약으로 폴백(Fail-Open)합니다.
+- 관찰용 Gemini Flash-Lite는 계산된 확정 수치를 바탕으로 한국어 요약·주의 포인트만 JSON으로 생성하며,
+  쿼터 부족·장애 시 즉시 수치 기반 기본 요약으로 폴백(Fail-Open)합니다.
 - 업비트 인스턴스와 캐시 경로를 엄격히 관리합니다.
 """
 
@@ -20,7 +20,7 @@ from typing import Any
 
 import requests
 
-from local_llm_provider import LocalLLMProvider
+from gemini_observer import GeminiObserverProvider
 from state_store import load_json_with_backup_recovery, write_json_atomically
 
 logger = logging.getLogger(__name__)
@@ -563,13 +563,13 @@ class ExternalMacroBriefingService:
         *,
         data_dir: str | None = None,
         calendar_path: str | None = None,
-        llm_provider: LocalLLMProvider | None = None,
+        llm_provider: GeminiObserverProvider | None = None,
     ) -> None:
         self.exchange_scope = str(exchange_scope or "upbit").lower()
         base_dir = data_dir or os.path.join(PROJECT_ROOT, "data", self.exchange_scope)
         self.storage_path = os.path.join(base_dir, "external_macro_briefing.json")
         self.calendar_path = calendar_path or DEFAULT_CALENDAR_PATH
-        self.llm_provider = llm_provider or LocalLLMProvider()
+        self.llm_provider = llm_provider or GeminiObserverProvider()
 
         self._lock = threading.RLock()
         self._cached_data: dict[str, Any] | None = None
@@ -689,7 +689,7 @@ class ExternalMacroBriefingService:
             llm_latency_sec = 0.0
             llm_status = "FALLBACK_NUMERIC"
 
-            # 확정 수치가 하나 이상 있고 로컬 Ollama가 가용할 때만 요약 JSON을 요청한다.
+            # 확정 수치가 하나 이상 있고 관찰 Gemini 쿼터에 여유가 있을 때만 요약 JSON을 요청한다.
             if (kimchi_pct is not None or calendar_info.get("available")) and self.llm_provider.is_available():
                 next_ev = calendar_info.get("next_event")
                 next_ev_desc = (
@@ -731,7 +731,7 @@ class ExternalMacroBriefingService:
                         llm_used = True
                         llm_model = llm_res.model
                         llm_latency_sec = llm_res.latency_sec
-                        llm_status = "LOCAL_LLM_OK"
+                        llm_status = "GEMINI_OK"
                 else:
                     llm_status = f"FALLBACK_{llm_res.error_kind or 'ERROR'}"
 
@@ -755,7 +755,7 @@ class ExternalMacroBriefingService:
                 "summary_ko": summary_ko,
                 "watch_point_ko": watch_point_ko,
                 "llm_used": llm_used,
-                "llm_provider": "ollama" if llm_used else "numeric_fallback",
+                "llm_provider": "gemini" if llm_used else "numeric_fallback",
                 "llm_model": llm_model,
                 "llm_latency_sec": llm_latency_sec,
                 "llm_status": llm_status,

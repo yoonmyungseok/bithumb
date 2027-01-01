@@ -43,8 +43,7 @@ class Phase1FixesTests(unittest.TestCase):
                  patch("daily_quant_reporter.fetch_btc_macro", return_value={"available": False, "close": None, "summary": "실패"}), \
                  patch("daily_quant_reporter.analyze_exchange_data", return_value=None), \
                  patch.object(gen, "_call_groq", return_value=(None, "")), \
-                 patch.object(gen, "_call_gemini_flash", return_value=(None, "")), \
-                 patch.object(gen, "_call_local_llm", return_value=(None, "")):
+                 patch.object(gen, "_call_gemini_flash", return_value=(None, "")):
                 mock_dt.now.return_value = fake_now
                 mock_dt.side_effect = lambda *args, **kw: real_dt(*args, **kw)
                 # ValueError 없이 정상 종료되어야 한다.
@@ -104,8 +103,7 @@ class Phase1FixesTests(unittest.TestCase):
                 }
             },
         }
-        with patch.object(server, "fetch_exchange_status", return_value=upbit_payload), \
-             patch.object(server, "get_local_llm_status", return_value={}):
+        with patch.object(server, "fetch_exchange_status", return_value=upbit_payload):
             status = server.get_aggregated_status()
             combined = status["combined"]
             self.assertTrue(combined["safety"]["feed"]["is_healthy"])

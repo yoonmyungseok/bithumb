@@ -4,8 +4,8 @@
 - 실거래 설정(.env, StrategyPolicy), 주문, DB를 절대 수정하지 않습니다.
 - BacktestRunner.CONFIG_TO_POLICY_MAP 및 COMMON_CONFIG_SCHEMA 양쪽에 모두 등록된
   5개 안전 파라미터만 candidate_params로 제안하며, 범위 및 상호 제약을 엄격 검증합니다.
-- Gemini 실매매 쿼터를 사용하지 않고 로컬 Ollama(LocalLLMProvider) 전용으로 동작하며,
-  미가동·오류·스키마 불일치 시 결정론적 수치 기반 요약으로 폴백합니다(Fail-Open).
+- 관찰용 Gemini Flash-Lite(GeminiObserverProvider) 전용으로 동작하며,
+  쿼터 부족·오류·스키마 불일치 시 결정론적 수치 기반 요약으로 폴백합니다(Fail-Open).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from typing import Any
 
 from analytics_service import AnalyticsService
 from backtest_runner import CONFIG_TO_POLICY_MAP
-from local_llm_provider import LocalLLMProvider
+from gemini_observer import GeminiObserverProvider
 from runtime_config import COMMON_CONFIG_SCHEMA
 from strategy_engine import StrategyPolicy
 
@@ -304,7 +304,7 @@ def build_rule_fallback_diagnosis(
     kpi: dict[str, Any],
     current_params: dict[str, float],
 ) -> dict[str, Any]:
-    """로컬 Ollama 미가동·오류 시 결정론적 수치 기반 폴백 진단을 생성한다."""
+    """관찰 Gemini 미가동·오류 시 결정론적 수치 기반 폴백 진단을 생성한다."""
     total_scans = int(funnel.get("total_scans") or 0)
     buy_executed = int(funnel.get("buy_executed") or 0)
     top_reasons = funnel.get("top_block_reasons") or []
@@ -315,7 +315,7 @@ def build_rule_fallback_diagnosis(
 
     pass_rate = (buy_executed / total_scans * 100.0) if total_scans > 0 else 0.0
     summary_text = (
-        f"로컬 LLM 미응답으로 수치 요약으로 대체합니다. "
+        f"관찰 Gemini 미응답으로 수치 요약으로 대체합니다. "
         f"스캔 {total_scans}건 중 매수 승인 {buy_executed}건({pass_rate:.2f}%), "
         f"완료 거래 {total_trades}건 승률 {win_rate:.1f}%·평균 {avg_pnl:+.2f}%입니다."
     )
@@ -356,7 +356,7 @@ def build_rule_fallback_diagnosis(
                 "evidence": f"{int(worst.get('count') or 0)}건 · 평균 {float(worst.get('avg_pnl_pct') or 0.0):+.2f}%",
             })
 
-    hints.append("로컬 Ollama 기동 후 재진단하면 허용 5개 파라미터의 비교 백테스트 제안을 받을 수 있습니다.")
+    hints.append("Gemini 쿼터 여유 확보 후 재진단하면 허용 5개 파라미터의 비교 백테스트 제안을 받을 수 있습니다.")
     return {
         "summary": _sanitize_text(summary_text, MAX_SUMMARY_CHARS),
         "bottlenecks": bottlenecks[:MAX_BOTTLENECKS],
@@ -385,7 +385,7 @@ class StrategyAnalyticsAdvisor:
 
     def _get_provider(self) -> Any:
         if self._local_provider is None:
-            self._local_provider = LocalLLMProvider(timeout=ADVISOR_TIMEOUT_SEC)
+            self._local_provider = GeminiObserverProvider(timeout=ADVISOR_TIMEOUT_SEC)
         return self._local_provider
 
     def _build_response(
@@ -525,7 +525,7 @@ class StrategyAnalyticsAdvisor:
                     if validated is not None:
                         diagnosis = validated
                         status = "ok"
-                        source = "local_llm"
+                        source = "gemini"
                         model_name = str(getattr(result, "model", "") or "")
         except Exception as exc:
             logger.debug("전략 분석 AI 진단 호출 예외 (폴백 유지): %s", exc)

@@ -83,9 +83,9 @@ export function renderAnalyticsAdvisor(data) {
   const status = String(data?.status || '');
   const source = String(data?.source || '');
   if (badgeEl) {
-    if (status === 'ok' && source === 'local_llm') {
+    if (status === 'ok' && source === 'gemini') {
       badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
-      badgeEl.textContent = `Ollama ${data?.model || 'local'}${data?.cached ? ' · 캐시' : ''}`;
+      badgeEl.textContent = `Gemini ${data?.model || ''}${data?.cached ? ' · 캐시' : ''}`;
     } else if (status === 'insufficient_data') {
       badgeEl.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30';
       badgeEl.textContent = '표본 부족';

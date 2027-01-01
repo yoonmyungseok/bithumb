@@ -1,4 +1,4 @@
-"""읽기 전용 로컬 LLM Provider 및 외부 거시·김치 프리미엄 브리핑 테스트."""
+"""읽기 전용 관찰 Gemini 어댑터 및 외부 거시·김치 프리미엄 브리핑 테스트."""
 
 from __future__ import annotations
 
@@ -28,81 +28,128 @@ from external_macro_briefing import (
     fetch_remote_macro_calendar_events,
     localize_macro_event_title,
 )
-from local_llm_provider import (
-    LocalLLMProvider,
-    LocalLLMResult,
-    LocalLLMTelemetry,
-    strip_thinking_and_fences,
+from gemini_observer import (
+    GeminiObserverProvider,
+    ObserverResult,
+    _extract_json_object,
 )
 
 
-class LocalLLMProviderTests(unittest.TestCase):
-    def setUp(self):
-        """테스트 실행 중 실제 일일 텔레메트리 파일이 오염되지 않도록 임시 경로로 격리한다."""
-        self._tmp_dir = tempfile.TemporaryDirectory(prefix="test_local_llm_telemetry_")
-        self._telemetry_path = os.path.join(self._tmp_dir.name, "local_llm_usage_daily.json")
-        LocalLLMTelemetry.reset_for_tests(self._telemetry_path)
+def _fake_telemetry(*, relaxed: bool = True, allowed: bool = True):
+    """관찰 Gemini 단위 테스트용 쿼터 가드 스텁을 생성한다."""
+    fake = MagicMock()
+    fake.get_daily_quota_budget.return_value = {"is_tight": not relaxed}
+    fake.can_call_model.return_value = allowed
+    return fake
 
-    def tearDown(self):
-        LocalLLMTelemetry.reset_for_tests()
-        self._tmp_dir.cleanup()
 
-    def test_strip_thinking_and_fences_removes_think_blocks_and_markdown(self):
-        raw = '<think>내부 추론 내용</think>\n```json\n{"mood": "NEUTRAL", "summary_ko": "요약"}\n```'
-        cleaned = strip_thinking_and_fences(raw)
-        self.assertEqual(json.loads(cleaned), {"mood": "NEUTRAL", "summary_ko": "요약"})
+def _gemini_ok_payload(text: str) -> dict:
+    return {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": text}]}}]}
 
-    @patch("local_llm_provider.requests.post")
-    def test_complete_json_sends_schema_and_think_false(self, mock_post):
+
+class GeminiObserverProviderTests(unittest.TestCase):
+    def test_observer_max_quota_pct_default_and_clamp(self):
+        import gemini_observer
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GEMINI_OBSERVER_MAX_QUOTA_PCT", None)
+            self.assertEqual(gemini_observer.observer_max_quota_pct(), 0.70)
+        with patch.dict(os.environ, {"GEMINI_OBSERVER_MAX_QUOTA_PCT": "0.5"}):
+            self.assertEqual(gemini_observer.observer_max_quota_pct(), 0.5)
+        with patch.dict(os.environ, {"GEMINI_OBSERVER_MAX_QUOTA_PCT": "0.99"}):
+            self.assertEqual(gemini_observer.observer_max_quota_pct(), 0.90)
+        with patch.dict(os.environ, {"GEMINI_OBSERVER_MAX_QUOTA_PCT": "0.01"}):
+            self.assertEqual(gemini_observer.observer_max_quota_pct(), 0.05)
+        with patch.dict(os.environ, {"GEMINI_OBSERVER_MAX_QUOTA_PCT": "nan"}):
+            self.assertEqual(gemini_observer.observer_max_quota_pct(), 0.70)
+        with patch.dict(os.environ, {"GEMINI_OBSERVER_MAX_QUOTA_PCT": "invalid"}):
+            self.assertEqual(gemini_observer.observer_max_quota_pct(), 0.70)
+
+    def test_observer_quota_relaxed_uses_ratio_threshold(self):
+        import gemini_observer
+
+        def _budget(calls: int) -> MagicMock:
+            fake = MagicMock()
+            fake.get_daily_quota_budget.return_value = {"api_calls": calls, "quota_limit": 1000}
+            fake.can_call_model.return_value = True
+            return fake
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GEMINI_OBSERVER_MAX_QUOTA_PCT", None)
+            with patch.object(gemini_observer, "GeminiTelemetry", _budget(699)):
+                self.assertTrue(gemini_observer.observer_quota_relaxed())
+            with patch.object(gemini_observer, "GeminiTelemetry", _budget(700)):
+                self.assertFalse(gemini_observer.observer_quota_relaxed())
+
+    def test_extract_json_object_strips_fences(self):
+        raw = '```json\n{"mood": "NEUTRAL", "summary_ko": "요약"}\n```'
+        self.assertEqual(
+            _extract_json_object(raw),
+            {"mood": "NEUTRAL", "summary_ko": "요약"},
+        )
+        self.assertIsNone(_extract_json_object("응답 없음"))
+
+    @patch("gemini_observer.requests.post")
+    def test_complete_json_uses_header_key_and_quota_guard(self, mock_post):
+        import gemini_observer
+
         mock_resp = MagicMock()
         mock_resp.status_code = 200
-        mock_resp.json.return_value = {
-            "message": {
-                "content": json.dumps(
-                    {
-                        "mood": "CAUTION",
-                        "summary_ko": "김프가 6%대로 과열 경계 구간입니다.",
-                        "watch_point_ko": "국내 프리미엄 축소 변동성에 유의하세요.",
-                    },
-                    ensure_ascii=False,
-                )
-            }
-        }
+        mock_resp.json.return_value = _gemini_ok_payload(
+            json.dumps(
+                {
+                    "mood": "CAUTION",
+                    "summary_ko": "김프가 6%대로 과열 경계 구간입니다.",
+                    "watch_point_ko": "국내 프리미엄 축소 변동성에 유의하세요.",
+                },
+                ensure_ascii=False,
+            )
+        )
         mock_post.return_value = mock_resp
 
-        provider = LocalLLMProvider(enabled=True, model="qwen3.5:9b", base_url="http://127.0.0.1:11434")
-        res = provider.complete_json("테스트 프롬프트", schema=EXTERNAL_BRIEFING_LLM_SCHEMA)
+        with patch.object(gemini_observer, "GeminiTelemetry", _fake_telemetry()), \
+            patch.object(gemini_observer, "get_observer_api_key", return_value="dummy-key"):
+            provider = GeminiObserverProvider(timeout=10.0)
+            self.assertTrue(provider.is_available())
+            res = provider.complete_json("테스트 프롬프트", schema=EXTERNAL_BRIEFING_LLM_SCHEMA)
 
         self.assertTrue(res.success)
-        self.assertEqual(res.model, "qwen3.5:9b")
+        self.assertEqual(res.model, "gemini-3.5-flash-lite")
         self.assertIsInstance(res.value, dict)
         self.assertEqual(res.value["mood"], "CAUTION")
 
-        called_payload = mock_post.call_args.kwargs["json"]
-        self.assertFalse(called_payload["think"])
-        self.assertEqual(called_payload["format"], EXTERNAL_BRIEFING_LLM_SCHEMA)
-        self.assertEqual(called_payload["options"]["num_ctx"], 8192)
+        called_headers = mock_post.call_args.kwargs["headers"]
+        self.assertEqual(called_headers.get("x-goog-api-key"), "dummy-key")
+        self.assertNotIn("?key=", mock_post.call_args[0][0])
 
-    @patch("local_llm_provider.requests.post")
-    def test_complete_json_fails_safely_on_invalid_schema(self, mock_post):
+    @patch("gemini_observer.requests.post")
+    def test_complete_json_returns_parsed_dict_without_schema_gate(self, mock_post):
+        """스키마 검증은 호출자가 담당하므로 어댑터는 파싱된 dict를 그대로 반환한다."""
+        import gemini_observer
+
         mock_resp = MagicMock()
         mock_resp.status_code = 200
-        mock_resp.json.return_value = {"message": {"content": '{"mood": "INVALID_MOOD", "summary_ko": "ok"}'}}
+        mock_resp.json.return_value = _gemini_ok_payload('{"mood": "INVALID_MOOD", "summary_ko": "ok"}')
         mock_post.return_value = mock_resp
 
-        provider = LocalLLMProvider(enabled=True, model="qwen3.5:9b")
-        res = provider.complete_json("테스트", schema=EXTERNAL_BRIEFING_LLM_SCHEMA)
+        with patch.object(gemini_observer, "GeminiTelemetry", _fake_telemetry()), \
+            patch.object(gemini_observer, "get_observer_api_key", return_value="dummy-key"):
+            provider = GeminiObserverProvider(timeout=10.0)
+            res = provider.complete_json("테스트", schema=EXTERNAL_BRIEFING_LLM_SCHEMA)
 
-        self.assertFalse(res.success)
-        self.assertEqual(res.error_kind, "SCHEMA_VALIDATION_FAILED")
-        self.assertIsNone(res.value)
+        self.assertTrue(res.success)
+        self.assertEqual(res.value["mood"], "INVALID_MOOD")
 
-    @patch("local_llm_provider.requests.post", side_effect=OSError("connection refused"))
-    def test_complete_json_handles_network_error_fail_open(self, _mock_post):
+    @patch("gemini_observer.requests.post")
+    def test_complete_json_handles_network_error_fail_open(self, mock_post):
         import requests
 
-        with patch("local_llm_provider.requests.post", side_effect=requests.ConnectionError("offline")):
-            provider = LocalLLMProvider(enabled=True, model="qwen3.5:9b")
+        import gemini_observer
+
+        mock_post.side_effect = requests.ConnectionError("offline")
+        with patch.object(gemini_observer, "GeminiTelemetry", _fake_telemetry()), \
+            patch.object(gemini_observer, "get_observer_api_key", return_value="dummy-key"):
+            provider = GeminiObserverProvider(timeout=5.0)
             res = provider.complete_json("테스트", schema=EXTERNAL_BRIEFING_LLM_SCHEMA)
             self.assertFalse(res.success)
             self.assertEqual(res.error_kind, "CONNECTION_ERROR")
@@ -269,16 +316,16 @@ class ExternalMacroBriefingTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["id"], "cached_fomc")
 
-    def test_briefing_service_uses_local_llm_and_preserves_exchange_isolation(self):
-        fake_llm = MagicMock(spec=LocalLLMProvider)
+    def test_briefing_service_uses_observer_gemini_and_preserves_exchange_isolation(self):
+        fake_llm = MagicMock(spec=GeminiObserverProvider)
         fake_llm.is_available.return_value = True
-        fake_llm.complete_json.return_value = LocalLLMResult(
+        fake_llm.complete_json.return_value = ObserverResult(
             value={
                 "mood": "CAUTION",
                 "summary_ko": "빗썸 김치 프리미엄이 +6.00%로 다소 높습니다.",
                 "watch_point_ko": "국내 프리미엄 축소 변동성에 유의하세요.",
             },
-            model="qwen3.5:9b",
+            model="gemini-3.5-flash-lite",
             success=True,
             latency_sec=0.85,
         )
@@ -321,8 +368,8 @@ class ExternalMacroBriefingTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(bt_dir, "external_macro_briefing.json")))
         self.assertTrue(os.path.exists(os.path.join(up_dir, "external_macro_briefing.json")))
 
-    def test_briefing_service_falls_back_to_numeric_summary_when_ollama_offline(self):
-        fake_llm = MagicMock(spec=LocalLLMProvider)
+    def test_briefing_service_falls_back_to_numeric_summary_when_gemini_unavailable(self):
+        fake_llm = MagicMock(spec=GeminiObserverProvider)
         fake_llm.is_available.return_value = False
 
         svc = ExternalMacroBriefingService(
@@ -344,11 +391,11 @@ class ExternalMacroBriefingTests(unittest.TestCase):
 
 
 class TradingCoreIsolationTests(unittest.TestCase):
-    """트레이딩 실행 코어가 로컬 LLM 및 외부 거시 브리핑 모듈을 절대 import하지 않음을 AST로 강제 검증한다."""
+    """트레이딩 실행 코어가 관찰 Gemini 어댑터 및 외부 거시 브리핑 모듈을 절대 import하지 않음을 AST로 강제 검증한다."""
 
-    FORBIDDEN_MODULES = {"local_llm_provider", "external_macro_briefing"}
+    FORBIDDEN_MODULES = {"gemini_observer", "external_macro_briefing"}
 
-    def test_trading_core_files_do_not_import_local_llm_or_external_briefing(self):
+    def test_trading_core_files_do_not_import_observer_or_external_briefing(self):
         core_files = [
             os.path.join(SRC_DIR, "trading_runtime.py"),
             os.path.join(SRC_DIR, "trading_orchestrator.py"),
@@ -377,32 +424,30 @@ class TradingCoreIsolationTests(unittest.TestCase):
                     if mod in self.FORBIDDEN_MODULES or any(f in full_mod for f in self.FORBIDDEN_MODULES):
                         violations.append(f"{os.path.basename(filepath)} imports from {full_mod}")
 
-        self.assertEqual(violations, [], f"실매매 코어가 읽기 전용 로컬 LLM 모듈을 참조함: {violations}")
+        self.assertEqual(violations, [], f"실매매 코어가 읽기 전용 관찰 모듈을 참조함: {violations}")
 
 
-class ReporterLocalLLMFallbackTests(unittest.TestCase):
+class ReporterTemplateFallbackTests(unittest.TestCase):
     @patch("daily_quant_reporter.analyze_exchange_data", return_value=None)
     @patch("daily_quant_reporter.fetch_btc_macro", return_value={"open": 100, "close": 102, "high": 105, "low": 99, "change_pct": 2.0, "summary": "안정"})
-    def test_daily_quant_reporter_uses_local_llm_as_third_fallback(self, _mock_btc, _mock_ex):
+    def test_daily_quant_reporter_falls_back_to_template_when_all_llm_fail(self, _mock_btc, _mock_ex):
         from daily_quant_reporter import DailyQuantReportGenerator
 
         temp_out = tempfile.mkdtemp(prefix="test_daily_rep_")
         try:
             reporter = DailyQuantReportGenerator(output_dir=temp_out)
-            fake_report = "# 암호화폐 퀀트 매매 성과 분석 보고서 (24시간 롤링)\n" + ("분석 내용입니다. " * 30)
             with (
                 patch.object(reporter, "_call_gemini_flash", return_value=(None, "GEMINI_FLASH_FAILED")),
                 patch.object(reporter, "_call_groq", return_value=(None, "GROQ_FAILED")),
-                patch.object(reporter, "_call_local_llm", return_value=(fake_report, "qwen3.5:9b")),
             ):
                 outcome = reporter.generate(
                     start_dt=datetime(2026, 12, 4, 9, 0, 0),
                     end_dt=datetime(2026, 12, 5, 8, 59, 59),
                 )
             self.assertTrue(outcome.success)
-            self.assertEqual(outcome.used_provider, "local_llm")
-            self.assertEqual(outcome.used_model, "qwen3.5:9b")
-            self.assertFalse(outcome.needs_retry)
+            self.assertEqual(outcome.used_provider, "template")
+            self.assertEqual(outcome.used_model, "deterministic_template")
+            self.assertTrue(outcome.needs_retry)
         finally:
             shutil.rmtree(temp_out, ignore_errors=True)
 

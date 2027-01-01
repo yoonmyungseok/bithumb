@@ -143,6 +143,54 @@ class TestAnalysis24hGenerator(unittest.TestCase):
         self.assertIsNotNone(content)
         self.assertEqual(content, "# 홀로월드에이아이(HOLO) 보고서 본문")
 
+    @patch.object(Analysis24hGenerator, "fetch_market_data")
+    def test_generate_report_falls_back_to_observer_gemini(self, mock_fetch):
+        """Groq 실패 시 관찰 Gemini 폴백으로 보고서가 생성되는지 검증."""
+        from gemini_observer import ObserverResult
+
+        mock_fetch.return_value = {
+            "current_price": 80.0,
+            "change_rate": 1.0,
+            "change_price": 1.0,
+            "high_price_24h": 81.0,
+            "low_price_24h": 78.0,
+            "acc_trade_price_24h": 100000000.0,
+            "acc_trade_volume_24h": 1250000.0,
+            "daily_candles": [],
+        }
+
+        mock_groq = MagicMock()
+        mock_groq.complete_text.return_value = GroqResult(
+            value=None,
+            model="openai/gpt-oss-120b",
+            success=False,
+            latency_sec=1.0,
+            error_kind="RATE_LIMIT_EXCEEDED",
+        )
+        self.generator.upbit_groq = mock_groq
+
+        pos = {
+            "exchange": "UPBIT",
+            "currency": "HOLO",
+            "market": "KRW-HOLO",
+            "volume": 100.0,
+            "avg_buy_price": 100.0,
+            "current_price": 80.0,
+        }
+
+        with patch(
+            "src.analysis_24h_generator.gemini_observer_complete_text",
+            return_value=ObserverResult(
+                value="# 홀로월드에이아이(HOLO) Gemini 보고서 본문",
+                model="gemini-3.5-flash-lite",
+                success=True,
+                latency_sec=2.0,
+            ),
+        ):
+            content = self.generator.generate_report_for_position(pos, total_account_buy=10000.0)
+        self.assertIsNotNone(content)
+        self.assertEqual(content, "# 홀로월드에이아이(HOLO) Gemini 보고서 본문")
+
     @patch.object(Analysis24hGenerator, "get_target_positions")
     @patch.object(Analysis24hGenerator, "generate_report_for_position")
     def test_run_generates_and_saves_files(self, mock_gen, mock_get_pos):

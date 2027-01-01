@@ -19,7 +19,7 @@ from analytics_advisor import (
 from dashboard_server import UnifiedDashboardServer
 
 
-class _FakeLocalProvider:
+class _FakeObserverProvider:
     def __init__(self, *, available: bool = True, result: Any = None, exc: Exception | None = None):
         self._available = available
         self._result = result
@@ -37,7 +37,7 @@ class _FakeLocalProvider:
 
 
 class _FakeResult:
-    def __init__(self, *, success: bool, value=None, model: str = "qwen3.5:9b", error_kind: str = ""):
+    def __init__(self, *, success: bool, value=None, model: str = "gemini-3.5-flash-lite", error_kind: str = ""):
         self.success = success
         self.value = value
         self.model = model
@@ -162,7 +162,7 @@ class TestStrategyAnalyticsAdvisor(unittest.TestCase):
         self.assertEqual(validated["bottlenecks"][1]["area"], "entry")
 
     def test_insufficient_data_skips_llm(self):
-        fake_llm = _FakeLocalProvider(result=_FakeResult(success=True, value={}))
+        fake_llm = _FakeObserverProvider(result=_FakeResult(success=True, value={}))
         advisor = StrategyAnalyticsAdvisor(local_provider=fake_llm)
         svc = _FakeAnalyticsService(_sample_funnel(total_scans=5), _sample_kpi(total_trades=1))
         res = advisor.diagnose(svc, exchange="upbit", days=7, current_params=self.current_params)
@@ -178,13 +178,13 @@ class TestStrategyAnalyticsAdvisor(unittest.TestCase):
             ],
             "observation_only_hints": ["호가 잔량비 차단은 관측 전용입니다."],
         }
-        fake_llm = _FakeLocalProvider(result=_FakeResult(success=True, value=good_value, model="qwen3.5:9b"))
+        fake_llm = _FakeObserverProvider(result=_FakeResult(success=True, value=good_value, model="gemini-3.5-flash-lite"))
         advisor = StrategyAnalyticsAdvisor(local_provider=fake_llm, cache_ttl_sec=300.0, refresh_cooldown_sec=30.0)
         svc = _FakeAnalyticsService(_sample_funnel(), _sample_kpi())
 
         first = advisor.diagnose(svc, exchange="upbit", days=14, current_params=self.current_params)
         self.assertEqual(first["status"], "ok")
-        self.assertEqual(first["source"], "local_llm")
+        self.assertEqual(first["source"], "gemini")
         self.assertFalse(first["cached"])
         self.assertEqual(first["candidate_params"], {"TRAILING_START_PCT": 0.065})
         self.assertEqual(len(fake_llm.calls), 1)
@@ -195,8 +195,8 @@ class TestStrategyAnalyticsAdvisor(unittest.TestCase):
         self.assertTrue(second["cached"])
         self.assertEqual(len(fake_llm.calls), 1)
 
-        # Ollama 미가동 -> 결정론적 폴백
-        down_llm = _FakeLocalProvider(available=False)
+        # 관찰 Gemini 미가동 -> 결정론적 폴백
+        down_llm = _FakeObserverProvider(available=False)
         advisor_fb = StrategyAnalyticsAdvisor(local_provider=down_llm)
         fb = advisor_fb.diagnose(svc, exchange="upbit", days=14, current_params=self.current_params)
         self.assertEqual(fb["status"], "fallback")
@@ -215,7 +215,7 @@ class TestStrategyAnalyticsAdvisor(unittest.TestCase):
             )
             server._analytics_services["upbit"] = _FakeAnalyticsService(_sample_funnel(), _sample_kpi())
             server.analytics_advisor = StrategyAnalyticsAdvisor(
-                local_provider=_FakeLocalProvider(available=False)
+                local_provider=_FakeObserverProvider(available=False)
             )
             server.port = 0
             httpd = server.create_http_server() if hasattr(server, "create_http_server") else None

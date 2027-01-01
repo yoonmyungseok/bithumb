@@ -331,101 +331,8 @@
       </div>
     </section>
 
-    <!-- 오른쪽 칼럼: 공용 로컬 LLM 모니터링 -->
+    <!-- 오른쪽 칼럼: 공용 AI 모니터링 -->
     <div id="right_llm_safety_col" class="flex flex-col gap-4">
-    <!-- 로컬 LLM(Ollama) 일일 사용량 및 모니터링 카드 섹션 -->
-    <section id="local_llm_panel" class="card-glass p-4 border border-slate-700/80" aria-live="polite">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-        <div class="min-w-0">
-          <h2 class="text-sm sm:text-base font-bold text-white flex items-center">
-            <span class="mr-1.5">🧠</span>공용 로컬 LLM 일일 사용량 및 모니터링
-          </h2>
-          <p class="text-[11px] text-slate-400 mt-0.5 truncate">
-            읽기 전용 Ollama 가용 상태 · 일일 추론 누적 · 지연시간
-          </p>
-        </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          <span id="local_llm_health_badge" class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-700 text-slate-300 border border-slate-600">
-            확인 중
-          </span>
-          <span id="local_llm_date" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">
-            오늘 기준
-          </span>
-        </div>
-      </div>
-
-      <div id="local_llm_cards_grid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-        <!-- 1. Ollama 엔진 · 일일 추론 카드 -->
-        <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col space-y-2">
-          <div class="flex items-center justify-between gap-1.5">
-            <span class="font-bold text-cyan-300 flex items-center gap-1.5"><span>🖥️</span>Ollama 엔진 · 추론</span>
-            <div class="flex items-center gap-1 shrink-0">
-              <span id="local_llm_mode_badge" class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">읽기 전용</span>
-              <span id="local_llm_success_rate_badge" class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">0.0% 성공</span>
-            </div>
-          </div>
-          <div>
-            <div class="flex justify-between items-baseline gap-2">
-              <span id="local_llm_model" class="text-sm font-bold text-white truncate">-</span>
-              <span id="local_llm_total_calls" class="text-xl font-bold text-white shrink-0">0<span class="text-xs font-normal text-slate-400 ml-1">회</span></span>
-            </div>
-            <div class="w-full bg-slate-800 h-1.5 rounded-full mt-1.5 overflow-hidden">
-              <div id="local_llm_success_bar" class="bg-gradient-to-r from-emerald-500 to-cyan-500 h-1.5 rounded-full transition-all duration-500" style="width: 0%"></div>
-            </div>
-          </div>
-          <div class="space-y-1 pt-1.5 border-t border-slate-800/80 text-[11px] text-slate-300">
-            <div class="flex justify-between gap-2">
-              <span class="text-slate-400">성공 / 실패:</span>
-              <span id="local_llm_success_fail" class="font-medium">0회 / 0회</span>
-            </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-slate-400">주요 오류:</span>
-              <span id="local_llm_errors_summary" class="font-medium truncate max-w-[140px] text-slate-400">없음</span>
-            </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-slate-400">엔드포인트:</span>
-              <span id="local_llm_endpoint" class="font-medium truncate max-w-[140px] text-slate-300">-</span>
-            </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-slate-400">컨텍스트 / 유지:</span>
-              <span id="local_llm_ctx_keepalive" class="font-medium text-slate-300">-</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- 2. 응답 지연시간 · 용도별 현황 카드 -->
-        <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col space-y-2">
-          <div class="flex items-center justify-between gap-1.5">
-            <span class="font-bold text-indigo-300 flex items-center gap-1.5"><span>⏱️</span>응답 지연 · 용도별</span>
-            <span id="local_llm_timeout_badge" class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">타임아웃 -s</span>
-          </div>
-          <div class="flex justify-between items-baseline gap-2">
-            <div>
-              <div class="text-slate-400 text-[11px]">일일 평균 지연</div>
-              <div id="local_llm_avg_latency" class="text-xl font-bold text-white mt-0.5">0.00<span class="text-xs font-normal text-slate-400 ml-1">초</span></div>
-            </div>
-            <div class="text-right">
-              <div class="text-slate-400 text-[10px]">최근 / 최대</div>
-              <div id="local_llm_last_max_latency" class="text-[11px] font-medium tabular-nums text-slate-200 mt-0.5">0.00s / 0.00s</div>
-            </div>
-          </div>
-          <div id="local_llm_tasks_list" class="bg-slate-950/60 rounded-lg p-2 space-y-1 border border-slate-800/60 text-[10px]">
-            <div class="flex justify-between text-slate-400"><span>오늘 호출 기록 없음</span><span>-</span></div>
-          </div>
-          <div class="space-y-1 pt-1 border-t border-slate-800/80 text-[11px] text-slate-300">
-            <div class="flex justify-between gap-2">
-              <span class="text-slate-400">누적 입·출력:</span>
-              <span id="local_llm_chars_io" class="font-medium tabular-nums text-slate-400">0 / 0자</span>
-            </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-slate-400 shrink-0">최근 (<span id="local_llm_last_event_time">-</span>):</span>
-              <span id="local_llm_last_event" class="font-medium truncate text-slate-300">-</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <!-- 업비트 Groq AI 일일 사용량 및 토큰 모니터링 섹션 -->
     <section id="api_card_groq_upbit" class="card-glass p-4 border border-slate-700/80 space-y-2.5" aria-live="polite">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1192,7 +1099,7 @@
           </div>
         </div>
         <div id="analytics_advisor_body" class="space-y-3 text-xs text-slate-300">
-          <p class="text-slate-400">버튼을 눌러 현재 기간의 퍼널·KPI 통계를 로컬 Ollama로 진단하고, BacktestRunner 비교 후보 파라미터 제안을 받아보세요. (실거래 설정 자동 변경 없음)</p>
+          <p class="text-slate-400">버튼을 눌러 현재 기간의 퍼널·KPI 통계를 관찰 Gemini로 진단하고, BacktestRunner 비교 후보 파라미터 제안을 받아보세요. (실거래 설정 자동 변경 없음)</p>
         </div>
         <div id="analytics_advisor_backtest_result" class="hidden rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs"></div>
       </div>

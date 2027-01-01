@@ -27,7 +27,7 @@ known-first-party = [
     "gemini_analyzer",
     "gemini_telemetry",
     "groq_provider",
-    "local_llm_provider",
+    "gemini_observer",
     "market_policy",
     "operational_quality",
     "order_safety",

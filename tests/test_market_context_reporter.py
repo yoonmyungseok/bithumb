@@ -137,7 +137,6 @@ class TestMarketContextReporter(unittest.TestCase):
             with (
                 patch.object(mcr, "collect_external_market_context", return_value=fake_ext),
                 patch.object(mcr, "collect_exchange_bot_reaction", return_value=fake_bot) as mock_bot,
-                patch.object(gen, "_call_local_llm", return_value=(None, "LOCAL_LLM_UNAVAILABLE")),
             ):
                 outcome = gen.generate(start_dt=start_dt, end_dt=end_dt)
 

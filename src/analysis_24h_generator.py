@@ -1,8 +1,9 @@
-"""Groq API를 활용한 수동 매수 종목 24시간 시세 분석 보고서 생성기.
+"""Groq·관찰 Gemini를 활용한 수동 매수 종목 24시간 시세 분석 보고서 생성기.
 
 - 수동으로 매수한 종목(봇 자동 매매 포지션 제외)만 선별하여 분석을 수행합니다.
 - 거래소 실시간 시세 및 최근 24h/일봉 캔들 데이터를 주입하여 정합성을 보장합니다.
-- Groq LLM을 통해 지정된 5개 섹션 마크다운 보고서를 생성하고 '24h/{SYMBOL}_24h_{YYYYMMDD}_{EXCHANGE}.md'로 저장합니다.
+- Groq LLM 우선, 실패 시 관찰용 Gemini Flash-Lite 폴백으로 지정된 5개 섹션 마크다운 보고서를
+  생성하고 '24h/{SYMBOL}_24h_{YYYYMMDD}_{EXCHANGE}.md'로 저장합니다.
 - 업비트 전용 격리 원칙(업비트 키 및 API 분리)을 철저히 준수합니다.
 """
 
@@ -23,8 +24,8 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from src.gemini_observer import complete_text as gemini_observer_complete_text
 from src.groq_provider import GroqProvider
-from src.local_llm_provider import LocalLLMProvider
 from src.sheets.manual_position_collector import ManualPositionCollector
 
 logger = logging.getLogger(__name__)
@@ -322,38 +323,29 @@ class Analysis24hGenerator:
         mkt = self.fetch_market_data(exchange, market)
         system_prompt, user_prompt = self.build_prompts(pos, mkt, korean_name, total_account_buy, now_dt)
 
-        prefer_local = os.getenv("ANALYSIS_24H_PREFER_LOCAL_LLM", "false").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }
         raw_content: str | None = None
         used_source = ""
         used_model = ""
         used_latency = 0.0
 
-        def _try_local_llm() -> bool:
+        def _try_gemini() -> bool:
             nonlocal raw_content, used_source, used_model, used_latency
-            local_provider = LocalLLMProvider(timeout=45.0)
-            if not local_provider.is_available():
-                return False
-            logger.info(f"[{exchange}] {currency} 로컬 Ollama LLM 분석 요청 시작 ({local_provider.model})...")
-            local_res = local_provider.complete_text(
-                prompt=user_prompt,
+            logger.info(f"[{exchange}] {currency} 관찰 Gemini 분석 요청 시작...")
+            gemini_res = gemini_observer_complete_text(
+                user_prompt,
                 system_instruction=system_prompt,
                 temperature=0.3,
                 max_tokens=3072,
                 timeout=45.0,
                 task="analysis_24h",
             )
-            if local_res.success and local_res.value:
-                raw_content = str(local_res.value).strip()
-                used_source = "로컬 Ollama"
-                used_model = local_res.model
-                used_latency = local_res.latency_sec
+            if gemini_res.success and gemini_res.value:
+                raw_content = str(gemini_res.value).strip()
+                used_source = "Gemini"
+                used_model = gemini_res.model
+                used_latency = gemini_res.latency_sec
                 return True
-            logger.warning(f"[{exchange}] {currency} 로컬 Ollama 보고서 생성 실패: {local_res.error_kind}")
+            logger.warning(f"[{exchange}] {currency} 관찰 Gemini 보고서 생성 실패: {gemini_res.error_kind}")
             return False
 
         def _try_groq() -> bool:
@@ -380,12 +372,8 @@ class Analysis24hGenerator:
             logger.error(f"[{exchange}] {currency} Groq 보고서 생성 실패: {result.error_kind}")
             return False
 
-        if prefer_local:
-            if not _try_local_llm():
-                _try_groq()
-        else:
-            if not _try_groq():
-                _try_local_llm()
+        if not _try_groq():
+            _try_gemini()
 
         if not raw_content:
             return None

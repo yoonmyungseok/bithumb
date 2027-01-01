@@ -41,7 +41,7 @@ class _FakeProvider:
 
 
 class _FakeResult:
-    def __init__(self, *, success: bool, value=None, model: str = "qwen3.5:9b", error_kind: str = ""):
+    def __init__(self, *, success: bool, value=None, model: str = "gemini-3.5-flash-lite", error_kind: str = ""):
         self.success = success
         self.value = value
         self.model = model
@@ -51,7 +51,7 @@ class _FakeResult:
 class TestTradeLessonReviewer(unittest.TestCase):
     def test_defaults_match_policy(self):
         self.assertTrue(DEFAULT_REVIEW_ENABLED)
-        self.assertEqual(DEFAULT_PROVIDER_ORDER, ("local", "groq"))
+        self.assertEqual(DEFAULT_PROVIDER_ORDER, ("gemini", "groq"))
 
     def test_sanitized_payload_excludes_sensitive_and_absolute_fields(self):
         record = {
@@ -113,7 +113,7 @@ class TestTradeLessonReviewer(unittest.TestCase):
         self.assertLessEqual(len(ok["lesson_summary"]), 160)
         self.assertLessEqual(len(ok["actionable_rule"]), 100)
 
-    def test_local_primary_then_groq_fallback_and_fail_open(self):
+    def test_gemini_primary_then_groq_fallback_and_fail_open(self):
         sample_trade = {"trade_id": "t-1", "market": "KRW-SOL", "is_win": False, "pnl_pct": -1.5}
         good_value = {
             "root_cause_tag": "WEAK_VOLUME_SUPPORT",
@@ -122,28 +122,28 @@ class TestTradeLessonReviewer(unittest.TestCase):
             "confidence": "HIGH",
         }
 
-        # 1) local 성공 시 groq 미호출
-        local_ok = _FakeProvider(result=_FakeResult(success=True, value=good_value, model="qwen3.5:9b"))
+        # 1) gemini 성공 시 groq 미호출
+        local_ok = _FakeProvider(result=_FakeResult(success=True, value=good_value, model="gemini-3.5-flash-lite"))
         groq_unused = _FakeProvider(result=_FakeResult(success=True, value=good_value, model="openai/gpt-oss-120b"))
         reviewer = TradeLessonReviewer(
             enabled=True,
-            provider_order=("local", "groq"),
+            provider_order=("gemini", "groq"),
             local_provider=local_ok,
             groq_provider=groq_unused,
         )
         res = reviewer.review_sync(sample_trade)
-        self.assertEqual(res["lesson_source"], "local_llm")
+        self.assertEqual(res["lesson_source"], "gemini")
         self.assertEqual(res["lesson_review"]["root_cause_tag"], "WEAK_VOLUME_SUPPORT")
         self.assertEqual(len(local_ok.calls), 1)
         self.assertEqual(len(groq_unused.calls), 0)
         self.assertEqual(local_ok.calls[0]["kwargs"]["task"], "trade_review")
 
-        # 2) local 실패 시 groq 폴백
+        # 2) gemini 실패 시 groq 폴백
         local_fail = _FakeProvider(result=_FakeResult(success=False, error_kind="TIMEOUT"))
         groq_ok = _FakeProvider(result=_FakeResult(success=True, value=good_value, model="openai/gpt-oss-120b"))
         reviewer_fb = TradeLessonReviewer(
             enabled=True,
-            provider_order=("local", "groq"),
+            provider_order=("gemini", "groq"),
             local_provider=local_fail,
             groq_provider=groq_ok,
         )
@@ -153,11 +153,11 @@ class TestTradeLessonReviewer(unittest.TestCase):
         self.assertEqual(len(groq_ok.calls), 1)
 
         # 3) 모두 실패(예외 포함) 시 None 반환 (Fail-Open)
-        local_exc = _FakeProvider(exc=RuntimeError("ollama down"))
+        local_exc = _FakeProvider(exc=RuntimeError("gemini down"))
         groq_bad = _FakeProvider(result=_FakeResult(success=True, value={"bad": "schema"}))
         reviewer_none = TradeLessonReviewer(
             enabled=True,
-            provider_order=("local", "groq"),
+            provider_order=("gemini", "groq"),
             local_provider=local_exc,
             groq_provider=groq_bad,
         )
@@ -180,10 +180,10 @@ class TestTradeMemoryAIReviewIntegration(unittest.TestCase):
             "actionable_rule": "RISK_OFF에서는 %B 0.70 이하 대기.",
             "confidence": "HIGH",
         }
-        local = _FakeProvider(result=_FakeResult(success=True, value=good_value, model="qwen3.5:9b"))
+        local = _FakeProvider(result=_FakeResult(success=True, value=good_value, model="gemini-3.5-flash-lite"))
         reviewer = TradeLessonReviewer(
             enabled=True,
-            provider_order=("local", "groq"),
+            provider_order=("gemini", "groq"),
             local_provider=local,
             groq_provider=_FakeProvider(available=False),
         )
@@ -222,7 +222,7 @@ class TestTradeMemoryAIReviewIntegration(unittest.TestCase):
         # JSON 메모리 반영 확인
         recent = tm.get_recent_trades(limit=1)
         self.assertEqual(len(recent), 1)
-        self.assertEqual(recent[0]["lesson_source"], "local_llm")
+        self.assertEqual(recent[0]["lesson_source"], "gemini")
         self.assertEqual(recent[0]["lesson"], good_value["lesson_summary"])
         self.assertEqual(recent[0]["lesson_review"]["root_cause_tag"], "OVEREXTENDED_ENTRY")
 
@@ -231,7 +231,7 @@ class TestTradeMemoryAIReviewIntegration(unittest.TestCase):
         rows = db.get_trades(exchange="upbit", limit=5)
         self.assertEqual(len(rows), 1)
         raw = json.loads(rows[0]["raw_data"])
-        self.assertEqual(raw["lesson_source"], "local_llm")
+        self.assertEqual(raw["lesson_source"], "gemini")
         self.assertEqual(raw["lesson_review"]["root_cause_tag"], "OVEREXTENDED_ENTRY")
 
     def test_reviewer_error_does_not_break_record_completed_trade(self):
@@ -302,7 +302,7 @@ class TestTradeMemoryAIReviewIntegration(unittest.TestCase):
     def test_contextual_feedback_selection_diversity_header_and_cap(self):
         tm = TradeMemoryManager(data_dir=self.data_dir, exchange_scope="upbit", enable_ai_review=False)
 
-        def _add(tid, market, is_win, regime, mode, ctype, tag, lesson, rule, source="local_llm"):
+        def _add(tid, market, is_win, regime, mode, ctype, tag, lesson, rule, source="gemini"):
             tm.record_completed_trade(
                 market=market,
                 side="TAKE_PROFIT" if is_win else "STOP_LOSS",
@@ -377,13 +377,13 @@ class TestTradeMemoryAIReviewIntegration(unittest.TestCase):
                 "pnl_pct": -1.8,
                 "timestamp": "2026-12-21T23:30:00+09:00",
                 "lesson": "과열 진입으로 손절 발생.",
-                "lesson_source": "local_llm",
+                "lesson_source": "gemini",
                 "lesson_review": {
                     "root_cause_tag": "OVEREXTENDED_ENTRY",
                     "actionable_rule": "%B 0.70 이하 대기.",
                     "confidence": "HIGH",
-                    "provider": "local_llm",
-                    "model": "qwen3.5:9b",
+                    "provider": "gemini",
+                    "model": "gemini-3.5-flash-lite",
                     "reviewed_at": "2026-12-21T23:30:05+09:00",
                 },
             },
@@ -430,7 +430,7 @@ class TestTradeMemoryAIReviewIntegration(unittest.TestCase):
             status = ctrl.get_dashboard_data()
         trades = status["recent_trades"]
         self.assertEqual(len(trades), 2)
-        self.assertEqual(trades[0]["lesson_source"], "local_llm")
+        self.assertEqual(trades[0]["lesson_source"], "gemini")
         self.assertEqual(trades[0]["root_cause_tag"], "OVEREXTENDED_ENTRY")
         self.assertEqual(trades[0]["lesson"], "과열 진입으로 손절 발생.")
         self.assertEqual(trades[0]["actionable_rule"], "%B 0.70 이하 대기.")
