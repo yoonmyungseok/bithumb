@@ -1325,17 +1325,6 @@ def mean_reversion_signal_1h(
         base_fail["reason"] = "가격 오류 평균회귀 차단"
         return base_fail
 
-    # 호가 매도벽 검증 (약세장 기준 적용)
-    if orderbook:
-        total_ask = float(orderbook.get("total_ask_size", 0.0) or 0.0)
-        total_bid = float(orderbook.get("total_bid_size", 0.0) or 0.0)
-        if total_ask > 0:
-            ob_ratio = total_bid / total_ask
-            min_ob = StrategyPolicy.get_min_orderbook_ratio("RISK_OFF")
-            if ob_ratio < min_ob:
-                base_fail["reason"] = f"평균회귀 호가 매도벽 우세 차단 ({ob_ratio:.2f} < {min_ob:.2f})"
-                return base_fail
-
     is_bull_bar = last_close > last_open
 
     if rsi_w > StrategyPolicy.MR_RSI_MAX:
@@ -1347,6 +1336,16 @@ def mean_reversion_signal_1h(
     if StrategyPolicy.MR_REQUIRE_BULL_CANDLE and not is_bull_bar:
         base_fail["reason"] = "직전 1H 확정봉 양봉 반등 미확인"
         return base_fail
+    # 과매도·양봉 반등을 모두 충족한 후보만 호가 매도벽으로 차단해 로그 해석력을 높인다.
+    if orderbook:
+        total_ask = float(orderbook.get("total_ask_size", 0.0) or 0.0)
+        total_bid = float(orderbook.get("total_bid_size", 0.0) or 0.0)
+        if total_ask > 0:
+            ob_ratio = total_bid / total_ask
+            min_ob = StrategyPolicy.get_min_orderbook_ratio("RISK_OFF")
+            if ob_ratio < min_ob:
+                base_fail["reason"] = f"평균회귀 호가 매도벽 우세 차단 ({ob_ratio:.4f} < {min_ob:.2f})"
+                return base_fail
     if atr_1h <= 0:
         base_fail["reason"] = "1H ATR 산출 불가 평균회귀 차단"
         return base_fail

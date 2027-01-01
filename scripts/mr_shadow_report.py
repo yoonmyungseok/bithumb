@@ -11,11 +11,51 @@ import argparse
 import json
 import sqlite3
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import requests
+
+# scripts/ 내 형제 모듈(recovery_shadow_report.py)의 UTC 파싱·요청 간격 유틸을 재사용한다.
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from recovery_shadow_report import (  # noqa: E402
+    DEFAULT_CANDLE_CACHE_COUNT,
+    DEFAULT_REQUEST_INTERVAL_SEC,
+    _parse_entry_dt_utc,
+    _throttle_request,
+)
+
+MAX_FORWARD_1H_BARS = 30  # 최대 30시간
+
+
+def _request_1h_candles(
+    market: str,
+    *,
+    count: int,
+    to_utc: str | None = None,
+    request_interval_sec: float = DEFAULT_REQUEST_INTERVAL_SEC,
+) -> list[dict[str, Any]]:
+    """업비트 공개 1H 캔들을 오름차순(과거 -> 최신)으로 조회한다."""
+    _throttle_request(request_interval_sec)
+    params: dict[str, Any] = {"market": market, "count": count}
+    if to_utc:
+        params["to"] = to_utc
+    resp = requests.get(
+        "https://api.upbit.com/v1/candles/minutes/60",
+        params=params,
+        timeout=10,
+    )
+    resp.raise_for_status()
+    candles = resp.json()
+    if not isinstance(candles, list) or not candles:
+        return []
+    ordered = list(reversed(candles))
+    ordered.sort(key=lambda c: str(c.get("candle_date_time_utc") or ""))
+    return ordered
 
 
 def load_shadow_events(db_path: Path, limit: int = 200) -> list[dict[str, Any]]:
@@ -56,40 +96,55 @@ def load_shadow_events(db_path: Path, limit: int = 200) -> list[dict[str, Any]]:
     return list(reversed(events))
 
 
-def fetch_forward_outcome(market: str, entry_ts_str: str, entry_price: float, stop_loss: float, target_price: float) -> dict[str, Any] | None:
-    """업비트 공개 1H 캔들로 SHADOW_MR_BUY 이후 최대 30시간 결과(TP/SL/TIME_STOP, MFE/MAE)를 계산한다."""
-    if entry_price <= 0 or not entry_ts_str:
+def fetch_forward_outcome(
+    market: str,
+    entry_ts_str: Any,
+    entry_price: float,
+    stop_loss: float,
+    target_price: float,
+    *,
+    candle_cache: dict[str, list[dict[str, Any]]] | None = None,
+    request_interval_sec: float = DEFAULT_REQUEST_INTERVAL_SEC,
+) -> dict[str, Any] | None:
+    """업비트 공개 1H 캔들로 SHADOW_MR_BUY 이후 최대 30시간 결과(TP/SL/TIME_STOP, MFE/MAE)를 계산한다.
+
+    candle_cache가 주어지면 종목당 최신 200봉(약 8.3일)을 1회만 조회해 재사용하고,
+    캐시 범위보다 오래된 시점이 필요한 경우에만 to 파라미터로 추가 조회한다.
+    """
+    dt_utc = _parse_entry_dt_utc(entry_ts_str)
+    if entry_price <= 0 or dt_utc is None:
         return None
-    if isinstance(entry_ts_str, (int, float)):
-        dt_utc = datetime.fromtimestamp(float(entry_ts_str), tz=timezone.utc)
-    else:
-        raw_ts = str(entry_ts_str).strip()
-        try:
-            dt_utc = datetime.fromtimestamp(float(raw_ts), tz=timezone.utc)
-        except ValueError:
-            try:
-                dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone(timedelta(hours=9)))
-                dt_utc = dt.astimezone(timezone.utc)
-            except ValueError:
-                return None
-    to_utc = (dt_utc + timedelta(hours=32)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    resp = requests.get(
-        "https://api.upbit.com/v1/candles/minutes/60",
-        params={"market": market, "count": 40, "to": to_utc},
-        timeout=10,
-    )
-    resp.raise_for_status()
-    candles = resp.json()
-    if not isinstance(candles, list) or not candles:
+    market_key = str(market or "").upper()
+    candles: list[dict[str, Any]] = []
+    if candle_cache is not None:
+        cached = candle_cache.get(market_key)
+        if cached is None:
+            cached = _request_1h_candles(
+                market,
+                count=DEFAULT_CANDLE_CACHE_COUNT,
+                request_interval_sec=request_interval_sec,
+            )
+            candle_cache[market_key] = cached
+        if cached:
+            oldest_ts = _parse_entry_dt_utc(cached[0].get("candle_date_time_utc"))
+            if oldest_ts is not None and dt_utc >= oldest_ts:
+                candles = cached
+    if not candles:
+        to_utc = (dt_utc + timedelta(hours=32)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        candles = _request_1h_candles(
+            market,
+            count=40,
+            to_utc=to_utc,
+            request_interval_sec=request_interval_sec,
+        )
+    if not candles:
         return None
     forward = []
-    for c in reversed(candles):
-        c_ts = datetime.fromisoformat(c["candle_date_time_utc"]).replace(tzinfo=timezone.utc)
-        if c_ts > dt_utc:
+    for c in candles:
+        c_ts = _parse_entry_dt_utc(c.get("candle_date_time_utc"))
+        if c_ts is not None and c_ts > dt_utc:
             forward.append(c)
-    forward = forward[:30]
+    forward = forward[:MAX_FORWARD_1H_BARS]
     if not forward:
         return None
     mfe = max((float(c["high_price"]) - entry_price) / entry_price * 100.0 for c in forward)
@@ -107,7 +162,7 @@ def fetch_forward_outcome(market: str, entry_ts_str: str, entry_price: float, st
             outcome = "TP"
             ret_pct = (target_price - entry_price) / entry_price * 100.0
             break
-    if outcome == "OPEN" and len(forward) >= 30:
+    if outcome == "OPEN" and len(forward) >= MAX_FORWARD_1H_BARS:
         outcome = "TIME_STOP_30H"
     return {
         "bars_forward": len(forward),
@@ -123,6 +178,12 @@ def main() -> int:
     parser.add_argument("--db", default="data/upbit/trading.db", help="조회할 SQLite DB 경로")
     parser.add_argument("--limit", type=int, default=200, help="최대 조회 건수")
     parser.add_argument("--fetch-outcomes", action="store_true", help="업비트 공개 1H API로 사후 TP/SL/MFE/MAE 계산")
+    parser.add_argument(
+        "--request-interval-sec",
+        type=float,
+        default=DEFAULT_REQUEST_INTERVAL_SEC,
+        help="업비트 공개 API 요청 간 최소 대기 시간(초, 429 방지)",
+    )
     args = parser.parse_args()
 
     events = load_shadow_events(Path(args.db), limit=args.limit)
@@ -131,6 +192,7 @@ def main() -> int:
         return 0
 
     print(f"총 SHADOW_MR_BUY 관찰 건수: {len(events)}건")
+    candle_cache: dict[str, list[dict[str, Any]]] = {}
     outcomes: list[dict[str, Any]] = []
     for ev in events:
         sig = ev["mr_signal"]
@@ -143,10 +205,12 @@ def main() -> int:
             try:
                 out = fetch_forward_outcome(
                     ev["market"],
-                    str(ev["decision_ts"] or ""),
+                    ev["decision_ts"],
                     float(ev["entry_price"] or 0.0),
                     float(sig.get("stop_loss") or 0.0),
                     float(sig.get("target_price") or 0.0),
+                    candle_cache=candle_cache,
+                    request_interval_sec=args.request_interval_sec,
                 )
                 if out:
                     outcomes.append(out)
