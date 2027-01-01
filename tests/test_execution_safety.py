@@ -3,6 +3,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 # 프로젝트 루트 경로 추가
@@ -338,6 +339,9 @@ class TestExecutionSafetyComprehensive(unittest.TestCase):
             "trade_price": base_p * 0.95,
             "candle_acc_trade_volume": 5000.0,
         }
+        latest = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        for i, candle in enumerate(mock_candles):
+            candle["candle_date_time_utc"] = (latest - timedelta(minutes=5 * i)).isoformat()
 
         res = backtester.run_backtest(
             market="KRW-TEST",

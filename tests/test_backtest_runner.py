@@ -18,6 +18,7 @@ class FakeBacktestApi:
     def get_candles(self, unit: int = 5, count: int = 200, market: str = "KRW-BTC", to=None):
         candles = []
         base = 100_000.0 if market == "KRW-BTC" else 10_000.0
+        latest = datetime.fromisoformat(to) - timedelta(minutes=unit) if to else datetime(2026, 12, 3, tzinfo=timezone.utc)
         for i in range(count):
             price = base + (i % 10) * 100.0
             candles.append(
@@ -29,6 +30,7 @@ class FakeBacktestApi:
                     "trade_price": price * 1.005,
                     "candle_acc_trade_volume": 1000.0,
                     "candle_acc_trade_price": price * 1000.0,
+                    "candle_date_time_utc": (latest - timedelta(minutes=unit * i)).isoformat(),
                     "candle_date_time_kst": f"2026-12-03T{(i % 24):02d}:00:00",
                 }
             )

@@ -34,7 +34,7 @@
 - 업비트의 키, API 클라이언트, 포트, 주문 상태, 데이터, 로그, 거래 메모리를 안전하게 격리한다.
 - 주문 ACK, `OPEN`, Private WebSocket 이벤트는 체결 확정이 아니다. REST 대사 전 신규 BUY는 fail-closed로 차단하며 기존 포지션 보호는 유지한다.
 
-스윙 비교 백테스트의 체결 가정은 [전략과 리스크](docs/project-design/strategy-and-risk.md), 주문 저널 저장 실패 처리는 [체결과 안전](docs/project-design/execution-and-safety.md)에서 확인한다.
+단일 종목·포트폴리오 백테스트와 Walk-Forward의 UTC 정렬, 시간봉 집계, 예약 체결, BTC 관측 레짐, 급락 보호 유예 및 청산 로그 기준은 [전략과 리스크](docs/project-design/strategy-and-risk.md)에서 확인한다. 주문 저널 저장 실패 처리는 [체결과 안전](docs/project-design/execution-and-safety.md)에서 확인한다.
 
 - AI 진입·후보 순위 캐시의 재사용 조건은 [전략 및 리스크](docs/project-design/strategy-and-risk.md)를 따른다.
 - 실거래와 격리된 진입 후보 병행 평가(연구 기록, 기본 비활성화)의 규칙·쿼터·조회 절차는 [운영 및 관측성](docs/project-design/operations-and-observability.md#진입-후보-병행-평가-연구-기록-기본-비활성화)을 따른다.

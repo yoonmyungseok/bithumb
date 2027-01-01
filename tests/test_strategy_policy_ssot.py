@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 # Add src to path
@@ -232,6 +233,10 @@ class StrategyPolicySSOTTests(unittest.TestCase):
         backtester = QuantBacktester(initial_capital=1_000_000.0)
         candles = self._generate_mock_candles(count=100, base_price=1000.0, trend=1.0)
         btc_candles = self._generate_mock_candles(count=100, base_price=100000000.0, trend=1.0)
+        latest = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        for i, (market_bar, btc_bar) in enumerate(zip(candles, btc_candles)):
+            stamp = (latest - timedelta(minutes=5 * i)).isoformat()
+            market_bar["candle_date_time_utc"] = btc_bar["candle_date_time_utc"] = stamp
 
         res = backtester.run_backtest(
             market="KRW-TEST",

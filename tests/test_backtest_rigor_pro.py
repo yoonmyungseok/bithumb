@@ -5,6 +5,7 @@ Backtest and Data Rigor Pro Tests (Walk-Forward Cross-Validation, Monte Carlo 1,
 import os
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -16,9 +17,11 @@ class BacktestRigorProTests(unittest.TestCase):
     def setUp(self):
         # 100개 가상 캔들 생성 (우상향 및 파동)
         self.mock_candles = []
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
         for i in range(100):
             base_p = 1000.0 + (i * 2.0) + (3.0 if i % 2 == 0 else -2.0)
             self.mock_candles.append({
+                "candle_date_time_utc": (start + timedelta(minutes=5 * i)).isoformat(),
                 "opening_price": base_p - 1.0,
                 "high_price": base_p + 4.0,
                 "low_price": base_p - 3.0,
@@ -104,9 +107,11 @@ class BacktestRigorProTests(unittest.TestCase):
     def test_portfolio_walk_forward_backtest_with_warmup(self):
         """포트폴리오 Walk-Forward 전진 검증 및 워밍업 분리 검증"""
         long_candles = []
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
         for i in range(140):
             base_p = 1000.0 + (i * 1.8) + (4.0 if i % 3 == 0 else -2.0)
             long_candles.append({
+                "candle_date_time_utc": (start + timedelta(minutes=5 * i)).isoformat(),
                 "opening_price": base_p - 1.0,
                 "high_price": base_p + 5.0,
                 "low_price": base_p - 3.0,

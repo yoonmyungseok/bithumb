@@ -236,8 +236,8 @@ class TestPhase1SwingImprovements(unittest.TestCase):
 
     def test_backtest_portfolio_sorts_pending_entries_by_alpha_score(self):
         """포트폴리오 백테스트가 알파벳순이 아닌 alpha_score 내림차순으로 후보를 선택한다."""
-        candles_a = _make_chronological_5m(30, 100.0)
-        candles_z = _make_chronological_5m(30, 100.0)
+        candles_a = _make_chronological_5m(30, 100.0)[::-1]
+        candles_z = _make_chronological_5m(30, 100.0)[::-1]
         chosen_order = []
 
         def _fake_entry_signal(candles, **kwargs):
