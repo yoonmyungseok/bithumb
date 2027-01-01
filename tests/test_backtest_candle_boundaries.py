@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from backtest import QuantBacktester, calculate_chandelier_exit, synthesize_4h_candles
-from strategy_engine import select_completed_candles
+from strategy_engine import classify_btc_regime, select_completed_candles
 
 
 def candle(when, price):
@@ -434,6 +434,268 @@ class CandleBoundaryTests(unittest.TestCase):
         self.assertEqual(len(synthesize_4h_candles(candles[:60] + candles[61:])), 1)
         self.assertEqual(synthesize_4h_candles(candles + [candles[-1]]), [])
         self.assertEqual(synthesize_4h_candles([{"trade_price": 1}]), [])
+
+
+class TimeBoundaryRegressions(unittest.TestCase):
+    """UTC 시각 기준 판정과 봉 내부 순서·연속성·확정봉 계약을 고정한다."""
+
+    start = datetime(2026, 12, 1, 21, 50, tzinfo=timezone.utc)
+    kst = timezone(timedelta(hours=9))
+
+    def flat_bars(self, count, price=100):
+        # UTC 시각을 기준으로 삼고 KST 표기는 파생 값으로만 둔다.
+        bars = []
+        for i in range(count):
+            when = self.start + timedelta(minutes=5 * i)
+            bar = candle(when, price)
+            bar["candle_date_time_kst"] = when.astimezone(self.kst).isoformat()
+            bars.append(bar)
+        return bars
+
+    def test_single_timestop_uses_utc_despite_kst_conflict_or_absence(self):
+        # UTC 18:00대는 KST 03:00대(심야)라 심야 임계값 18봉을 써야 한다.
+        base = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
+        bars = [candle(base + timedelta(minutes=5 * i), 100) for i in range(80)]
+        for bar in bars:
+            when = datetime.fromisoformat(bar["candle_date_time_utc"])
+            bar["candle_date_time_kst"] = when.astimezone(self.kst).isoformat()
+        # 진입 봉(26번)은 100원대로 체결하고 이후 1%대 이익을 유지해 타임스탑이 발동하도록 한다.
+        for bar in bars[27:]:
+            bar.update(opening_price=101, high_price=101, low_price=101, trade_price=101)
+        variants = []
+        conflicting = [dict(bar) for bar in bars]
+        for bar in conflicting:
+            # 같은 UTC에 주간 KST를 덧씌운 충돌 입력이다.
+            bar["candle_date_time_kst"] = "2026-12-01T12:00:00+09:00"
+        variants.append(conflicting)
+        missing = [dict(bar) for bar in bars]
+        for bar in missing:
+            del bar["candle_date_time_kst"]
+        variants.append(missing)
+        naive = [dict(bar) for bar in bars]
+        for bar in naive:
+            # 시간대 없는 표기를 UTC로 오해하면 주간으로 뒤집히는 입력이다.
+            bar["candle_date_time_kst"] = "2026-12-01T03:00:00"
+        variants.append(naive)
+
+        captured = []
+
+        def fake_stop(regime, eval_dt=None):
+            captured.append(eval_dt)
+            self.assertIsNotNone(eval_dt)
+            self.assertTrue(eval_dt.tzinfo is not None)
+            return (18, 72) if eval_dt.astimezone(self.kst).hour < 7 else (48, 72)
+
+        def buy_once(*args, eval_dt, **kwargs):
+            return {"allow_buy": eval_dt == base + timedelta(minutes=5 * 25), "atr": 1, "alpha_score": 90}
+
+        results = []
+        for variant in variants:
+            captured.clear()
+            with patch("backtest.get_time_stop_bars_5m", side_effect=fake_stop), patch(
+                "backtest.entry_signal", side_effect=buy_once
+            ):
+                results.append(
+                    QuantBacktester(api_client=object()).run_backtest(
+                        market="KRW-ETH", candles=variant[::-1]
+                    )["completed_trades"]
+                )
+            # 모든 평가는 시간대 있는 UTC 봉 시각을 전달받는다.
+            self.assertTrue(captured)
+            for stamp in captured:
+                self.assertEqual(stamp.minute % 5, 0)
+                self.assertTrue(stamp.tzinfo is not None)
+            # 평기구간 앞부분은 KST 심야이므로 심야 임계값으로 평가한다.
+            self.assertTrue(captured[0].astimezone(self.kst).hour < 7)
+        # KST 충돌·누락·나이브 표기에도 결과는 동일하다.
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], results[2])
+        self.assertEqual(results[0][0]["type"], "TIME_STOP")
+
+    def test_portfolio_timestop_ignores_wall_clock(self):
+        # UTC 03:00대는 KST 12:00대(주간)라 주간 임계값 48봉을 써야 한다.
+        from strategy_engine import get_time_stop_bars_5m as real_stop
+
+        base = datetime(2026, 12, 1, 3, 0, tzinfo=timezone.utc)
+        markets = {}
+        for name in ("KRW-AAA", "KRW-BBB"):
+            bars = [candle(base + timedelta(minutes=5 * i), 100) for i in range(60)]
+            markets[name] = bars[::-1]
+        seen = []
+        first_eval = base + timedelta(minutes=5 * 25)
+
+        def spy_stop(regime, eval_dt=None):
+            seen.append((regime, eval_dt))
+            return real_stop(regime, eval_dt=eval_dt)
+
+        def buy_once(*args, eval_dt, **kwargs):
+            return {"allow_buy": eval_dt == first_eval, "atr": 1, "alpha_score": 90}
+
+        with patch("backtest.get_time_stop_bars_5m", side_effect=spy_stop), patch(
+            "strategy_engine.get_kst_now",
+            return_value=datetime(2026, 12, 1, 0, 0, tzinfo=self.kst),
+        ), patch("backtest.entry_signal", side_effect=buy_once):
+            QuantBacktester(api_client=object()).run_portfolio_backtest(markets, entry_type="CONFIRMED")
+        # 실행 시각이 심야여도 UTC 봉 시각(주간) 기준으로 평가한다.
+        self.assertTrue(seen)
+        for _regime, stamp in seen:
+            self.assertIsNotNone(stamp)
+            self.assertTrue(stamp.tzinfo is not None)
+            self.assertFalse(0 <= stamp.astimezone(self.kst).hour < 7)
+
+    def test_single_partial_tp_does_not_arm_trailing_for_same_bar(self):
+        # 25번 신호로 26번 시가에 매수하고 27번 봉 고가로 익절한다. 같은 봉 저가로 청산하면 안 된다.
+        bars = self.flat_bars(34)
+        bars[27].update(high_price=110, trade_price=110, low_price=99)
+        bars[28].update(opening_price=105, high_price=105, low_price=103, trade_price=105)
+
+        def buy25(*args, eval_dt, **kwargs):
+            return {"allow_buy": eval_dt == self.start + timedelta(minutes=5 * 25), "atr": 1, "alpha_score": 90}
+
+        with patch("backtest.entry_signal", side_effect=buy25):
+            result = QuantBacktester(api_client=object()).run_backtest(
+                market="KRW-ETH", candles=bars[::-1]
+            )
+        self.assertEqual(
+            [(trade["type"], trade["candle_idx"]) for trade in result["completed_trades"]],
+            [("PARTIAL_TP", 27), ("TRAILING_STOP", 28)],
+        )
+
+    def test_single_close_activation_does_not_sell_at_same_bar_low(self):
+        # ATR 목표가가 멀어 분할 익절 없이 종가(+5% 기준)로만 발동해도 같은 봉 저가로 팔지 않는다.
+        bars = self.flat_bars(34)
+        bars[27].update(high_price=106, trade_price=106, low_price=99)
+        bars[28].update(opening_price=105, high_price=105, low_price=102, trade_price=105)
+
+        def buy25(*args, eval_dt, **kwargs):
+            return {"allow_buy": eval_dt == self.start + timedelta(minutes=5 * 25), "atr": 5, "alpha_score": 90}
+
+        with patch("backtest.entry_signal", side_effect=buy25):
+            result = QuantBacktester(api_client=object()).run_backtest(
+                market="KRW-ETH", candles=bars[::-1]
+            )
+        exits = [(trade["type"], trade["candle_idx"]) for trade in result["completed_trades"]]
+        self.assertNotIn(("TRAILING_STOP", 27), exits)
+        self.assertIn(("TRAILING_STOP", 28), exits)
+
+    def test_common_gap_skips_new_signals(self):
+        # 정렬된 시간축에 같은 봉이 없으면(BTC 미사용) 그 다음 봉에서 신규 신호를 평가하지 않는다.
+        bars = self.flat_bars(34)
+        target = self.start + timedelta(minutes=5 * 26)
+        market_newest = [bar for bar in bars[::-1] if bar["candle_date_time_utc"] != target.isoformat()]
+        seen = []
+
+        def signal(*args, eval_dt, market, **kwargs):
+            seen.append(eval_dt)
+            return {"allow_buy": False, "atr": 1, "alpha_score": 90}
+
+        with patch("backtest.entry_signal", side_effect=signal), patch(
+            "backtest.evaluate_swing_trend_entry", return_value=(True, "모의")
+        ), patch("backtest.evaluate_swing_trend_exit", return_value=(False, "모의")):
+            QuantBacktester(api_client=object()).run_portfolio_backtest(
+                {"KRW-ETH": market_newest}, btc_candles=None, entry_type="CONFIRMED"
+            )
+        self.assertNotIn(target + timedelta(minutes=5), seen)
+
+    def test_single_market_gap_skips_only_that_market(self):
+        # 종목 하나만 29번 봉이 없어도 그 종목의 30번 평가는 건너뛰고 다른 종목은 평가한다.
+        bars = self.flat_bars(45)
+        btc = [dict(bar) for bar in bars]
+        target = self.start + timedelta(minutes=5 * 29)
+        eth_newest = [bar for bar in bars[::-1] if bar["candle_date_time_utc"] != target.isoformat()]
+        sol_newest = list(bars[::-1])
+        seen = []
+
+        def signal(*args, eval_dt, market, **kwargs):
+            if eval_dt == self.start + timedelta(minutes=5 * 30):
+                seen.append(market)
+            return {"allow_buy": False, "atr": 1, "alpha_score": 90}
+
+        with patch("backtest.entry_signal", side_effect=signal), patch(
+            "backtest.evaluate_swing_trend_entry", return_value=(True, "모의")
+        ), patch("backtest.evaluate_swing_trend_exit", return_value=(False, "모의")):
+            QuantBacktester(api_client=object()).run_portfolio_backtest(
+                {"KRW-ETH": eth_newest, "KRW-SOL": sol_newest},
+                btc_candles=[dict(bar) for bar in btc[::-1]],
+                entry_type="CONFIRMED",
+            )
+        self.assertIn("KRW-SOL", seen)
+        self.assertNotIn("KRW-ETH", seen)
+
+    def test_window_gap_blocks_signal_despite_contiguous_tail(self):
+        # 27번 봉만 빠져도 30번 평가의 확정 윈도우(29·28·26…)가 시간축(29·28·27…)과 어긋난다.
+        # 직전 봉(29번)은 멀쩡하므로 직전 봉 검사만으로는 걸러지지 않는다.
+        bars = self.flat_bars(45)
+        btc = [dict(bar) for bar in bars]
+        target = self.start + timedelta(minutes=5 * 27)
+        eth_newest = [bar for bar in bars[::-1] if bar["candle_date_time_utc"] != target.isoformat()]
+        sol_newest = list(bars[::-1])
+        seen = []
+
+        def signal(*args, eval_dt, market, **kwargs):
+            if eval_dt == self.start + timedelta(minutes=5 * 30):
+                seen.append(market)
+            return {"allow_buy": False, "atr": 1, "alpha_score": 90}
+
+        with patch("backtest.entry_signal", side_effect=signal), patch(
+            "backtest.evaluate_swing_trend_entry", return_value=(True, "모의")
+        ), patch("backtest.evaluate_swing_trend_exit", return_value=(False, "모의")):
+            QuantBacktester(api_client=object()).run_portfolio_backtest(
+                {"KRW-ETH": eth_newest, "KRW-SOL": sol_newest},
+                btc_candles=[dict(bar) for bar in btc[::-1]],
+                entry_type="CONFIRMED",
+            )
+        self.assertIn("KRW-SOL", seen)
+        self.assertNotIn("KRW-ETH", seen)
+
+    def test_swing_btc_uses_latest_confirmed_hour(self):
+        # 최신 확정 1시간봉이 있어야 BULL이 되는 합성 경로에서 한 봉 더 제외하면 NORMAL이 된다.
+        base = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+        closes = [100] * 20 + [108]
+        five = []
+        for hour, close in enumerate(closes):
+            for step in range(12):
+                when = base + timedelta(hours=hour, minutes=5 * step)
+                five.append(candle(when, close))
+        # 평가 시점에 진행 중인 다음 시간봉을 1개 둔다.
+        five.append(candle(base + timedelta(hours=len(closes)), 108))
+        full_1h = synthesize_4h_candles(five, hours=1)
+        probe_5m = [candle(base + timedelta(minutes=5 * i), 100) for i in range(30)]
+        self.assertEqual(classify_btc_regime(probe_5m[::-1][:4], full_1h)["regime"], "BULL_TREND")
+        self.assertEqual(classify_btc_regime(probe_5m[::-1][:4], full_1h[1:])["regime"], "NORMAL")
+
+        captured = []
+        real_classify = classify_btc_regime
+
+        def spy(candles_5m, candles_1h=None, *args, **kwargs):
+            if candles_1h and len(candles_1h) >= 20:
+                # 진행 중 시간봉을 포함한 전체 합성이면 선두는 평가 봉이 속한 시간 구간이다.
+                current_utc = datetime.fromisoformat(candles_5m[0]["candle_date_time_utc"])
+                head_utc = datetime.fromisoformat(candles_1h[0]["candle_date_time_utc"])
+                captured.append((current_utc, head_utc))
+            return real_classify(candles_5m, candles_1h, *args, **kwargs)
+
+        market_start = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+        market_bars = [candle(market_start + timedelta(minutes=5 * i), 100) for i in range(270)]
+        btc_start = market_start
+        btc_bars = []
+        for i in range(270):
+            when = btc_start + timedelta(minutes=5 * i)
+            hour_index = int((when - base).total_seconds() // 3600)
+            close = closes[hour_index] if 0 <= hour_index < len(closes) else 108
+            btc_bars.append(candle(when, close))
+        with patch("backtest.classify_btc_regime", side_effect=spy), patch(
+            "backtest.entry_signal", return_value={"allow_buy": False, "atr": 1, "alpha_score": 90}
+        ), patch("backtest.evaluate_swing_trend_entry", return_value=(False, "모의")):
+            QuantBacktester(api_client=object()).run_portfolio_backtest(
+                {"KRW-ETH": market_bars[::-1]},
+                btc_candles=btc_bars[::-1],
+                entry_type="SWING",
+            )
+        self.assertTrue(captured)
+        for current_utc, head_utc in captured:
+            # 한 봉을 미리 제외하면 선두가 한 시간 밀리므로 평가 봉의 시간 구간과 일치해야 한다.
+            self.assertEqual(head_utc, current_utc.replace(minute=0, second=0, microsecond=0))
 
 
 if __name__ == "__main__":

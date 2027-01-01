@@ -252,6 +252,7 @@ class QuantBacktester:
         unit_cost = 0.0
         position_vol = 0.0
         partial_tp_done = False
+        trailing_armed = False
         peak_price = 0.0
         active_target = 0.0
         active_stop = 0.0
@@ -334,6 +335,7 @@ class QuantBacktester:
                             capital -= trade_budget
                             in_position = True
                             partial_tp_done = False
+                            trailing_armed = False
                             peak_price = entry_price
                             bars_held = 0
                             current_pos_info = {
@@ -366,6 +368,8 @@ class QuantBacktester:
             # 1. 포지션 보유 중인 경우: 보수적(Pessimistic) 청산 검사
             if in_position and entry_price > 0:
                 bars_held += 1
+                # 이번 봉 진입 이전까지 무장된 트레일링만 이번 봉에 적용한다.
+                trail_was_armed = trailing_armed
                 if high_price is not None:
                     peak_price = max(peak_price, high_price)
 
@@ -400,6 +404,7 @@ class QuantBacktester:
                         "btc_regime": curr_btc_regime,
                     })
                     position_vol = 0.0
+                    trailing_armed = False
                     continue
 
                 # B. 1차 분할 익절 (ATR 목표가 도달 시)
@@ -428,8 +433,8 @@ class QuantBacktester:
                     active_stop = max(active_stop, entry_price * (1.0 + (2.0 * self.fee_rate) + StrategyPolicy.MIN_PROFIT_BUFFER_PCT))
 
                 # C. 샹들리에 트레일링 스탑 (직전 확정 봉 window_desc[1:] 기준으로만 산출 -> 인트라바 미래 고가 참조 차단)
-                if partial_tp_done or (cur_price is not None
-                                       and cur_price >= entry_price * (1.0 + StrategyPolicy.TRAILING_START_PCT)):
+                # 같은 봉의 분할 익절·종가 발동은 다음 봉부터 적용한다. OHLC 순서가 불명확한 봉의 저가로 당일 발동을 소급하지 않는다.
+                if trail_was_armed:
                     ch_stop = calculate_chandelier_exit(window_desc[1:], period=14, multiplier=StrategyPolicy.ATR_STOP_MULTIPLIER)
                     trail_stop_price = max(ch_stop, entry_price * (1.0 + StrategyPolicy.MIN_PROFIT_BUFFER_PCT))
                     if low_price is not None and low_price <= trail_stop_price:
@@ -456,18 +461,18 @@ class QuantBacktester:
                             "btc_regime": curr_btc_regime,
                         })
                         position_vol = 0.0
+                        trailing_armed = False
                         continue
 
-                # D. 동적 본전 보장 타임스탑 (SWING 모드는 단타 타임스탑 미적용, eval_dt로 벽시계 의존 제거)
-                cur_eval_dt = None
-                raw_kst = c_candle.get("candle_date_time_kst")
-                if raw_kst:
-                    try:
-                        cur_eval_dt = datetime.fromisoformat(str(raw_kst))
-                        if cur_eval_dt.tzinfo is None:
-                            cur_eval_dt = cur_eval_dt.replace(tzinfo=timezone.utc)
-                    except ValueError:
-                        cur_eval_dt = None
+                # 같은 봉에서 새로 생긴 발동(분할 익절·종가 기준)은 다음 봉부터 무장한다.
+                trailing_armed = partial_tp_done or (
+                    cur_price is not None
+                    and cur_price >= entry_price * (1.0 + StrategyPolicy.TRAILING_START_PCT)
+                )
+
+                # D. 동적 본전 보장 타임스탑 (SWING 모드는 단타 타임스탑 미적용, UTC 봉 시각 기준으로 주간·심야 판정)
+                # UTC와 KST 필드가 충돌하거나 KST가 없어도 UTC 봉 시각만 사용해 벽시계 의존을 제거한다.
+                cur_eval_dt = timeline[i]
                 be_pct = StrategyPolicy.TIME_STOP_BREAKEVEN_MIN_PNL_PCT * 100.0
                 cur_unrealized_pct = ((cur_price - entry_price) / entry_price) * 100.0 if cur_price is not None else 0.0
                 time_stop_regime = "NORMAL" if curr_btc_regime == "UNKNOWN" else curr_btc_regime
@@ -499,6 +504,7 @@ class QuantBacktester:
                         "btc_regime": curr_btc_regime,
                     })
                     position_vol = 0.0
+                    trailing_armed = False
                     continue
 
             # 2. 미보유 상태: 퀀트 진입 신호 검사 (동적 BTC 레짐 및 합성 1H/4H MTF 결합)
@@ -1081,8 +1087,8 @@ class QuantBacktester:
                 if i - btc_history_start >= 3:
                     btc_desc = sorted_btc[btc_history_start : i + 1][::-1]
                     if is_swing_mode:
-                        # BTC의 장기 추세에는 진행 중인 시간봉을 전달하지 않는다.
-                        btc_1h = synthesize_4h_candles(btc_desc[::-1], hours=1)[1:]
+                        # 진행 중 시간봉을 포함한 합성을 그대로 전달한다. 분류 함수가 내부에서 확정봉만 골라 최신 확정 1시간봉이 빠지지 않게 한다.
+                        btc_1h = synthesize_4h_candles(btc_desc[::-1], hours=1)
                         curr_btc_regime = classify_btc_regime(btc_desc, btc_1h).get("regime", "NORMAL")
                     else:
                         curr_btc_regime = classify_btc_regime(btc_desc).get("regime", "NORMAL")
@@ -1251,8 +1257,10 @@ class QuantBacktester:
                 be_pct = StrategyPolicy.TIME_STOP_BREAKEVEN_MIN_PNL_PCT * 100.0
                 cur_unrealized_pct = ((cur_price - pos["entry_price"]) / pos["entry_price"]) * 100.0
                 # 로그용 관측 레짐과 기존 타임스탑 대체 기준을 구분한다.
+                # UTC 봉 시각 기준으로 주간·심야를 판정한다. 실행 시각(벽시계)을 사용하지 않는다.
+                # UNKNOWN은 기존 정책대로 NORMAL 임계값을 사용한다.
                 time_stop_regime = "NORMAL" if curr_btc_regime == "UNKNOWN" else curr_btc_regime
-                profit_stop_bars, max_hold_bars = get_time_stop_bars_5m(time_stop_regime)
+                profit_stop_bars, max_hold_bars = get_time_stop_bars_5m(time_stop_regime, eval_dt=timeline[i])
                 if not is_swing_mode and ((pos["bars_held"] >= profit_stop_bars and cur_unrealized_pct >= be_pct) or (pos["bars_held"] >= max_hold_bars)):
                     exit_p = cur_price * (1.0 - self.slippage_rate)
                     proceeds = pos["vol"] * exit_p * (1.0 - self.fee_rate)
@@ -1297,7 +1305,8 @@ class QuantBacktester:
             prior_btc_ready = btc_data_ready
 
             # 3. 미보유 마켓 신규 진입 신호 평가
-            if len(positions) < max_positions and cash >= StrategyPolicy.MIN_ORDER_KRW:
+            # 공통 봉이 누락된 시각에는 신규 신호를 평가하지 않는다. 오래된 확정봉으로 새 신호를 만들지 않게 한다.
+            if len(positions) < max_positions and cash >= StrategyPolicy.MIN_ORDER_KRW and is_next_bar:
                 next_candidates = []
                 for m, s_candles in sorted_map.items():
                     if m in positions or i < cooldown_until.get(m, 0) or not _has_valid_close(s_candles[i]):
@@ -1307,6 +1316,21 @@ class QuantBacktester:
                     window_desc = [c for c in s_candles[: i + 1][::-1] if _has_valid_close(c)]
                     completed_window = select_completed_candles(window_desc, minimum_count=25)
                     if not completed_window:
+                        continue
+                    # 신규 신호에 쓰는 확정봉 윈도우 전체(최대 25봉)가 UTC 시간축과 어긋나지 않았는지 확인한다.
+                    # 공통 봉 누락은 시간축에도 없으므로 그대로 통과하고, 종목 개별 누락만 걸러진다.
+                    # 결측을 걸러낸 오래된 봉이 윈도우 안에 섞여 확정봉으로 둔갑하면 신규 신호 평가를 건너뛴다.
+                    window_aligned = True
+                    for k in range(min(len(completed_window), 25)):
+                        try:
+                            bar_stamp = _utc_stamp(completed_window[k])
+                        except (KeyError, TypeError, ValueError):
+                            window_aligned = False
+                            break
+                        if bar_stamp != timeline[i - 1 - k]:
+                            window_aligned = False
+                            break
+                    if not window_aligned:
                         continue
                     # 1시간 추세에도 UTC 경계 및 연속성 검사를 적용한다.
                     candles_1h_synth = (synthesize_4h_candles(window_desc[::-1], hours=1)

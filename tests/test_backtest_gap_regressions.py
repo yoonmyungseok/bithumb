@@ -170,16 +170,23 @@ class Regressions(GapFixture):
     def test_confirmed_signal_gets_only_valid_closed_hour_bars(self):
         self.market = {i: bar(i, price=100 + i) for i in self.market}
         del self.market[4]  # UTC 22:10 누락. 23:00~23:55만 완전한 최근 1시간이다.
-        observed = []
+        # 합성 단계에서는 불완전한 22시 구간을 버리고 완전한 1시간봉만 낸다.
+        chronological = [self.market[i] for i in sorted(self.market)]
+        full_1h = synthesize_1h_candles(chronological)
+        pairs = [(c["opening_price"], c["trade_price"]) for c in full_1h]
+        self.assertIn((114, 125), pairs)
+        self.assertTrue(all(close >= 125 for _, close in pairs), pairs)
+        # 신호 평가는 결측이 확정 윈도우 안에 있으므로 fail-closed로 건너뛰고, 윈도우가 지나가면 재개한다.
+        observed_evals = []
 
         def no_buy(*args, eval_dt, market, candles_1h, **kwargs):
-            if eval_dt == stamp(29) and market == "KRW-ETH":
-                observed.extend((c["opening_price"], c["trade_price"]) for c in candles_1h)
+            if market == "KRW-ETH":
+                observed_evals.append(eval_dt)
             return {"allow_buy": False}
 
         self.portfolio(mode="CONFIRMED", signal=no_buy)
-        self.assertIn((114, 125), observed)
-        self.assertTrue(all(close >= 125 for _, close in observed), observed)
+        self.assertNotIn(stamp(29), observed_evals)
+        self.assertIn(stamp(30), observed_evals)
 
     def test_utc_hour_uses_input_interval_and_rejects_a_hole(self):
         candles_15m = [bar(i, price=100 + i) for i in (2, 5, 8, 11)]
