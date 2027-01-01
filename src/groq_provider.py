@@ -562,6 +562,31 @@ class GroqProvider:
             return self._get_http_session().post(url, headers=headers, json=json, timeout=timeout)
         return requests.post(url, headers=headers, json=json, timeout=timeout)
 
+    def _post_with_market_attempt_log(
+        self, url: str, *, headers: dict[str, str], json: dict[str, Any],
+        timeout: float, task: str, model: str,
+    ) -> requests.Response:
+        """시장 인텔리전스의 전송 시도를 응답과 무관하게 구분해 기록한다."""
+        if task != "market_intelligence":
+            return self._http_post(url, headers=headers, json=json, timeout=timeout)
+
+        started_at = datetime.now(UTC_TZ).isoformat(timespec="seconds")
+        safe_model = model if model in DEFAULT_GROQ_MODELS else "other"
+        status = "no_response"
+        try:
+            response = self._http_post(url, headers=headers, json=json, timeout=timeout)
+            if type(response.status_code) is int and 100 <= response.status_code <= 599:
+                status = str(response.status_code)
+            return response
+        finally:
+            try:
+                logger.info(
+                    "[Groq 시장 분석 HTTP 시도] 시작_UTC=%s 모델=%s 상태=%s",
+                    started_at, safe_model, status,
+                )
+            except Exception:
+                pass
+
     def close(self) -> None:
         """할당된 HTTP 커넥션 풀 세션을 안전하게 닫는다."""
         with self._session_lock:
@@ -774,22 +799,22 @@ class GroqProvider:
                 payload["reasoning_effort"] = resolved_effort
 
             try:
-                resp = self._http_post(
+                resp = self._post_with_market_attempt_log(
                     self.API_URL,
                     headers=headers,
                     json=payload,
-                    timeout=req_timeout,
+                    timeout=req_timeout, task=task, model=model,
                 )
                 if resp.status_code == 400 and "reasoning_effort" in payload:
                     err_code, err_msg = _extract_safe_error_info(resp)
                     if _should_retry_without_reasoning_effort(resp.status_code, err_code, err_msg, payload):
                         retry_payload = dict(payload)
                         retry_payload.pop("reasoning_effort", None)
-                        resp = self._http_post(
+                        resp = self._post_with_market_attempt_log(
                             self.API_URL,
                             headers=headers,
                             json=retry_payload,
-                            timeout=req_timeout,
+                            timeout=req_timeout, task=task, model=model,
                         )
 
                 latency = time.time() - start_ts
@@ -1008,22 +1033,22 @@ class GroqProvider:
                 payload["reasoning_effort"] = resolved_effort
 
             try:
-                resp = self._http_post(
+                resp = self._post_with_market_attempt_log(
                     self.API_URL,
                     headers=headers,
                     json=payload,
-                    timeout=req_timeout,
+                    timeout=req_timeout, task=task, model=model,
                 )
                 if resp.status_code == 400 and "reasoning_effort" in payload:
                     err_code, err_msg = _extract_safe_error_info(resp)
                     if _should_retry_without_reasoning_effort(resp.status_code, err_code, err_msg, payload):
                         retry_payload = dict(payload)
                         retry_payload.pop("reasoning_effort", None)
-                        resp = self._http_post(
+                        resp = self._post_with_market_attempt_log(
                             self.API_URL,
                             headers=headers,
                             json=retry_payload,
-                            timeout=req_timeout,
+                            timeout=req_timeout, task=task, model=model,
                         )
 
                 latency = time.time() - start_ts

@@ -14,7 +14,7 @@
 - 업비트의 키, API 클라이언트, 포트, 주문 상태, 데이터, 로그, 거래 메모리를 안전하게 격리·관리한다.
 - 주문 ACK·OPEN·Private WebSocket 이벤트만으로 체결·포지션·손익·쿨다운·거래 메모리를 갱신하지 않는다. REST 대사로 확정하기 전까지 신규 BUY는 fail-closed로 차단한다.
 - API 키, 시크릿, 토큰, 계좌·주문 식별자를 코드, 문서, 테스트, 로그, 응답에 노출하지 않는다.
-- 전략, 안전 정책, 데이터 흐름 또는 운영 절차를 변경하면 `PROJECT_DESIGN.md` 인덱스와 관련 `docs/project-design/` 문서, `changelog.md`를 같은 변경에서 갱신한다.
+- 전략, 안전 정책, 데이터 흐름 또는 운영 절차를 변경하면 `PROJECT_DESIGN.md` 인덱스와 관련 `docs/project-design/` 문서, 변경 이력 단일 원본인 `docs/project-design/changelog.md`를 같은 변경에서 갱신한다. 루트 `changelog.md`는 포인터이므로 갱신하지 않는다.
 
 ## 작업별 필독 규칙
 

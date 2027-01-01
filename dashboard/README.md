@@ -1,31 +1,41 @@
-# AI Quant Trading Pro - 모던 웹 대시보드 (Frontend SPA)
+# 대시보드 프론트엔드
 
-## 📌 개요
-본 대시보드는 업비트(Port: 7979) AI 퀀트 트레이딩 봇의 실시간 상태를 모니터링하고 원격 제어할 수 있는 모던 SPA(Single Page Application) 대시보드입니다.
+업비트 봇의 실시간 상태·성과 조회와 원격 제어를 담당하는 SPA(Single Page Application) 프론트엔드입니다. 설치, 환경 설정, 운영 명령어와 접속 기본값은 루트 [README.md](../README.md)의 "대시보드 접속" 절을 단일 원본으로 따릅니다.
 
-## 🚀 주요 기능
-1. **업비트 실시간 관제**: 업비트 계좌·포지션·안전 상태·주문 대사 현황 모니터링
-2. **4대 핵심 KPI 카드**: 총 평가 자산, 금일 자산 변동(평가 손익), 실현 손익 & 승률, 공포탐욕지수 & BTC 시장 레짐 뱃지
-3. **7대 알파 팩터 분석 칩**: 보유 포지션 및 신규 스캔 종목의 7대 팩터 검증 결과 시각화
-4. **TradingView 실시간 인터랙티브 차트**: 종목 클릭 시 차트 팝업
-5. **원격 비상 제어 (안전 확인 모달 포함)**: 긴급 전량 매도(Panic Sell), 일시정지(Pause), 매매 재개(Resume)
-6. **실시간 주문 저널 & 최근 거래 내역 타임라인**
+## 개발 모드
 
-## 💻 실행 및 빌드 방법
-### 1) 기본 실행 (Zero Dependency - 무설치 즉시 사용)
-별도의 Node.js 설치 없이 `./start_all.sh` 또는 `./restart_dashboard.sh`를 실행하면 Python 내장 웹서버(`dashboard_server.py`)가 이 `dashboard/` 폴더를 직접 서빙합니다.
-- 대시보드 접속: `http://localhost:7979`
+Node.js와 npm이 필요합니다.
 
-### 2) 프론트엔드 단독 개발 모드 (Node.js 환경)
 ```bash
 cd dashboard
 npm install
 npm run dev
-# http://localhost:5173 에서 실시간 HMR 개발 가능
 ```
 
-### 3) 프로덕션 빌드
+Vite 개발 서버는 기본 포트 `5173`을 사용하며 `/api` 요청을 `http://127.0.0.1:7979`로 전달합니다. 이 프록시 주소는 백엔드의 실제 바인딩 설정(`DASHBOARD_HOST`, `DASHBOARD_PORT`)과 맞아야 합니다.
+
+## 프로덕션 빌드
+
 ```bash
+cd dashboard
 npm run build
-# dist/ 폴더로 정적 번들 생성
 ```
+
+빌드 결과는 `dist/` 폴더에 정적 번들로 생성됩니다. Node.js 없이 Python 내장 웹서버가 `dashboard/` 폴더를 직접 서빙하는 기본 실행 경로와는 별개입니다.
+
+## 구조
+
+진입점은 `src/app.js`이며, 상태 폴링·뷰 라우팅·`window.*` 전역 바인딩 파사드 역할을 유지합니다. 도메인 로직은 `src/modules/`에 분리되어 있습니다.
+
+| 모듈 | 역할 |
+| --- | --- |
+| `state.js` | 전역 `state`와 거래소 이름 단일 원본 |
+| `api.js` | API 기본 주소와 토큰 헤더, `apiFetch` 계열 |
+| `formatters.js` | 금액·퍼센트·시각·배지 포매터 |
+| `portfolio.js` | 포지션·후보·결정 피드·체결·주문 저널 렌더링 |
+| `analytics.js` | 전략 분석 뷰와 AI 진단 카드 |
+| `settings.js` | 제어 액션·설정 모달·프리셋·변경 이력 |
+| `charts.js` | 자산 차트와 종목 차트 모달 |
+| `reports.js` | 일일 리포트와 24h 분석 보고서 뷰 |
+
+공용 유틸리티는 `src/utils/`(`markdown.js`, `sanitize.js`)에 있습니다. 모듈별 상세 책임은 [아키텍처 문서](../docs/project-design/architecture.md)의 대시보드 프론트엔드 모듈 구성을 따릅니다.

@@ -1,5 +1,9 @@
 # 변경 이력
 
+## 2027-01-01 Groq 시장 분석 호출 관측
+
+- Groq `market_intelligence` HTTP 시도의 시작 UTC·모델·응답 상태를 로그로 구분해 시간대별 429 분석을 지원한다. 호출 간격과 매매 판단은 변경하지 않았다.
+
 ## 2027-01-01 로컬 LLM 제거 및 관찰 5종 Gemini 전환
 
 - 로컬 Ollama 모듈(`src/local_llm_provider.py`, `src/local_llm_telemetry.py`)과 `LOCAL_LLM_*`·`ANALYSIS_24H_PREFER_LOCAL_LLM` 분기를 삭제하고, 관찰 작업 공용 어댑터 `src/gemini_observer.py`(`GeminiObserverProvider`, Flash-Lite 2종 순차 시도·`x-goog-api-key` 헤더·`GeminiTelemetry` 시도 기록)를 추가했다.
@@ -56,7 +60,7 @@
 - **`entry_gating.py` `RISK_OFF` 스윙 이중 검증 단일화 및 RS 주도주 `%B` 0.75 정렬 (`src/runtime/entry_gating.py`, `src/strategy_engine.py`)**:
   - `RISK_OFF` 스윙 후단 가드에서 `is_swing_mtf_alpha_enabled(entry_profile.signal_exchange)` 기준으로 알파 임계값(`65` ↔ 롤백 시 `60`)과 `rolling_rs_composite` 우선 참조(미존재 시 `cand_rs` 폴백)를 적용해 `entry_signal()`과 기준을 단일화했다.
   - RS 주도주(비-스윙·비-돌파) 후단 `%B` 상한을 `max(레짐별 상한, 0.75)`로 `entry_signal()`과 일치시켰으며 `MOMENTUM_BREAKOUT`만 `0.90`을 유지했다.
-  - 회귀 테스트(`tests/test_trading_runtime.py`)와 설계 문서(`docs/project-design/strategy-and-risk.md`, `docs/project-design/execution-and-safety.md`, `docs/macro-bear-rs-leader-structure.md`)를 갱신했다.
+  - 회귀 테스트(`tests/test_trading_runtime.py`)와 설계 문서(`docs/project-design/strategy-and-risk.md`, `docs/project-design/execution-and-safety.md`, `reports/archive/macro-bear-rs-leader-structure.md`)를 갱신했다.
 - **미참조 상수 정리 및 `SWING` AI 프롬프트 알파 기준 정렬 (`src/strategy_engine.py`, `src/gemini_analyzer.py`, `src/market_intelligence.py`, `docs/project-design/execution-and-safety.md`)**:
   - `src/`·`tests/`에서 미참조 상태였던 `StrategyPolicy.RS_LEADER_ALPHA_THRESHOLD_RISK_OFF`를 제거했다(과거 변경 이력은 보존).
   - `GeminiAnalyzer.analyze()`의 `SWING` `current_alpha_threshold` 계산(`1420`행 부근)과 `_run_local_quant_engine()` 폴백 임계값(`1155`행 부근)을 모두 `StrategyPolicy.is_swing_mtf_alpha_enabled(exchange_scope)` 기준(`60/65` ↔ 롤백 시 `55/60`)으로 정렬하고, 업비트 실거래(`is_entry_fail_closed=True`) 미도달 주석을 명시했다.
@@ -344,11 +348,11 @@
 ## 2026-12-15 회계 장애 재현 및 스윙 백테스트 한계 조사
 
 - 주문 저널 저장 실패 뒤 동일 체결 재처리 시 일일 손익 갱신이 중복될 수 있음을 격리 모의 검증으로 확인했다. 운영 수수료 회계 연결은 미완료다.
-- 공개 5분봉을 이용한 단일 종목 실험과 운영 전략 재현 한계를 `docs/2026-12-15-백테스트-회계검증.md`에 기록했다. 전체 전략 검증이나 수익성 증거가 아니다.
+- 공개 5분봉을 이용한 단일 종목 실험과 운영 전략 재현 한계를 `reports/archive/2026-12-15-백테스트-회계검증.md`에 기록했다. 전체 전략 검증이나 수익성 증거가 아니다.
 
 ## 2026-12-15 공개 캔들 사후 비교 및 수수료 배분 모형
 
-- 확정 5분봉을 이용한 두 손절의 사후 관찰과 단순 반사실 가정을 `docs/2026-12-15-손절-사후검증.md`에 기록했다. 완전한 전략 백테스트가 아니다.
+- 확정 5분봉을 이용한 두 손절의 사후 관찰과 단순 반사실 가정을 `reports/archive/2026-12-15-손절-사후검증.md`에 기록했다. 완전한 전략 백테스트가 아니다.
 - 복수 매수·분할 매도의 평균 원가와 수수료 배분을 독립 순수 함수로 구현하고 중복 처리·상태 복구를 합성 데이터로 시험했다. 운영 주문·실현손익에는 연결하지 않았다.
 
 ## 2026-12-15 주문 비용 관측 및 테스트 검증 개선

@@ -19,6 +19,6 @@
 
 ## 필수 산출물
 
-- 전략·안전 정책·데이터 흐름·운영 절차가 바뀌면 관련 `docs/project-design/` 설계 문서와 `changelog.md`를 갱신하고, 문서 책임이 바뀐 경우 `PROJECT_DESIGN.md` 인덱스도 갱신한다.
+- 전략·안전 정책·데이터 흐름·운영 절차가 바뀌면 관련 `docs/project-design/` 설계 문서와 변경 이력 단일 원본인 `docs/project-design/changelog.md`를 갱신하고, 문서 책임이 바뀐 경우 `PROJECT_DESIGN.md` 인덱스도 갱신한다. 루트 `changelog.md`는 포인터이므로 갱신하지 않는다.
 - 같은 변경에서 프롬프트 회귀 테스트와 관련 단위 또는 회귀 테스트를 추가·갱신한다.
 - 공유 전략 함수를 바꾸기 전에는 업비트 및 백테스트 영향을 확인하고 보고한다.
