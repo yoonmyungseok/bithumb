@@ -1141,6 +1141,37 @@ import {
         });
       }
 
+      // 리포트 용도별 Gemini 성공/실패율 (트레이딩 호출과 분리 집계, 기록이 있을 때만 표시)
+      if (modelListEl) {
+        const contextsObj = (gData.contexts && typeof gData.contexts === 'object') ? gData.contexts : {};
+        const ctxRows = Object.entries(contextsObj).filter(([, st]) => Number(st?.calls || 0) > 0);
+        if (ctxRows.length) {
+          const divider = document.createElement('div');
+          divider.className = 'pt-1 mt-1 border-t border-slate-800/60 text-slate-500';
+          divider.textContent = '📊 리포트 용도별';
+          modelListEl.appendChild(divider);
+          ctxRows.forEach(([ctx, st]) => {
+            const ctxCalls = Number(st.calls || 0);
+            const ctxSucc = Number(st.success || 0);
+            const ctxFailed = Number(st.failed !== undefined ? st.failed : Math.max(0, ctxCalls - ctxSucc));
+            const ctxPct = Number(st.failure_rate_pct !== undefined ? st.failure_rate_pct : (ctxCalls ? (ctxFailed / ctxCalls) * 100 : 0));
+            const row = document.createElement('div');
+            const label = document.createElement('div');
+            const name = document.createElement('span');
+            const ratio = document.createElement('span');
+            row.className = 'space-y-1';
+            label.className = 'flex justify-between gap-2 text-slate-400';
+            name.className = 'min-w-0 truncate font-medium text-sky-300/90';
+            name.textContent = `📊 ${st.label || ctx}`;
+            ratio.className = ctxFailed > 0 ? 'shrink-0 font-medium text-rose-300' : 'shrink-0 font-medium text-slate-300';
+            ratio.textContent = `성공 ${ctxSucc.toLocaleString()} · 실패 ${ctxFailed.toLocaleString()} (${ctxPct.toFixed(1)}%)`;
+            label.append(name, ratio);
+            row.append(label);
+            modelListEl.appendChild(row);
+          });
+        }
+      }
+
       // 리셋 정보 렌더링
       const resetInfo = gData.reset_info || {};
       const resetEl = document.getElementById(`${prefix}_api_reset`);

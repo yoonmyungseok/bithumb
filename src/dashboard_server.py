@@ -128,6 +128,35 @@ except ImportError:
 ALERT_LIMIT = 100
 
 
+def _merge_gemini_report_contexts(*gemini_payloads: dict[str, Any]) -> dict[str, Any]:
+    """거래소별 Gemini 용도별 집계를 합산해 결합 카드용으로 반환한다 (구 페이로드 호환)."""
+    merged: dict[str, Any] = {}
+    for ctx in ("daily_report", "market_context_report"):
+        label = ""
+        calls = 0
+        success = 0
+        rate_limited = 0
+        errors = 0
+        for payload in gemini_payloads:
+            stat = ((payload or {}).get("contexts", {}) or {}).get(ctx, {}) or {}
+            label = str(stat.get("label", "") or label)
+            calls += int(stat.get("calls", 0) or 0)
+            success += int(stat.get("success", 0) or 0)
+            rate_limited += int(stat.get("rate_limited", 0) or 0)
+            errors += int(stat.get("errors", 0) or 0)
+        failed = max(0, calls - success)
+        merged[ctx] = {
+            "label": label,
+            "calls": calls,
+            "success": success,
+            "failed": failed,
+            "rate_limited": rate_limited,
+            "errors": errors,
+            "failure_rate_pct": round((failed / calls) * 100.0, 1) if calls else 0.0,
+        }
+    return merged
+
+
 class QuietThreadingHTTPServer(ThreadingHTTPServer):
     """클라이언트 연결 조기 종료 시 불필요한 스택트레이스 억제"""
     allow_reuse_address = True
@@ -1426,6 +1455,10 @@ class UnifiedDashboardServer:
                     "reset_info": (
                         bithumb_data.get("api_usage", {}).get("gemini", {}).get("reset_info") or
                         upbit_data.get("api_usage", {}).get("gemini", {}).get("reset_info") or {}
+                    ),
+                    "contexts": _merge_gemini_report_contexts(
+                        bithumb_data.get("api_usage", {}).get("gemini", {}),
+                        upbit_data.get("api_usage", {}).get("gemini", {}),
                     ),
                 },
                 "local_llm": local_llm_status,

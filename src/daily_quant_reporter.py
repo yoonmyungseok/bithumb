@@ -1,7 +1,7 @@
 """24시간 롤링 양 거래소 매매 성과 분석 리포트 AI 생성기.
 
 - 1차: Groq API (초저지연 LLM 우선 호출, Gemini RPD 절감)
-- 2차 폴백: Gemini Flash API (Pro 모델 제외, Flash 계열 순차 시도)
+- 2차 폴백: Gemini Flash-Lite API (트레이딩 경로와 통일한 2종 순차 시도)
 - 3차 폴백: 로컬 Ollama LLM (읽기 전용 관찰자 폴백, 기본 qwen3.5:9b)
 - 4차 폴백: 수치 팩트 기반 템플릿 리포트 생성 및 30분/1시간 후 지연 재시도 등록
 - 결과 파일: reports/daily_quant_report_{YYYYMMDD}.md
@@ -67,13 +67,10 @@ def get_enabled_exchanges(raw_value: str | None = None) -> list[str]:
             parsed.append(ex)
     return parsed if parsed else list(DEFAULT_ENABLED_EXCHANGES)
 
-# Gemini 모델: Pro 모델 제외, 실제 가용한 5종 Flash-Lite 및 Hydrogen/Flash 모델군 배치
+# Gemini 모델: 트레이딩 경로와 통일한 안정 Flash-Lite 2종만 사용 (일반 Flash·Hydrogen은 503·타임아웃 전패 및 20 RPD 한도로 제외)
 GEMINI_FLASH_CANDIDATE_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
 ]
 
 # Groq 모델: 고성능 및 신속한 텍스트 생성 모델군
@@ -268,6 +265,84 @@ def analyze_exchange_data(db_path: Path, start_str: str, end_str: str, default_e
     }
 
 
+def _get_gemini_telemetry():
+    """리포트 경로의 Gemini 쿼터 가드·시도 기록자를 반환한다 (사용 불가 시 None)."""
+    try:
+        from gemini_telemetry import GeminiTelemetry
+    except ImportError:
+        try:
+            from src.gemini_telemetry import GeminiTelemetry
+        except ImportError:
+            return None
+    return GeminiTelemetry
+
+
+def request_gemini_flash_text(
+    api_key: str,
+    model: str,
+    prompt: str,
+    timeout: float,
+    context: str,
+) -> tuple[str | None, str]:
+    """단일 Gemini Flash-Lite 후보를 호출한다 (본문, 종료 사유 반환, 실패 시 (None, "")).
+
+    - 트레이딩 경로와 같은 모델별 일일 쿼터 가드(평시 95%)를 먼저 적용한다.
+    - API 키는 URL 쿼리스트링 대신 x-goog-api-key 헤더로 전달한다.
+    - 모든 HTTP 시도를 GeminiTelemetry에 실제 모델 ID로 기록한다.
+    """
+    telemetry = _get_gemini_telemetry()
+    if telemetry is not None:
+        try:
+            if not telemetry.can_call_model(model, for_emergency_exit=False):
+                logger.info(f"[Gemini Flash] 모델 {model} 쿼터 소진으로 건너뜀 -> 다음 모델 시도")
+                return None, ""
+        except Exception as exc:
+            logger.debug(f"[Gemini Flash] 쿼터 가드 조회 예외 ({model}): {exc}")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    try:
+        resp = requests.post(
+            url,
+            headers={"x-goog-api-key": api_key},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
+            },
+            timeout=timeout,
+        )
+    except Exception as exc:
+        if telemetry is not None:
+            try:
+                telemetry.record_http_attempt(model, context, "generate_content", None, "exception")
+            except Exception as record_exc:
+                logger.debug(f"[Gemini Flash] 시도 기록 예외 ({model}): {record_exc}")
+        logger.info(f"[Gemini Flash] 모델 {model} 호출 예외: {exc}")
+        return None, ""
+    if telemetry is not None:
+        try:
+            telemetry.record_http_attempt(model, context, "generate_content", resp.status_code)
+        except Exception as record_exc:
+            logger.debug(f"[Gemini Flash] 시도 기록 예외 ({model}): {record_exc}")
+    if resp.status_code != 200:
+        logger.info(f"[Gemini Flash] 모델 {model} 실패(HTTP {resp.status_code}) -> 다음 모델 시도")
+        return None, ""
+    try:
+        payload = resp.json()
+    except Exception:
+        logger.info(f"[Gemini Flash] 모델 {model} 응답 파싱 실패 -> 다음 모델 시도")
+        return None, ""
+    candidates = payload.get("candidates", [])
+    if not candidates:
+        return None, ""
+    finish_reason = str(candidates[0].get("finishReason") or "STOP").upper()
+    parts = candidates[0].get("content", {}).get("parts", [])
+    if not parts or not isinstance(parts[0], dict):
+        return None, finish_reason
+    text = str(parts[0].get("text", "") or "").strip()
+    if not text:
+        return None, finish_reason
+    return text, finish_reason
+
+
 class DailyQuantReportGenerator:
     """Gemini Flash 우선 호출 + Groq 폴백 + 주기적 재시도를 지원하는 일일 퀀트 리포트 생성기."""
 
@@ -301,34 +376,18 @@ class DailyQuantReportGenerator:
         )
 
     def _call_gemini_flash(self, prompt: str, timeout: float = 20.0) -> tuple[str | None, str]:
-        """Pro 모델을 제외하고 Flash 계열 모델군만 순차 호출."""
+        """Flash-Lite 2종 순차 호출 (쿼터 가드·헤더 인증·시도 기록은 공용 헬퍼가 처리)."""
         if not self._gemini_api_key:
             return None, "NO_API_KEY"
 
         for model in GEMINI_FLASH_CANDIDATE_MODELS:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self._gemini_api_key}"
-            try:
-                resp = requests.post(
-                    url,
-                    json={
-                        "contents": [{"parts": [{"text": prompt}]}],
-                        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
-                    },
-                    timeout=timeout,
-                )
-                if resp.status_code == 200:
-                    payload = resp.json()
-                    candidates = payload.get("candidates", [])
-                    if candidates:
-                        parts = candidates[0].get("content", {}).get("parts", [])
-                        if parts:
-                            text = parts[0].get("text", "").strip()
-                            if len(text) >= 200:
-                                return text, model
-                logger.info(f"[Gemini Flash] 모델 {model} 실패(HTTP {resp.status_code}) -> 다음 모델 시도")
-            except Exception as e:
-                logger.info(f"[Gemini Flash] 모델 {model} 호출 예외: {e}")
-                continue
+            text, _finish_reason = request_gemini_flash_text(
+                self._gemini_api_key, model, prompt, timeout, "daily_report"
+            )
+            if text is not None and len(text) >= 200:
+                return text, model
+            if text is not None:
+                logger.info(f"[Gemini Flash] 모델 {model} 응답 미달(len={len(text)}) -> 다음 모델 시도")
 
         return None, "GEMINI_FLASH_FAILED"
 

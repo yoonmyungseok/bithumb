@@ -261,6 +261,42 @@ class TestDashboardServerApiUsage(unittest.TestCase):
             self.assertEqual(combined["api_usage"]["gemini_upbit"]["api_calls"], 15)
             self.assertEqual(combined["api_usage"]["gemini_upbit"]["cache_hits"], 8)
 
+    def test_aggregated_status_merges_gemini_report_contexts(self):
+        """결합 Gemini 카드에 리포트 용도별 성공/실패율이 합산되는지 검증 (구 페이로드 호환)."""
+        server = UnifiedDashboardServer(port=18998)
+        bithumb_mock = {
+            "online": True,
+            "total_equity": 0.0,
+            "api_usage": {
+                "exchange": {"total_calls": 0, "remaining_sec": 9},
+                "gemini": {"api_calls": 0, "quota_limit": 1000, "cache_hits": 0},
+            },
+        }
+        upbit_mock = {
+            "online": True,
+            "total_equity": 2000000.0,
+            "api_usage": {
+                "exchange": {"total_calls": 120, "remaining_sec": 9},
+                "gemini": {
+                    "api_calls": 15,
+                    "quota_limit": 1500,
+                    "cache_hits": 8,
+                    "contexts": {
+                        "daily_report": {"label": "일일 리포트", "calls": 2, "success": 1, "failed": 1, "rate_limited": 1, "errors": 0, "failure_rate_pct": 50.0},
+                        "market_context_report": {"label": "시장환경 리포트", "calls": 0, "success": 0, "failed": 0, "rate_limited": 0, "errors": 0, "failure_rate_pct": 0.0},
+                    },
+                },
+            },
+        }
+
+        with patch.object(server, "fetch_exchange_status", side_effect=lambda url, ex: bithumb_mock if ex == "bithumb" else upbit_mock):
+            agg = server.get_aggregated_status()
+            contexts = agg["combined"]["api_usage"]["gemini"]["contexts"]
+            self.assertEqual(contexts["daily_report"]["calls"], 2)
+            self.assertEqual(contexts["daily_report"]["failed"], 1)
+            self.assertAlmostEqual(contexts["daily_report"]["failure_rate_pct"], 50.0)
+            self.assertEqual(contexts["market_context_report"]["calls"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

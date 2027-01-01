@@ -1,5 +1,21 @@
 # 변경 이력
 
+## 2027-01-01 대시보드 리포트 Gemini 실패율 노출
+
+- `src/gemini_telemetry.py`에 리포트 용도별 집계(`daily_report`, `market_context_report`)를 추가했다. 시장명 등 트레이딩 컨텍스트는 제외하고 고정 2종만 성공/실패·429·오류를 집계하며, PT 자정 롤오버·리셋·영속 복원과 `snapshot().to_dict()["contexts"]` 노출까지 연결했다.
+- `src/dashboard_server.py` 결합 Gemini 카드에 `contexts` 합산을 추가하고(구 페이로드 무Contexts 호환), `dashboard/src/app.js` Gemini 카드의 모델 목록 아래에 `📊 리포트 용도별` 행(성공·실패·실패율, 무호출 용도 숨김)을 렌더링한다. 표시 전용 변경으로 API 계약·주문 경로·키는 무변경이다.
+- `tests/test_gemini_telemetry_contexts.py`에 집계·영속화·리셋 회귀 테스트를, `tests/test_api_telemetry.py`에 결합 합산 테스트를, `tests/test_dashboard_frontend_korean.py`에 카드 렌더링 테스트를 추가했다.
+
+## 2027-01-01 리포트 Gemini 호출 규약 통일(쿼터 가드·헤더 인증)
+
+- `src/daily_quant_reporter.py`에 공용 `request_gemini_flash_text()`를 추가해 단일 후보 호출을 트레이딩 경로 규약과 일치시켰다(모델별 일일 쿼터 가드 평시 95% 선적용, `x-goog-api-key` 헤더 인증, 모든 HTTP 시도의 `GeminiTelemetry` 실제 모델 ID 기록). `src/market_context_reporter.py`도 같은 헬퍼를 경유하며 STOP 종료·400자·섹션 게이트는 그대로 유지한다. 사용 키(`UPBIT_GEMINI_API_KEY`)와 리포트 응답 계약은 무변경이며, 리포트 시도는 공유 쿼터 집계에 정직하게 반영된다(Groq 우선이라 평시 영향은 미미).
+- `tests/test_daily_quant_reporter.py`에 헤더 인증·시도 기록·쿼터 소진 스킵·200자 게이트 회귀 테스트를, `tests/test_market_context_reporter.py`에 STOP·섹션 게이트 유지 테스트를 추가했다.
+
+## 2027-01-01 리포트 Gemini 후보 Flash-Lite 2종 통일
+
+- `src/daily_quant_reporter.py`의 `GEMINI_FLASH_CANDIDATE_MODELS`를 트레이딩 경로와 동일한 안정 Flash-Lite 2종(`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`)으로 축소했다(일반 Flash·Hydrogen 3종은 503·타임아웃 전패 및 20 RPD 한도로 제외). `src/market_context_reporter.py`는 같은 상수를 공유하므로 함께 적용되며, 대시보드 리포트 응답 계약은 변경하지 않았다.
+- `tests/test_daily_quant_reporter.py`의 후보 목록 검증을 2종 일치 검사로 갱신하고, `docs/project-design/operations-and-observability.md`의 리포트 폴백 서술을 동기화했다.
+
 ## 2027-01-01 백테스트 시간 경계 합성 회귀 보정
 
 - 단일 종목과 포트폴리오 타임스탑은 UTC 봉 시각으로 주간·심야를 판정한다. KST 필드 충돌·누락이나 실행 시각(벽시계)에 결과가 달라지지 않으며, `UNKNOWN`은 기존대로 표준 기준으로 판단한다.

@@ -43,6 +43,7 @@ from daily_quant_reporter import (  # noqa: E402
     analyze_exchange_data,
     fetch_btc_macro,
     get_enabled_exchanges,
+    request_gemini_flash_text,
 )
 from external_macro_briefing import (  # noqa: E402
     calculate_kimchi_premium_pct,
@@ -331,34 +332,20 @@ class MarketContextReportGenerator:
         )
 
     def _call_gemini_flash(self, prompt: str, timeout: float = 20.0) -> tuple[str | None, str]:
+        """Flash-Lite 2종 순차 호출 (쿼터 가드·헤더 인증·시도 기록은 공용 헬퍼가 처리)."""
         if not self._gemini_api_key:
             return None, "NO_API_KEY"
         for model in GEMINI_FLASH_CANDIDATE_MODELS:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self._gemini_api_key}"
-            try:
-                resp = requests.post(
-                    url,
-                    json={
-                        "contents": [{"parts": [{"text": prompt}]}],
-                        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
-                    },
-                    timeout=timeout,
-                )
-                if resp.status_code == 200:
-                    payload = resp.json()
-                    candidates = payload.get("candidates", [])
-                    if candidates:
-                        finish_reason = str(candidates[0].get("finishReason") or "STOP").upper()
-                        parts = candidates[0].get("content", {}).get("parts", [])
-                        if parts:
-                            text = parts[0].get("text", "").strip()
-                            if finish_reason == "STOP" and len(text) >= 400 and "## 3." in text:
-                                return text, model
-                            logger.info(
-                                f"[Gemini Flash] 모델 {model} 응답 불완전(finish={finish_reason}, len={len(text)}) -> 다음 모델 시도"
-                            )
-            except Exception as exc:
-                logger.info(f"[Gemini Flash] 모델 {model} 호출 예외: {exc}")
+            text, finish_reason = request_gemini_flash_text(
+                self._gemini_api_key, model, prompt, timeout, "market_context_report"
+            )
+            if text is None:
+                continue
+            if finish_reason == "STOP" and len(text) >= 400 and "## 3." in text:
+                return text, model
+            logger.info(
+                f"[Gemini Flash] 모델 {model} 응답 불완전(finish={finish_reason}, len={len(text)}) -> 다음 모델 시도"
+            )
         return None, "GEMINI_FLASH_FAILED"
 
     def _record_groq_telemetry(

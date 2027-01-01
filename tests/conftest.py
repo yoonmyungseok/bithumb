@@ -39,6 +39,7 @@ _GEMINI_TELEMETRY_ATTRS = (
     "_storage_path",
     "_configured",
     "_by_model",
+    "_by_context",
 )
 
 _AI_TELEMETRY_ATTRS = (
@@ -289,6 +290,7 @@ def _isolate_global_test_state(tmp_path):
             cls._last_event_at = 0.0
             cls._last_event = ""
             cls._by_model = {}
+            cls._by_context = {}
             cls._storage_path = str(tmp_path / "gemini_telemetry.json")
             cls._configured = True
 

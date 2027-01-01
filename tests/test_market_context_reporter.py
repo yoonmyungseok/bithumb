@@ -193,5 +193,22 @@ class TestMarketContextReporter(unittest.TestCase):
             self.assertFalse(blocked["success"])
 
 
+    def test_gemini_flash_gate_requires_stop_and_section(self) -> None:
+        """시장 리포트 STOP 종료·400자·섹션 게이트가 공용 헬퍼 경유 후에도 유지되는지 검증."""
+        good = "## 3. 분석\n" + "본문 " * 200
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gen = mcr.MarketContextReportGenerator(
+                output_dir=tmpdir, gemini_api_key="dummy-key", groq_api_key=""
+            )
+            with patch.object(mcr, "request_gemini_flash_text", return_value=(good, "STOP")):
+                content, model = gen._call_gemini_flash("prompt", timeout=5.0)
+            self.assertEqual(content, good)
+            self.assertEqual(model, "gemini-3.5-flash-lite")
+            with patch.object(mcr, "request_gemini_flash_text", return_value=(good, "MAX_TOKENS")):
+                content, error = gen._call_gemini_flash("prompt", timeout=5.0)
+            self.assertIsNone(content)
+            self.assertEqual(error, "GEMINI_FLASH_FAILED")
+
+
 if __name__ == "__main__":
     unittest.main()

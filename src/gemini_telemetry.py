@@ -18,6 +18,13 @@ KST_TZ = timezone(timedelta(hours=9))
 
 LIST_MODELS_KEY = "list_models"
 
+# 리포트 용도별 성공/실패 집계 대상 (트레이딩 호출과 분리해 대시보드에 노출)
+REPORT_CONTEXTS = ("daily_report", "market_context_report")
+REPORT_CONTEXT_LABELS = {
+    "daily_report": "일일 리포트",
+    "market_context_report": "시장환경 리포트",
+}
+
 
 def get_pt_today_str() -> str:
     """미국 태평양 표준시(PT) 기준 현재 날짜 문자열 (YYYY-MM-DD) 반환"""
@@ -165,11 +172,13 @@ class GeminiTelemetrySnapshot:
     last_event: str
     quota_limit: int = 1000
     by_model: dict[str, dict[str, int]] | None = None
+    by_context: dict[str, dict[str, int]] | None = None
     reset_info: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         used_pct = round((self.api_calls / max(1, self.quota_limit)) * 100.0, 1)
         by_model = self.by_model or {}
+        by_context = self.by_context or {}
         quota_buckets = _aggregate_quota_buckets(by_model)
 
         # 대시보드 하위 호환: Flash-Lite 2개 그룹은 항상 노출
@@ -185,6 +194,23 @@ class GeminiTelemetrySnapshot:
                 "errors": int(m_stat.get("errors", 0)),
                 "quota_limit": m_limit,
                 "quota_used_pct": round((m_calls / m_limit) * 100.0, 1) if m_limit > 0 else 0.0,
+            }
+
+        # 리포트 용도별 성공/실패 통계 (트레이딩 호출 제외, 대시보드 노출용)
+        contexts: dict[str, Any] = {}
+        for ctx in REPORT_CONTEXTS:
+            stat = (by_context or {}).get(ctx, {})
+            calls = int(stat.get("calls", 0))
+            success = int(stat.get("success", 0))
+            failed = max(0, calls - success)
+            contexts[ctx] = {
+                "label": REPORT_CONTEXT_LABELS[ctx],
+                "calls": calls,
+                "success": success,
+                "failed": failed,
+                "rate_limited": int(stat.get("rate_limited", 0)),
+                "errors": int(stat.get("errors", 0)),
+                "failure_rate_pct": round((failed / calls) * 100.0, 1) if calls else 0.0,
             }
 
         # Google 대시보드 대조용: 실제 모델 ID별 상세 통계
@@ -241,6 +267,7 @@ class GeminiTelemetrySnapshot:
             "quota_used_pct": used_pct,
             "models": models_dict,
             "models_by_id": models_by_id,
+            "contexts": contexts,
             "quota_buckets": quota_buckets,
             "reset_info": self.reset_info or get_pt_reset_info(),
             "success_rate_pct": round((self.api_success / self.api_calls) * 100.0, 1) if self.api_calls else 0.0,
@@ -269,6 +296,7 @@ class GeminiTelemetry:
     _storage_path: str | None = None
     _configured = False
     _by_model: dict[str, dict[str, int]] = {}
+    _by_context: dict[str, dict[str, int]] = {}
 
     @classmethod
     def _ensure_model_stat_locked(cls, model_key: str) -> dict[str, int]:
@@ -387,6 +415,7 @@ class GeminiTelemetry:
             cls._storage_path = os.path.join(tempfile.mkdtemp(), "gemini_telemetry_test.json")
             cls._configured = True
             cls._by_model.clear()
+            cls._by_context.clear()
             cls._api_calls = 0
             cls._api_success = 0
             cls._rate_limited = 0
@@ -436,6 +465,7 @@ class GeminiTelemetry:
                 cls._last_event_at = float(data.get("last_event_at", 0.0))
                 cls._last_event = str(data.get("last_event", ""))
                 cls._by_model = _normalize_model_stats(data.get("by_model") or data.get("models") or {})
+                cls._by_context = _normalize_model_stats(data.get("by_context") or {})
         except Exception:
             pass
 
@@ -458,6 +488,7 @@ class GeminiTelemetry:
                 "cache_hits": cls._cache_hits,
                 "quota_limit": cls._quota_limit,
                 "by_model": cls._by_model,
+                "by_context": cls._by_context,
                 "last_event_at": cls._last_event_at,
                 "last_event": cls._last_event,
             }
@@ -483,6 +514,7 @@ class GeminiTelemetry:
             cls._local_fallback = 0
             cls._cache_hits = 0
             cls._by_model = {}
+            cls._by_context = {}
             cls._save_state_locked()
 
     @classmethod
@@ -526,6 +558,18 @@ class GeminiTelemetry:
             else:
                 cls._http_errors += 1
                 stat["errors"] += 1
+
+            # 리포트 용도별 집계 (시장명 등 트레이딩 컨텍스트는 제외하고 고정 2종만 기록)
+            ctx_key = (context or "").strip()
+            if ctx_key in REPORT_CONTEXTS:
+                ctx_stat = cls._by_context.setdefault(ctx_key, _empty_model_stat())
+                ctx_stat["calls"] += 1
+                if status_code == 200:
+                    ctx_stat["success"] += 1
+                elif status_code == 429:
+                    ctx_stat["rate_limited"] += 1
+                else:
+                    ctx_stat["errors"] += 1
 
             cls._last_event_at = time.time()
             if endpoint == "list_models":
@@ -576,6 +620,7 @@ class GeminiTelemetry:
                 last_event=cls._last_event,
                 quota_limit=cls._quota_limit,
                 by_model=dict(cls._by_model),
+                by_context={k: dict(v) for k, v in cls._by_context.items()},
                 reset_info=get_pt_reset_info(),
             )
 
@@ -594,6 +639,7 @@ class GeminiTelemetry:
             cls._last_event_at = 0.0
             cls._last_event = ""
             cls._by_model = {}
+            cls._by_context = {}
             if persist:
                 cls._ensure_configured_locked()
                 cls._save_state_locked()

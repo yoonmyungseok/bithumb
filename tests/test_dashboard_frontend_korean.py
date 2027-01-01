@@ -1118,6 +1118,69 @@ class DashboardFrontendKoreanTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"Node error: {proc.stderr}")
 
 
+    def test_gemini_card_renders_report_context_failure_rate(self):
+        """Gemini 카드에 리포트 용도별 성공/실패율이 표시되고 무호출 용도는 숨겨지는지 검증"""
+        fn_render = self._extract_function("renderAiProviderCard")
+        js_code = f"""
+        const assert = require('node:assert/strict');
+        function makeEl(tag = 'div') {{
+          return {{
+            tagName: tag,
+            className: '',
+            innerText: '',
+            textContent: '',
+            style: {{}},
+            children: [],
+            appendChild(child) {{ this.children.push(child); return child; }},
+            append(...items) {{ items.forEach(item => this.children.push(item)); }},
+            replaceChildren(...items) {{ this.children = [...items]; }},
+          }};
+        }}
+        const modelsList = makeEl('div');
+        const document = {{
+          getElementById: (id) => id === 'gemini_upbit_models_list' ? modelsList : makeEl('span'),
+          createElement: (tag) => makeEl(tag),
+        }};
+        {fn_render}
+        const gData = {{
+          api_calls: 12, api_success: 10, http_errors: 1, rate_limited: 1,
+          quota_limit: 1000, quota_used_pct: 1.0, cache_hits: 0, local_fallback: 0,
+          models: {{}}, models_by_id: {{}},
+          contexts: {{
+            daily_report: {{ label: '일일 리포트', calls: 2, success: 1, failed: 1, rate_limited: 1, errors: 0, failure_rate_pct: 50.0 }},
+            market_context_report: {{ label: '시장환경 리포트', calls: 0, success: 0, failed: 0, rate_limited: 0, errors: 0, failure_rate_pct: 0.0 }},
+          }},
+          last_event: '-', entry_safety: {{}},
+        }};
+        renderAiProviderCard('gemini_upbit', gData, 'bg-gradient');
+        const texts = [];
+        const walk = (node) => {{
+          if (node.textContent) texts.push(node.textContent);
+          (node.children || []).forEach(walk);
+        }};
+        walk(modelsList);
+        assert.ok(texts.some((t) => t.includes('일일 리포트')), 'report label: ' + JSON.stringify(texts));
+        assert.ok(texts.some((t) => t.includes('실패 1') && t.includes('50.0%')), 'failure rate: ' + JSON.stringify(texts));
+        assert.ok(!texts.some((t) => t.includes('시장환경 리포트')), 'zero-call context hidden');
+        modelsList.replaceChildren();
+        renderAiProviderCard('gemini_upbit', {{ api_calls: 0, models_by_id: {{}} }}, 'bg-gradient');
+        const legacyTexts = [];
+        const walkLegacy = (node) => {{
+          if (node.textContent) legacyTexts.push(node.textContent);
+          (node.children || []).forEach(walkLegacy);
+        }};
+        walkLegacy(modelsList);
+        assert.ok(!legacyTexts.some((t) => t.includes('용도별')), 'legacy payload unchanged');
+        """
+        proc = subprocess.run(
+            ["node", "-e", js_code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, f"Node error: {proc.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()
 

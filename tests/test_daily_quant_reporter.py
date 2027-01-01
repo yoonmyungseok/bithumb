@@ -5,12 +5,15 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from src.daily_quant_reporter import (
     GEMINI_FLASH_CANDIDATE_MODELS,
     DailyQuantReportGenerator,
+    request_gemini_flash_text,
 )
+
+from gemini_telemetry import GeminiTelemetry
 
 
 class TestDailyQuantReportGenerator(unittest.TestCase):
@@ -25,14 +28,15 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
     def tearDown(self):
         self.tmp_dir.cleanup()
 
-    def test_pro_models_excluded_from_candidate_list(self):
-        """Pro 모델이 후보 목록에서 완전히 배제되었는지 검증."""
+    def test_candidate_list_synced_with_trading_flash_lite_models(self):
+        """후보 목록이 트레이딩 경로의 안정 Flash-Lite 2종과 일치하는지 검증."""
+        self.assertEqual(
+            list(GEMINI_FLASH_CANDIDATE_MODELS),
+            ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+        )
         for model in GEMINI_FLASH_CANDIDATE_MODELS:
             self.assertNotIn("pro", model.lower(), f"Pro 모델이 포함되어 있습니다: {model}")
-            self.assertTrue(
-                "flash" in model.lower() or "hydrogen" in model.lower(),
-                f"Flash/Hydrogen 계열이 아닙니다: {model}",
-            )
+            self.assertIn("flash-lite", model.lower(), f"Flash-Lite 계열이 아닙니다: {model}")
 
     @patch("src.daily_quant_reporter.analyze_exchange_data")
     @patch("src.daily_quant_reporter.fetch_btc_macro")
@@ -184,6 +188,62 @@ class TestDailyQuantReportGenerator(unittest.TestCase):
         # 템플릿 폴백 결과 검증
         self.assertIn("### [업비트 (Upbit)]", outcome.content)
         self.assertNotIn("빗썸", outcome.content)
+
+
+class TestGeminiFlashCallGuards(unittest.TestCase):
+    """리포트 Gemini 호출의 헤더 인증·쿼터 가드·시도 기록 검증."""
+
+    def setUp(self):
+        GeminiTelemetry.reset_for_test()
+
+    @staticmethod
+    def _ok_response(text, finish="STOP"):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "candidates": [{"finishReason": finish, "content": {"parts": [{"text": text}]}}]
+        }
+        return mock_resp
+
+    def test_uses_header_auth_and_records_attempt(self):
+        """API 키를 쿼리스트링 대신 헤더로 전달하고 시도를 기록하는지 검증."""
+        before = GeminiTelemetry.snapshot().api_calls
+        with patch("src.daily_quant_reporter.requests.post") as mock_post:
+            mock_post.return_value = self._ok_response("x" * 250)
+            text, finish = request_gemini_flash_text(
+                "dummy-key", "gemini-3.5-flash-lite", "prompt", 5.0, "daily_report"
+            )
+        self.assertEqual(text, "x" * 250)
+        self.assertEqual(finish, "STOP")
+        url = mock_post.call_args.args[0]
+        self.assertNotIn("key=", url)
+        self.assertEqual(mock_post.call_args.kwargs.get("headers"), {"x-goog-api-key": "dummy-key"})
+        self.assertEqual(GeminiTelemetry.snapshot().api_calls, before + 1)
+
+    def test_quota_exhausted_model_skips_http(self):
+        """쿼터 소진 모델은 HTTP 호출 없이 건너뛰는지 검증."""
+        with patch.object(GeminiTelemetry, "can_call_model", return_value=False):
+            with patch("src.daily_quant_reporter.requests.post") as mock_post:
+                text, finish = request_gemini_flash_text(
+                    "dummy-key", "gemini-3.5-flash-lite", "prompt", 5.0, "daily_report"
+                )
+        self.assertIsNone(text)
+        self.assertEqual(finish, "")
+        mock_post.assert_not_called()
+
+    def test_daily_gate_rejects_short_response(self):
+        """일일 리포트 200자 미달 응답을 다음 후보 없이 실패로 처리하는지 검증."""
+        with tempfile.TemporaryDirectory() as tmp:
+            generator = DailyQuantReportGenerator(
+                output_dir=tmp, gemini_api_key="dummy-key", groq_api_key=""
+            )
+            with patch(
+                "src.daily_quant_reporter.request_gemini_flash_text",
+                return_value=("too short", "STOP"),
+            ):
+                content, error = generator._call_gemini_flash("prompt", timeout=5.0)
+        self.assertIsNone(content)
+        self.assertEqual(error, "GEMINI_FLASH_FAILED")
 
 
 if __name__ == "__main__":
